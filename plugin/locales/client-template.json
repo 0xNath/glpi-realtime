@@ -49,6 +49,15 @@
     "assumed": "Ticket assumed",
     "open": "Open",
     "updates": "{0} updates",
+    "plural": {
+      "commented": "{0} new followups",
+      "followup_updated": "{0} followups edited",
+      "followup_deleted": "{0} followups deleted",
+      "task_added": "{0} new tasks",
+      "task_updated": "{0} tasks edited",
+      "task_deleted": "{0} tasks deleted",
+      "document_added": "{0} new documents"
+    },
     "glpi": "GLPI",
     "colon": ": ",
     "ago": {

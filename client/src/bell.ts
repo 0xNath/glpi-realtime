@@ -1,7 +1,7 @@
 import { desktopEnabled, desktopSupported, notifyDesktop, setDesktop } from "./desktop.ts";
 import { h, icon, safeHref } from "./dom.ts";
 import {
-  actorName,
+  authors,
   arrivals,
   type Group,
   groups,
@@ -357,7 +357,7 @@ export class Bell {
             "ul",
             { class: "glpi-rt-n-sub", hidden: true },
             ...g.events.map((e) =>
-              h("li", { text: `${groupText({ ...g, events: [e] }, style, t)} · ${actorName(list, e.actor, t)} · ${timeAgo(e.ts, new Date(), t)}` }),
+              h("li", { text: `${groupText({ ...g, events: [e] }, style, t)} · ${authors(list, e, t)} · ${timeAgo(e.ts, new Date(), t)}` }),
             ),
           )
         : null;
@@ -388,7 +388,7 @@ export class Bell {
           "div",
           { class: "glpi-rt-n-meta" },
           g.object.status_label ? h("span", { class: "badge glpi-rt-status", text: g.object.status_label }) : null,
-          h("span", { text: actorName(list, latest.actor, t) }),
+          h("span", { text: authors(list, latest, t) }),
           h("span", { text: timeAgo(g.ts, new Date(), t), title: g.date }),
         ),
         sub,

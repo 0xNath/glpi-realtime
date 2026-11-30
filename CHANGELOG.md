@@ -5,6 +5,13 @@ Server and plugin share one version number. Upgrades never change your configura
 
 ## Unreleased
 
+- Bell: notifications of the same kind on the same item are folded until read: a
+  requester answering twice is "2 new followups" (both authors named), field changes
+  add up, and a status changed then changed back before you looked, or a ticket put on
+  hold and taken off, is no news: the notification goes. What comes after you read it is
+  a new notification. Approvals, assignments, mentions, solutions and reminders are never
+  folded. Self-service: the latest toast of an item replaces the previous one.
+  Protocol: `detail.count`, `detail.actors`, and `detail.from` on `status_changed`.
 - Bell: more of what GLPI notifies by mail.
   - Added as a requester or an observer (you, or your group).
   - A document attached to the item.

@@ -11,6 +11,7 @@ require __DIR__ . '/bootstrap.php';
 
 use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\Inbox;
+use GlpiPlugin\Realtime\InboxMerge;
 use GlpiPlugin\Realtime\InboxView;
 
 Events::$autoFlush = false;
@@ -241,6 +242,48 @@ check(InboxView::wanted($edit, Inbox::DEFAULT_PREFERENCES), 'edits shown by defa
 check(!InboxView::wanted($edit, ['notify_edits' => false] + Inbox::DEFAULT_PREFERENCES), 'unless the user turned them off');
 check(InboxView::wanted(['event' => 'commented'] + $edit, ['notify_edits' => false] + Inbox::DEFAULT_PREFERENCES), 'new followups are not edits');
 check(!InboxView::wanted($edit, ['notify_edits' => true, 'notify_ticket_direct' => false] + Inbox::DEFAULT_PREFERENCES), 'and the per-type choice still applies');
+
+// --- Folding into the unread notification of the same kind (InboxMerge) ---------------------------------------
+$n = static fn(string $event, array $detail = [], int $actor = 7, string $channel = 'direct') => [
+    'event' => $event, 'channel' => $channel, 'detail' => $detail === [] ? '' : json_encode($detail), 'actor_users_id' => $actor,
+];
+$merged = static function (array $old, array $new): array {
+    $d = InboxMerge::merge($old, $new);
+    return $d[0] === 'update' ? ['update', $d[1]['event'], $d[1]['detail'] === '' ? [] : json_decode($d[1]['detail'], true), $d[1]['channel'], $d[1]['actor_users_id']] : $d;
+};
+check($merged($n('commented', [], 11), $n('commented', [], 11)) === ['update', 'commented', ['count' => 2], 'direct', 11], 'two followups of the requester: "2 new followups", one row');
+check($merged($n('commented', ['count' => 2], 11), $n('commented', [], 12))[2] === ['count' => 3, 'actors' => [11, 12]], 'a third by someone else: counted, both authors named');
+check($merged($n('commented', [], 11), $n('followup_updated', [], 11))[1] === 'commented' && $merged($n('commented', [], 11), $n('followup_updated', [], 11))[2] === [], 'an unread new followup edited: still one new followup');
+check($merged($n('followup_updated'), $n('commented'))[1] === 'commented' && $merged($n('followup_updated'), $n('commented'))[2] === [], 'an edit, then a new one: "new followup"');
+check($merged($n('task_added'), $n('task_updated'))[1] === 'task_added', 'tasks alike');
+check($merged($n('task_updated'), $n('task_updated'))[2] === ['count' => 2], 'two edits: counted');
+check($merged($n('updated', ['fields' => ['priority']]), $n('updated', ['fields' => ['name', 'priority']]))[2] === ['fields' => ['priority', 'name']], 'field changes: every field changed since');
+check($merged($n('document_added'), $n('document_added'))[2] === ['count' => 2], 'documents: counted');
+check($merged($n('status_changed', ['status' => 4, 'from' => 2]), $n('status_changed', ['status' => 2, 'from' => 4])) === ['delete'], 'status changed, then back: nothing new, the notification goes');
+check($merged($n('status_changed', ['status' => 4, 'from' => 2]), $n('status_changed', ['status' => 3, 'from' => 4]))[2] === ['status' => 3, 'from' => 2], 'changed twice: the latest status, from the one the user knew');
+check($merged($n('status_changed', ['status' => 4]), $n('status_changed', ['status' => 2, 'from' => 4]))[2] === ['status' => 2], 'older rows without "from": the latest status');
+check($merged($n('pending_added', ['reason' => 'Supplier']), $n('pending_removed')) === ['delete'], 'put on hold and lifted before reading: nothing new');
+check($merged($n('pending_removed'), $n('pending_added')) === ['delete'], 'and the reverse');
+check($merged($n('pending_added', ['reason' => 'A']), $n('pending_added', ['reason' => 'B']))[2] === ['reason' => 'B'], 'another reason: the latest');
+check($merged($n('actor_added', ['role' => 'observer']), $n('actor_added', ['role' => 'requester'])) === ['insert'], 'observer, then requester: two news');
+check($merged($n('commented', [], 11, 'other'), $n('commented', [], 11, 'direct'))[3] === 'direct', 'the most personal channel');
+check($merged($n('commented'), $n('task_added')) === ['insert'], 'different families: separate');
+foreach (['validation_asked', 'assigned', 'mentioned', 'solution', 'solution_refused', 'ttr_soon', 'planning_recall', 'validation_reminder', 'created', 'transferred'] as $e) {
+    check(InboxMerge::family($e) === [], "$e: never folded (each asks for something, or comes once)");
+}
+check(InboxMerge::family('commented') === ['commented', 'followup_updated'], 'the rows a followup folds into');
+check($merged($n('ttr_soon'), $n('ttr_soon')) === ['insert'], 'not folded, whatever the old row');
+
+// A change undone: the writer cancels it; the user's bell refreshes without a ring.
+$t = new Ticket(['id' => 5, 'status' => 2], ['status']);
+$t->oldvalues = ['status' => 4];
+Inbox::reset();
+Events::onUpdate($t);
+$pushes = Inbox::flush(static fn(array $rows) => array_keys(array_filter($rows, static fn($r) => $r['users_id'] === 11)));
+check(in_array(['', 'inbox', [11], true], $pushes, true), 'cancelled for one user: a silent refresh of their bell');
+check(!in_array(11, $pushes[0][2], true) && $pushes[0][1] === 'status_changed' && in_array(13, $pushes[0][2], true), 'no alert for them, the others are told');
+[$rows] = request(fn() => Events::onUpdate($t));
+check($rows[0]['detail'] === '{"status":2,"from":4}', 'a status change says which status it left');
 
 // --- Read state in another tab -------------------------------------------------------------------------------
 Inbox::sync(7);

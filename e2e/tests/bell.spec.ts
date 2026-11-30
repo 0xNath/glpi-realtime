@@ -101,7 +101,7 @@ test("the bell warns of an assigned ticket's time to resolve", async ({ browser 
   await expect(row).toContainText(/Time to resolve soon|Échéance de résolution proche/);
 });
 
-test("observer, document, pending reason, edited followup, planning and approval reminders reach the bell", async ({ browser }) => {
+test("observer, document, pending reason, followups (folded), planning and approval reminders reach the bell", async ({ browser }) => {
   test.skip(!items.notifyTicket, "RT_NOTIFY_TICKET_ID is not set (e2e/env/up.sh: plugins:rtseed:notify, then the slaalert task)");
   const alice = await login(browser, "alice");
   const resp = await alice.page.request.get("/plugins/realtime/ajax/inbox.php?read=1&full=0");
@@ -112,7 +112,10 @@ test("observer, document, pending reason, edited followup, planning and approval
   expect(by("actor_added")?.detail, "made an observer").toEqual({ role: "observer" });
   expect(by("document_added"), "a document attached").toBeTruthy();
   expect(by("pending_added")?.detail, "put on hold, with the reason").toEqual({ reason: "e2e: waiting for the supplier" });
-  expect(by("followup_updated"), "a followup edited").toBeTruthy();
+  // Folded into her unread notifications: a followup added, edited, then another one.
+  expect(by("commented")?.detail, "two new followups, one notification").toEqual({ count: 2 });
+  expect(events.filter((i: { event: string }) => ["commented", "followup_updated"].includes(i.event)).length).toBe(1);
+  expect(by("status_changed"), "a status changed and back before she looked: nothing").toBeUndefined();
   expect(by("planning_recall")?.detail?.task, "her task's planning reminder").toMatch(/^TicketTask:\d+$/);
   expect(by("validation_reminder")?.detail?.n, "her approval, waiting for two hours (reminder after one)").toBe(2);
   // The bell shows the most important of them for the ticket.

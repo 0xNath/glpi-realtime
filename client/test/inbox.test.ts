@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { InboxController } from "../src/bell.ts";
 import {
   arrivals,
+  authors,
   eventText,
   groups,
   groupText,
@@ -81,6 +82,18 @@ test("new events: role, group, pending reason; a known text for each", () => {
   // An approval reminder outranks a followup on the same item.
   const g = groups(list([item({ id: 1, event: "commented" }), item({ id: 2, event: "validation_reminder" })]), "all")[0];
   assert.equal(groupText(g, "priority", en), "Approval still waiting");
+});
+
+test("folded notifications: counted, every author named", () => {
+  const fr = LABELS.fr;
+  assert.equal(eventText(item({ event: "commented", detail: { count: 2 } }), "priority", fr), "2 nouveaux suivis");
+  assert.equal(eventText(item({ event: "task_added", detail: { count: 3 } }), "priority", en), "3 new tasks");
+  assert.equal(eventText(item({ event: "document_added", detail: { count: 2 } }), "priority", en), "2 new documents");
+  assert.equal(eventText(item({ event: "commented", detail: { count: 1 } }), "priority", en), "New followup");
+  assert.equal(eventText(item({ event: "updated", detail: { fields: ["name"], count: 2 } }), "priority", en), "Title changed", "fields say it, not a count");
+  const l = { ...list([]), users: { "7": "Alice", "8": "Bob" } };
+  assert.equal(authors(l, item({ actor: 8, detail: { actors: [7, 8] } }), en), "Alice, Bob");
+  assert.equal(authors(l, item({ actor: 8 }), en), "Bob");
 });
 
 test("grouped per item, most important event first", () => {

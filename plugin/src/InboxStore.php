@@ -26,8 +26,16 @@ final class InboxStore
     /** Unassigned tickets are offered to technicians for this long. */
     private const NEW_DAYS = 7;
 
-    /** @param list<array<string, mixed>> $rows @param array<string, ?list<int>> $cleanups */
-    public static function write(array $rows, array $cleanups): void
+    /**
+     * Writes the request's rows, each folded into the user's unread row of its family on
+     * the same item when there is one (InboxMerge). That row then carries the latest date
+     * (`date_creation`: when the bell last had news of it, which orders the bell).
+     *
+     * @param list<array<string, mixed>> $rows
+     * @param array<string, ?list<int>> $cleanups
+     * @return list<int> indexes of $rows that cancelled an unread row (nothing new to tell)
+     */
+    public static function write(array $rows, array $cleanups): array
     {
         global $DB;
         foreach ($cleanups as $item => $uids) {
@@ -39,14 +47,39 @@ final class InboxStore
             $DB->delete(Inbox::TABLE, $where);
         }
         $now = date('Y-m-d H:i:s');
-        foreach ($rows as $r) {
-            $DB->insert(Inbox::TABLE, $r + [
-                'actor_users_id' => self::actor(),
-                'is_read'        => 0,
-                'date_creation'  => $now,
-                'date_mod'       => $now,
-            ]);
+        $actor = self::actor();
+        $cancelled = [];
+        foreach ($rows as $i => $r) {
+            $family = InboxMerge::family((string) $r['event']);
+            $old = $family === [] ? null : $DB->request([
+                'SELECT' => ['id', 'event', 'channel', 'detail', 'actor_users_id'],
+                'FROM'   => Inbox::TABLE,
+                'WHERE'  => [
+                    'users_id' => $r['users_id'], 'itemtype' => $r['itemtype'], 'items_id' => $r['items_id'],
+                    'is_read'  => 0, 'event' => $family,
+                ],
+                'ORDER'  => ['id DESC'],
+                'LIMIT'  => 1,
+            ])->current();
+            $decision = $old ? InboxMerge::merge(
+                ['event' => (string) $old['event'], 'channel' => (string) $old['channel'], 'detail' => (string) $old['detail'], 'actor_users_id' => (int) $old['actor_users_id']],
+                ['event' => (string) $r['event'], 'channel' => (string) $r['channel'], 'detail' => (string) $r['detail'], 'actor_users_id' => $actor],
+            ) : ['insert'];
+            if ($decision[0] === 'update') {
+                $DB->update(Inbox::TABLE, $decision[1] + ['date_creation' => $now, 'date_mod' => $now], ['id' => (int) $old['id']]);
+            } elseif ($decision[0] === 'delete') {
+                $DB->delete(Inbox::TABLE, ['id' => (int) $old['id']]);
+                $cancelled[] = $i;
+            } else {
+                $DB->insert(Inbox::TABLE, $r + [
+                    'actor_users_id' => $actor,
+                    'is_read'        => 0,
+                    'date_creation'  => $now,
+                    'date_mod'       => $now,
+                ]);
+            }
         }
+        return $cancelled;
     }
 
     private static function actor(): int
@@ -113,12 +146,16 @@ final class InboxStore
             }
             $actor = (int) $r['actor_users_id'];
             $actors[$actor] = true;
+            $detail = $r['detail'] !== '' ? json_decode((string) $r['detail'], true) : null;
+            foreach ((array) ($detail['actors'] ?? []) as $a) {
+                $actors[(int) $a] = true; // folded notifications: every author is named
+            }
             $items[] = [
                 'id'      => (int) $r['id'],
                 'key'     => $key,
                 'event'   => (string) $r['event'],
                 'channel' => (string) $r['channel'],
-                'detail'  => $r['detail'] !== '' ? json_decode((string) $r['detail'], true) : null,
+                'detail'  => $detail,
                 'is_read' => (bool) $r['is_read'],
                 'actor'   => $actor,
                 'date'    => (string) $r['date_creation'],
