@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { expect, items, login, test, waitForFrame } from "./helpers.ts";
+import { expect, goto, items, login, test, waitForFrame } from "./helpers.ts";
 
 /** Opens the bell, with read notifications shown too (they stay listed once read). */
 async function openBell(page: Page) {
@@ -99,4 +99,50 @@ test("the bell warns of an assigned ticket's time to resolve", async ({ browser 
   const panel = await openBell(alice.page);
   const row = panel.locator(`.glpi-rt-n[data-key="Ticket:${items.slaTicket}"]`);
   await expect(row).toContainText(/Time to resolve soon|Échéance de résolution proche/);
+});
+
+/** Sets the user's menu layout (GLPI's preferences, Personalization); returns the previous one. */
+async function setLayout(page: Page, layout: "vertical" | "horizontal"): Promise<string> {
+  await goto(page, "/front/preference.php?forcetab=Config$1");
+  const select = page.locator("select[name=page_layout]");
+  await select.waitFor({ state: "attached" });
+  const before = await select.evaluate((el: HTMLSelectElement, v) => {
+    const old = el.value;
+    el.value = v;
+    return old;
+  }, layout);
+  const [resp] = await Promise.all([
+    page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/front/preference.php")),
+    select.evaluate((el: HTMLSelectElement) => el.form!.querySelector<HTMLButtonElement>("button[name=update]")!.click()),
+  ]);
+  expect(resp.status(), `preferences: HTTP ${resp.status()}`).toBeLessThan(400);
+  await page.waitForLoadState();
+  return before;
+}
+
+test("the bell sits left of the search, at the top, with either menu layout", async ({ browser }) => {
+  const alice = await login(browser, "alice");
+  let before: string | undefined;
+  try {
+    for (const layout of ["horizontal", "vertical"] as const) {
+      const previous = await setLayout(alice.page, layout);
+      before ??= previous;
+      await goto(alice.page, "/front/central.php");
+      const bell = alice.page.locator(".glpi-rt-bell");
+      await expect(bell).toHaveClass(/is-docked/);
+      // Its container: GLPI's header (vertical menu) or the bar under it (horizontal menu).
+      const container = await bell.evaluate((el) => (el.parentElement!.parentElement!.matches("header") ? "header" : el.parentElement!.parentElement!.classList.contains("secondary-bar") ? "secondary-bar" : "other"));
+      expect(container, layout).toBe(layout === "vertical" ? "header" : "secondary-bar");
+      expect(await bell.evaluate((el) => el.nextElementSibling?.querySelector("form[role=search]") !== null), `${layout}: just before the search`).toBe(true);
+      const bellBox = (await bell.locator(".glpi-rt-bell-button").boundingBox())!;
+      const searchBox = (await alice.page.locator("form[role=search]").boundingBox())!;
+      expect(bellBox.x + bellBox.width, `${layout}: left of the search`).toBeLessThanOrEqual(searchBox.x);
+      expect(Math.abs(bellBox.y + bellBox.height / 2 - (searchBox.y + searchBox.height / 2)), `${layout}: on the search's line`).toBeLessThan(searchBox.height);
+      await bell.locator(".glpi-rt-bell-button").click();
+      await expect(alice.page.locator(".glpi-rt-bell-panel")).toBeInViewport();
+      await alice.page.keyboard.press("Escape");
+    }
+  } finally {
+    if (before && before !== "vertical") await setLayout(alice.page, before as "horizontal");
+  }
 });
