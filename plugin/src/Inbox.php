@@ -715,7 +715,7 @@ final class Inbox
             return ['description' => 'Bell alerts: time to resolve of assigned tickets, planning reminders of tasks, approval reminders'];
         }
         return [
-            'description' => 'Purge read notifications and those of inactive users',
+            'description' => 'Purge read notifications, those of inactive users, and visits older than 180 days',
             'parameter'   => 'Days a read notification is kept',
         ];
     }
@@ -813,7 +813,7 @@ final class Inbox
     public static function cronInboxpurge(\CronTask $task): int
     {
         $days = max(1, (int) ($task->fields['param'] ?? 30));
-        $n = InboxStore::purge($days);
+        $n = InboxStore::purge($days) + Reads::purge();
         $task->addVolume($n);
         return 1;
     }

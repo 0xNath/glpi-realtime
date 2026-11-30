@@ -1,0 +1,117 @@
+<?php
+
+/**
+ * @license GPL-3.0-or-later
+ */
+
+namespace GlpiPlugin\Realtime;
+
+/**
+ * When each user last displayed each ticket, change or problem, and what others added to
+ * its timeline since: the item's form marks them, with a line where the user stopped
+ * reading. Only ids leave here; the timeline itself is GLPI's, which shows each user what
+ * they may see (an id of something they may not see matches nothing on their page).
+ */
+final class Reads
+{
+    public const TABLE = 'glpi_plugin_realtime_reads';
+    public const ITEMTYPES = ['Ticket', 'Change', 'Problem'];
+    /** Rows of users who did not come back for this long go (daily purge). */
+    public const KEEP_DAYS = 180;
+    /** Entries marked at most: a timeline is not a backlog. */
+    private const MAX = 100;
+
+    /**
+     * Since when the user has not seen the item: their last visit; for a first visit,
+     * their oldest unread notification on it (what the bell told them about); else null
+     * (nothing is marked on an item the user discovers).
+     */
+    public static function since(int $uid, string $type, int $id): ?string
+    {
+        global $DB;
+        $row = $DB->request([
+            'SELECT' => ['date_read'], 'FROM' => self::TABLE,
+            'WHERE'  => ['users_id' => $uid, 'itemtype' => $type, 'items_id' => $id],
+        ])->current();
+        if ($row) {
+            return (string) $row['date_read'];
+        }
+        $row = $DB->request([
+            'SELECT' => ['date_creation'], 'FROM' => Inbox::TABLE,
+            'WHERE'  => ['users_id' => $uid, 'itemtype' => $type, 'items_id' => $id, 'is_read' => 0],
+            'ORDER'  => ['date_creation ASC'], 'LIMIT' => 1,
+        ])->current();
+        // A second before: the notification and its followup are written in one request.
+        return $row ? date('Y-m-d H:i:s', (int) strtotime((string) $row['date_creation']) - 1) : null;
+    }
+
+    public static function touch(int $uid, string $type, int $id): void
+    {
+        global $DB;
+        $DB->updateOrInsert(self::TABLE, ['date_read' => date('Y-m-d H:i:s')], ['users_id' => $uid, 'itemtype' => $type, 'items_id' => $id]);
+    }
+
+    /**
+     * Timeline entries others added since $since, as GLPI's timeline names them
+     * (`data-itemtype`, `data-items-id`, and `data-item-action` for approvals):
+     * "ITILFollowup:12", "TicketTask:3", "Document_Item:7" (the document's id),
+     * "TicketValidation:2:validation-answer"...
+     *
+     * @return list<string>
+     */
+    public static function newEntries(int $uid, string $type, int $id, string $since): array
+    {
+        global $DB;
+        $fk = GlpiDirectory::LINKS[$type][2] ?? null;
+        if ($fk === null) {
+            return [];
+        }
+        $after = ['>', $since];
+        $others = ['<>', $uid];
+        $out = [];
+        $add = static function (string $prefix, iterable $rows, string $idField = 'id', string $suffix = '') use (&$out): void {
+            foreach ($rows as $r) {
+                $out[] = $prefix . ':' . (int) $r[$idField] . $suffix;
+            }
+        };
+        $byItem = ['itemtype' => $type, 'items_id' => $id];
+        $limit = ['LIMIT' => self::MAX];
+        $add('ITILFollowup', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilfollowups', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others]] + $limit));
+        $add('ITILSolution', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilsolutions', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others]] + $limit));
+        $add('Document_Item', $DB->request(['SELECT' => ['documents_id'], 'FROM' => 'glpi_documents_items', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others]] + $limit), 'documents_id');
+        $task = "{$type}Task";
+        $add($task, $DB->request(['SELECT' => ['id'], 'FROM' => $task::getTable(), 'WHERE' => [$fk => $id, 'date_creation' => $after, 'users_id' => $others]] + $limit));
+        $validation = "{$type}Validation";
+        if (class_exists($validation)) {
+            $table = $validation::getTable();
+            $add($validation, $DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => [$fk => $id, 'submission_date' => $after, 'users_id' => $others]] + $limit), 'id', ':validation-request');
+            $add($validation, $DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => [$fk => $id, 'validation_date' => $after, 'users_id_validate' => $others]] + $limit), 'id', ':validation-answer');
+        }
+        return array_slice($out, 0, self::MAX);
+    }
+
+    /**
+     * The item's form: what is new for the user (a hidden element the client reads), then
+     * this visit is recorded. Returns the HTML to print ('' when nothing is new).
+     */
+    public static function onForm(int $uid, string $type, int $id): string
+    {
+        if (!in_array($type, self::ITEMTYPES, true)) {
+            return '';
+        }
+        $since = self::since($uid, $type, $id);
+        $entries = $since === null ? [] : self::newEntries($uid, $type, $id, $since);
+        self::touch($uid, $type, $id);
+        if ($entries === []) {
+            return '';
+        }
+        return sprintf('<span hidden data-glpi-realtime-unread="%s"></span>', htmlescape((string) json_encode($entries)));
+    }
+
+    public static function purge(): int
+    {
+        global $DB;
+        $DB->delete(self::TABLE, ['date_read' => ['<', date('Y-m-d H:i:s', time() - self::KEEP_DAYS * DAY_TIMESTAMP)]]);
+        return $DB->affectedRows();
+    }
+}

@@ -35,6 +35,9 @@ final class Grants
         $uid = Session::getLoginUserID();
         if (in_array($item::class, ['Ticket', 'Change', 'Problem', 'ProjectTask'], true) && is_numeric($uid)) {
             try {
+                // What others added since the user's last visit (before the visit is recorded
+                // and the notifications are read: a first visit starts at the oldest unread).
+                echo Reads::onForm((int) $uid, $item::class, $item->getID());
                 InboxStore::markItemRead((int) $uid, $item::class, $item->getID());
             } catch (\Throwable) {
                 // Inbox tables missing (plugin not updated yet): never break the form.

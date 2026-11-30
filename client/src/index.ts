@@ -2,7 +2,7 @@ import { ActivityTracker } from "./activity.ts";
 import { glpiHeaders } from "./http.ts";
 import { RealtimeClient } from "./client.ts";
 import { Bell, InboxController } from "./bell.ts";
-import { InboxApi, labelsFor } from "./inbox.ts";
+import { InboxApi, type InboxList, labelsFor } from "./inbox.ts";
 import { FieldsEditor, targetFor } from "./editor.ts";
 import { applyCatalog, needsCatalog } from "./i18n.ts";
 import { ListPresence } from "./list.ts";
@@ -11,6 +11,7 @@ import { Toasts } from "./notifications.ts";
 import { InboxPage } from "./page.ts";
 import { Chime } from "./sound.ts";
 import { liveStatus, render, setStatus } from "./presence.ts";
+import { markRows, markTimeline } from "./unread.ts";
 import { UpdatesBanner } from "./updates.ts";
 
 declare global {
@@ -36,6 +37,10 @@ function roomsIn(root: ParentNode): string[] {
  * answers with `enabled: false`, gets toasts. The bell refreshes when the server pushes,
  * and polls every minute only while the WebSocket is down.
  */
+/** The bell's latest list: list rows are marked from it whenever they appear (GLPI draws
+ * search results after the page) or it changes. */
+let inbox: InboxList | null = null;
+
 function startInbox(client: RealtimeClient, rootDoc: string): void {
   const api = new InboxApi(rootDoc);
   const t = labelsFor(document.documentElement.lang || navigator.language || "en");
@@ -56,6 +61,11 @@ function startInbox(client: RealtimeClient, rootDoc: string): void {
     } else {
       const chime = new Chime(window);
       new Bell({ doc: document, ctl, api, t, rootDoc, ring: () => chime.play() });
+      // Lists: the rows of items with unread notifications, kept in step with the bell.
+      ctl.onChange((l) => {
+        inbox = l;
+        markRows(document, l);
+      });
     }
     client.on("notification", (msg) => {
       if (msg.t === "notification") ctl.refresh(msg.alert);
@@ -196,6 +206,7 @@ function boot(): void {
     editor = new FieldsEditor(document, client, room, document.documentElement.lang || navigator.language || "en", target);
   };
   followForm();
+  markTimeline(document);
 
   // Connection lost: the bars say so (the state changes) and show nobody until the server
   // sends the lists again.
@@ -212,6 +223,8 @@ function boot(): void {
     }
     followForm();
     followList();
+    markTimeline(document); // a form loaded after the page (GLPI's tabs)
+    if (inbox) markRows(document, inbox); // search results drawn after the bell loaded
     showStatus(); // the title bar may have just appeared
   }).observe(document.body, { childList: true, subtree: true });
 

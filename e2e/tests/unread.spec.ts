@@ -1,0 +1,42 @@
+import { expect, items, login, openAnswer, openItem, test, typeAnswer } from "./helpers.ts";
+
+test("what others added since my last visit: the list's row in bold, the timeline marked once", async ({ browser }) => {
+  test.skip(!items.slaTicket, "RT_SLA_TICKET_ID is not set (a ticket assigned to rt-alice)");
+  const id = items.slaTicket;
+  const alice = await login(browser, "alice");
+  const bob = await login(browser, "bob");
+  // Alice has seen it as it is now, then went to her list of tickets (a tab left on the
+  // ticket would show Bob's answer live: read, then).
+  await openItem(alice, "Ticket", id);
+  await alice.page.goto("/front/ticket.php");
+  const row = alice.page.locator(`table.search-results tbody tr:has(input[name="item[Ticket][${id}]"])`);
+  await expect(row).not.toHaveClass(/glpi-rt-row-unread/);
+
+  // Bob answers.
+  const text = `unread e2e ${Date.now()}`;
+  await openItem(bob, "Ticket", id);
+  await openAnswer(bob.page, "ITILFollowup");
+  await typeAnswer(bob.page, "ITILFollowup", text);
+  await bob.page.locator("#new-ITILFollowup-block button[type=submit][name=add]").click();
+  await expect(bob.page.locator(".itil-timeline")).toContainText(text);
+
+  // Her list: that row stands out at once (her bell was told), and after a reload.
+  await expect(row).toHaveClass(/glpi-rt-row-unread/);
+  await alice.page.reload();
+  await expect(row).toHaveClass(/glpi-rt-row-unread/);
+  await expect(row.locator(".glpi-rt-row-dot")).toHaveAttribute("aria-label", /Unread notifications|Notifications non lues/);
+
+  // Her visit: Bob's followup is marked, below the line where she stopped reading.
+  await openItem(alice, "Ticket", id);
+  const followup = alice.page.locator(".itil-timeline .timeline-item.glpi-rt-unread", { hasText: text });
+  await expect(followup).toHaveCount(1);
+  await expect(alice.page.locator(".glpi-rt-unread-line")).toHaveCount(1);
+  await expect(alice.page.locator(".glpi-rt-unread-line")).toHaveText(/New since your last visit|Nouveau depuis votre dernière visite/);
+
+  // Seen: nothing marked the next time, and the row is plain again.
+  await openItem(alice, "Ticket", id);
+  await expect(alice.page.locator(".itil-timeline")).toContainText(text);
+  await expect(alice.page.locator(".glpi-rt-unread, .glpi-rt-unread-line")).toHaveCount(0);
+  await alice.page.goto("/front/ticket.php");
+  await expect(alice.page.locator(`table.search-results tbody tr:has(input[name="item[Ticket][${id}]"])`)).not.toHaveClass(/glpi-rt-row-unread/);
+});
