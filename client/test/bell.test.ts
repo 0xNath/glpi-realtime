@@ -233,6 +233,22 @@ test("docked in GLPI's header, left of the search; a click elsewhere closes it",
   assert.equal(panel.hidden, true, "closed by a click outside");
 });
 
+test("horizontal layout: docked in the bar under the header, left of the search", async () => {
+  // GLPI's horizontal menu: the dark header holds the menu, the search is in the secondary bar.
+  const { document } = page(`<!doctype html><html lang="en"><head></head><body class="horizontal-layout"><div class="page">
+    <header><div class="hdr"><nav id="navbar-menu"></nav><div class="user"></div></div></header>
+    <div class="navbar secondary-bar"><div class="container-fluid"><ol class="breadcrumb"></ol>
+    <div class="ms-md-auto search-wrap"><form role="search"><input></form></div></div></div>
+    <main id="outside">x</main></div></body></html>`);
+  const fake = fakeApi(list([item({})]));
+  new Bell({ doc: document, ctl: new InboxController(fake.api), api: fake.api, t: en, rootDoc: "", ring: () => {}, go: () => {} });
+  const root = document.querySelector(".glpi-rt-bell")!;
+  assert.equal(root.classList.contains("is-docked"), true);
+  assert.equal(root.parentElement?.parentElement?.classList.contains("secondary-bar"), true, "in the bar under the header");
+  assert.equal(root.nextElementSibling?.classList.contains("search-wrap"), true, "just before the search bar");
+  assert.equal(root.classList.contains("ms-md-auto") && document.querySelector(".search-wrap")!.classList.contains("ms-md-0"), true, "takes over the push to the right");
+});
+
 test("no GLPI header with a search bar: floating; minimized, remembered", async () => {
   const { ctl, $ } = bell(list([item({})]));
   await ctl.load();
