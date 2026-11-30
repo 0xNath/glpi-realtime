@@ -13,6 +13,7 @@ use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\Inbox;
 use GlpiPlugin\Realtime\InboxMerge;
 use GlpiPlugin\Realtime\InboxView;
+use GlpiPlugin\Realtime\SharedRead as SR;
 
 Events::$autoFlush = false;
 Session::$uid = 7; // the author of every change below
@@ -284,6 +285,19 @@ check(in_array(['', 'inbox', [11], true], $pushes, true), 'cancelled for one use
 check(!in_array(11, $pushes[0][2], true) && $pushes[0][1] === 'status_changed' && in_array(13, $pushes[0][2], true), 'no alert for them, the others are told');
 [$rows] = request(fn() => Events::onUpdate($t));
 check($rows[0]['detail'] === '{"status":2,"from":4}', 'a status change says which status it left');
+
+// --- Shared reading: the entity's mode, inherited; the user's choice where it leaves one ---------------------
+
+
+check(SR::resolve([], [5, 2, 0]) === SR::USER, 'nothing set anywhere: each user chooses');
+check(SR::resolve([0 => SR::SHARED], [5, 2, 0]) === SR::SHARED, 'set on the root: inherited by every entity');
+check(SR::resolve([0 => SR::SHARED, 2 => SR::PERSONAL], [5, 2, 0]) === SR::PERSONAL, 'the nearest ancestor that sets it wins');
+check(SR::resolve([0 => SR::SHARED, 2 => SR::PERSONAL, 5 => SR::USER], [5, 2, 0]) === SR::USER, 'the entity itself first');
+check(SR::resolve([5 => SR::INHERIT, 2 => SR::SHARED], [5, 2, 0]) === SR::SHARED, 'explicitly inherited: the parent');
+check(SR::shared(SR::SHARED, false) && SR::shared(SR::USER, true), 'shared when the entity says so, or when it leaves the choice and the user chose it');
+check(!SR::shared(SR::PERSONAL, true) && !SR::shared(SR::USER, false), 'per user when the entity says so, or by default');
+check(Inbox::DEFAULT_PREFERENCES['shared_read'] === false, 'the user\'s choice: per user unless they chose otherwise');
+check(array_intersect(SR::PERSONAL_EVENTS, ['mentioned', 'validation_asked', 'validation_reminder', 'planning_recall']) === SR::PERSONAL_EVENTS && count(SR::PERSONAL_EVENTS) === 4, 'addressed to one person: never shared');
 
 // --- Read state in another tab -------------------------------------------------------------------------------
 Inbox::sync(7);

@@ -6,6 +6,7 @@
 
 use GlpiPlugin\Realtime\Inbox;
 use GlpiPlugin\Realtime\Reads;
+use GlpiPlugin\Realtime\SharedRead;
 use GlpiPlugin\Realtime\Settings;
 
 function plugin_realtime_install(): bool
@@ -65,6 +66,16 @@ function plugin_realtime_install(): bool
         ) ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation} ROW_FORMAT=DYNAMIC");
     }
 
+    // Shared reading mode of each entity that sets one (SharedRead); none: inherited, and
+    // the root entity leaves the choice to each user.
+    if (!$DB->tableExists(SharedRead::TABLE)) {
+        $DB->doQuery("CREATE TABLE `" . SharedRead::TABLE . "` (
+            `entities_id` INT {$sign} NOT NULL,
+            `unread_mode` TINYINT NOT NULL DEFAULT -2 COMMENT '-2 inherit, 0 user choice, 1 shared, 2 per user',
+            PRIMARY KEY (`entities_id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation} ROW_FORMAT=DYNAMIC");
+    }
+
     // Preferences: a missing row means the defaults (Inbox::DEFAULT_PREFERENCES).
     if (!$DB->tableExists(Inbox::PREFS_TABLE)) {
         $DB->doQuery("CREATE TABLE `" . Inbox::PREFS_TABLE . "` (
@@ -92,7 +103,7 @@ function plugin_realtime_uninstall(): bool
     global $DB;
     $config = new Config();
     $config->deleteConfigurationValues(Settings::CONTEXT, array_keys(Settings::DEFAULTS));
-    foreach ([Inbox::TABLE, Inbox::PREFS_TABLE, Reads::TABLE] as $table) {
+    foreach ([Inbox::TABLE, Inbox::PREFS_TABLE, Reads::TABLE, SharedRead::TABLE] as $table) {
         if ($DB->tableExists($table)) {
             $DB->doQuery("DROP TABLE `{$table}`");
         }

@@ -5,6 +5,13 @@ Server and plugin share one version number. Upgrades never change your configura
 
 ## Unreleased
 
+- Shared reading of notifications, per entity (Administration > Entities > Realtime):
+  what a technician reads is read for the other technicians, and an unassigned ticket one
+  of them opened leaves everyone's "New" queue; or per user; or each user's choice (a new
+  preference of the bell, *Shared reading*, off by default); or inherited from the parent
+  entity. Not set: each user's choice, so nothing changes until someone opts in. Never
+  shared: mentions, approvals and planning reminders addressed to one person, and
+  self-service users' notifications. The upgrade creates `glpi_plugin_realtime_entities`.
 - What you have not read yet. In a ticket, change or problem, the followups, tasks,
   solutions, approvals and documents others added since your last visit are marked,
   under a line "New since your last visit" (on a first visit: since the oldest unread

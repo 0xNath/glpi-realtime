@@ -120,7 +120,20 @@ final class NotifyCommand extends AbstractCommand
             'submission_date' => date('Y-m-d H:i:s', time() - 2 * HOUR_TIMESTAMP),
         ]);
 
+        // Shared reading: a ticket rt-alice and rt-carol both observe.
+        $carol = new User();
+        $carol->getFromDBbyName('rt-carol');
+        $shared = (int) (new Ticket())->add([
+            'name' => 'glpi-realtime e2e: shared reading', 'content' => 'Item of the end-to-end tests.',
+            'entities_id' => 0, '_users_id_requester' => (int) $glpi->getID(),
+        ]);
+        $this->step('create the shared ticket', $shared);
+        foreach ([$aliceId, (int) $carol->getID()] as $observer) {
+            $this->step('add an observer', (new Ticket_User())->add(['tickets_id' => $shared, 'users_id' => $observer, 'type' => CommonITILActor::OBSERVER]));
+        }
+
         $output->writeln("notify_ticket=$id");
+        $output->writeln("shared_ticket=$shared");
         return 0;
     }
 }

@@ -151,6 +151,7 @@
       "others": "Activity on tickets, changes and problems I can see (Others tab)",
       "mentions": "When I am mentioned (@)",
       "edits": "Followups and tasks edited or deleted",
+      "shared": "Shared reading: what I read is read for the other technicians reading shared, and the other way round (where the entity leaves the choice)",
       "sound": "Sound",
       "desktop": "Desktop notifications while GLPI is in the background (this browser)",
       "soundQueues": {

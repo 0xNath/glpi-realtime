@@ -119,8 +119,17 @@ msgstr ""
 msgid "Cookie name: letters, digits, _ and - only."
 msgstr ""
 
+#: src/EntityTab.php:71
+#, php-format
+msgid "Currently: %s"
+msgstr ""
+
 #: src/Console/CheckCommand.php:34
 msgid "Do not request GLPI's URL (web server checks)"
+msgstr ""
+
+#: src/EntityTab.php:46
+msgid "Each user's choice (their preference)"
 msgstr ""
 
 #: front/config.php:132
@@ -166,6 +175,10 @@ msgstr ""
 msgid "For instant revocation: notify-keyspace-events Kgx in valkey.conf, and keyspace_events = true in config.toml."
 msgstr ""
 
+#: src/EntityTab.php:63
+msgid "For tickets, changes and problems of this entity. Never shared: mentions, approvals and planning reminders addressed to one person, notifications of self-service users, and what is new in a timeline since one's last visit."
+msgstr ""
+
 #: front/config.php:39 src/Console/CheckCommand.php:56
 msgid "GLPI"
 msgstr ""
@@ -201,6 +214,10 @@ msgstr ""
 
 #: front/config.php:47 src/Console/CheckCommand.php:65
 msgid "Info"
+msgstr ""
+
+#: src/EntityTab.php:44
+msgid "Inherited from the parent entity"
 msgstr ""
 
 #: src/Health.php:116
@@ -254,6 +271,10 @@ msgstr ""
 #: src/Health.php:205
 #, php-format
 msgid "Missing: %s."
+msgstr ""
+
+#: src/EntityTab.php:64
+msgid "Mode"
 msgstr ""
 
 #: front/config.php:100 src/Console/CheckCommand.php:87
@@ -328,6 +349,10 @@ msgstr ""
 msgid "PHP redis extension"
 msgstr ""
 
+#: src/EntityTab.php:48
+msgid "Per user: everyone reads for themselves"
+msgstr ""
+
 #: src/Health.php:463
 #, php-format
 msgid "Plugin %s, server %s."
@@ -345,7 +370,7 @@ msgstr ""
 msgid "Read, write, publish and delete allowed."
 msgstr ""
 
-#: front/config.php:35
+#: front/config.php:35 src/EntityTab.php:22
 msgid "Realtime"
 msgstr ""
 
@@ -421,6 +446,18 @@ msgstr ""
 
 #: front/config.php:26
 msgid "Settings saved. The checks below use them."
+msgstr ""
+
+#: src/EntityTab.php:62
+msgid "Shared reading of notifications"
+msgstr ""
+
+#: front/entity.form.php:23
+msgid "Shared reading saved."
+msgstr ""
+
+#: src/EntityTab.php:47
+msgid "Shared: what a technician reads is read for the others"
 msgstr ""
 
 #: src/Health.php:443
@@ -510,6 +547,10 @@ msgstr ""
 #: src/Health.php:170
 #, php-format
 msgid "This page is served over %s: the WebSocket cookie is \"Secure\" and browsers only send it over HTTPS."
+msgstr ""
+
+#: front/entity.form.php:19
+msgid "This setting cannot be saved for this entity."
 msgstr ""
 
 #: front/config.php:115

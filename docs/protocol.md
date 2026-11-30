@@ -266,6 +266,18 @@ GLPI chose to show this user, and ignores the others. A first visit starts at th
 oldest unread notification on the item; without one, nothing is marked. List rows are
 marked from the bell's list (unread items), without another request.
 
+**Shared reading** (`SharedRead`): per entity (Administration > Entities > Realtime:
+inherited from the parent, shared, per user, or each user's choice: their *Shared
+reading* preference; the root entity, when not set, leaves the choice to each user). The
+item's entity decides. When a technician in shared mode reads notifications of an item
+(opens it, clicks it in the bell, marks it or a tab read), the same notifications (same
+events) of the other technicians in shared mode are read too, and an unassigned ticket
+that was in the reader's "New" queue leaves theirs; their tabs refresh (`sync`). Only
+what the reader had: the author of a change, who has no notification of it, reads nothing
+for the others by displaying the item again. Never shared: mentions, approvals asked of
+one person and their reminders, planning reminders, self-service users' notifications,
+and the timeline's "new since your last visit".
+
 The self-service interface has no bell: it shows a toast for each `alert`.
 
 ## Closing

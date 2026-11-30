@@ -20,6 +20,7 @@ shown live, one editor at a time, and instant notifications.
 | Bell: planning reminders of tasks, approvals still waiting (GLPI's reminders, with or without its mails) | ✓ | project tasks |
 | Mentions ("@name") notified at once | ✓ | |
 | Unread: what others added since your last visit marked in the timeline; list rows with unread notifications in bold | ✓ | |
+| Shared reading (a team inbox), per entity or each user's choice | ✓ | |
 
 GLPI works unchanged when the server, Valkey or the plugin is absent. Documentation:
 [install](#install) (or [with containers](#with-containers)),

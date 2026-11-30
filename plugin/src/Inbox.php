@@ -100,6 +100,9 @@ final class Inbox
         'notify_mentions'           => true,
         // Followups and tasks edited or deleted (GLPI mails them by default too).
         'notify_edits'              => true,
+        // Shared reading with the other technicians, where the entity leaves the choice
+        // to each user (SharedRead).
+        'shared_read'               => false,
         // Sound, globally and per queue.
         'sound_enabled'             => true,
         'sound_new'                 => true,

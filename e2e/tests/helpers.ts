@@ -35,6 +35,7 @@ export const items = {
   solutionTicket: Number(process.env.RT_SOLUTION_TICKET_ID ?? 0),
   slaTicket: Number(process.env.RT_SLA_TICKET_ID ?? 0),
   notifyTicket: Number(process.env.RT_NOTIFY_TICKET_ID ?? 0),
+  sharedTicket: Number(process.env.RT_SHARED_TICKET_ID ?? 0),
   change: Number(process.env.RT_CHANGE_ID ?? 0),
   problem: Number(process.env.RT_PROBLEM_ID ?? 0),
   computer: Number(process.env.RT_COMPUTER_ID ?? 0),
