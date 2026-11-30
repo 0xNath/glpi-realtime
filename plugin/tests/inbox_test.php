@@ -125,7 +125,25 @@ $dir->groups[4] = [80, 81];
 [$rows] = request(fn() => Events::onAdd(new Group_Ticket(['tickets_id' => 5, 'groups_id' => 4, 'type' => A])));
 check(summary($rows) === ['80:assigned:group', '81:assigned:group'], 'group assigned: its members');
 [$rows] = request(fn() => Events::onAdd(new Ticket_User(['tickets_id' => 5, 'users_id' => 82, 'type' => O])));
-check($rows === [], 'observer added: nothing');
+check(summary($rows) === ['82:actor_added:direct'] && $rows[0]['detail'] === '{"role":"observer"}', 'observer added: told, with the role');
+[$rows] = request(fn() => Events::onAdd(new Group_Ticket(['tickets_id' => 5, 'groups_id' => 4, 'type' => R])));
+check(summary($rows) === ['80:actor_added:group', '81:actor_added:group'] && $rows[0]['detail'] === '{"role":"requester"}', 'requester group added: its members');
+[$rows] = request(fn() => Events::onAdd(new Ticket_User(['tickets_id' => 5, 'users_id' => 7, 'type' => R])));
+check($rows === [], 'adding oneself: nothing');
+[$rows] = request(fn() => Events::onUpdate(new Ticket_User(['tickets_id' => 5, 'users_id' => 82, 'type' => O], ['use_notification'])));
+check($rows === [], 'actor link edited (not its role): nothing');
+$dir->actors['Ticket:10'] = [83 => ['channel' => 'direct', 'types' => [O]], 13 => ['channel' => 'direct', 'types' => [A]]];
+[$rows] = request(function () {
+    Events::onAdd(new Ticket(['id' => 10, 'entities_id' => 0]));
+    Events::onAdd(new Ticket_User(['tickets_id' => 10, 'users_id' => 83, 'type' => O]));
+});
+check(!in_array('83:actor_added:direct', summary($rows), true) && in_array('83:created:direct', summary($rows), true), 'observer of a new ticket: "created" says it');
+$m = '<span data-user-mention="true" data-user-id="84">@Eve</span>';
+[$rows] = request(function () use ($m) {
+    Events::onAdd(new ITILFollowup(['id' => 9, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 0, 'content' => $m]));
+    Events::onAdd(new Ticket_User(['tickets_id' => 5, 'users_id' => 84, 'type' => O])); // GLPI makes the mentioned an observer
+});
+check(in_array('84:mentioned:direct', summary($rows), true) && !in_array('84:actor_added:direct', summary($rows), true), 'mentioned, hence observer: the mention says it');
 [$rows, $pushes, $cleanups] = request(fn() => Events::onPurge(new Ticket_User(['tickets_id' => 5, 'users_id' => 90, 'type' => A])));
 check($cleanups === ['Ticket:5' => [90]] && $pushes === [['', 'inbox', [90], true]], 'actor removed: their notifications on it go, their bell refreshes');
 [$rows, $pushes, $cleanups] = request(fn() => Events::onPurge(new Ticket_User(['tickets_id' => 5, 'users_id' => 13, 'type' => A])));
@@ -151,6 +169,78 @@ check($rows === [] && $cleanups === ['ProjectTask:3' => null], 'project task del
 check(summary($rows) === ['93:assigned:direct'], 'user added to a project task team');
 [$rows] = request(fn() => Events::onPurge(new ProjectTaskTeam(['projecttasks_id' => 3, 'itemtype' => 'User', 'items_id' => 93])));
 check($rows === [], 'removed from the team: nothing announced');
+
+// --- Documents -----------------------------------------------------------------------------------------------
+[$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5])));
+check(count($rows) === 7 && $rows[0]['event'] === 'document_added', 'document on the ticket: actors and others');
+[$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1])));
+check(summary($rows) === ['13:document_added:direct', '21:document_added:group', '22:document_added:group'], 'private document (GLPI 12): assigned technicians only');
+[$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 3, 'itemtype' => 'ITILFollowup', 'items_id' => 1])));
+check($rows === [], 'document of a followup: the followup says it');
+[$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 3, 'itemtype' => 'Computer', 'items_id' => 1])));
+check($rows === [], 'document of an asset: not a bell matter');
+[$rows] = request(function () {
+    Events::onAdd(new ITILSolution(['id' => 8, 'itemtype' => 'Ticket', 'items_id' => 5]));
+    Events::onAdd(new Document_Item(['documents_id' => 4, 'itemtype' => 'Ticket', 'items_id' => 5]));
+});
+check(array_unique(array_column($rows, 'event')) === ['solution'], 'document added with something else: that one says it');
+[$rows] = request(fn() => Events::onPurge(new Document_Item(['documents_id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5])));
+check($rows === [], 'document removed: nothing');
+
+// --- Pending reasons ----------------------------------------------------------------------------------------
+$dir->pendingReasons[2] = 'Waiting for the supplier';
+[$rows] = request(function () {
+    Events::onAdd(new PendingReason_Item(['pendingreasons_id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5]));
+    Events::onAdd(new PendingReason_Item(['pendingreasons_id' => 2, 'itemtype' => 'ITILFollowup', 'items_id' => 9]));
+    Events::onUpdate(new Ticket(['id' => 5, 'status' => 4], ['status']));
+});
+check(array_unique(array_column($rows, 'event')) === ['pending_added'] && count($rows) === 7, 'put on hold: the reason, instead of the status change (once, on the ticket)');
+check($rows[0]['detail'] === '{"reason":"Waiting for the supplier"}', 'with the reason\'s name');
+[$rows] = request(function () {
+    Events::onPurge(new PendingReason_Item(['pendingreasons_id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5]));
+    Events::onAdd(new PendingReason_Item(['pendingreasons_id' => 3, 'itemtype' => 'Ticket', 'items_id' => 5]));
+});
+check(array_unique(array_column($rows, 'event')) === ['pending_added'] && $rows[0]['detail'] === '', 'reason replaced (GLPI deletes, then adds): one "on hold", unknown reason without a name');
+[$rows] = request(function () {
+    Events::onPurge(new PendingReason_Item(['pendingreasons_id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5]));
+    Events::onUpdate(new Ticket(['id' => 5, 'status' => 2], ['status']));
+});
+check(array_unique(array_column($rows, 'event')) === ['pending_removed'], 'back from hold: "pending lifted", instead of the status change');
+[$rows] = request(function () {
+    Events::onAdd(new ITILSolution(['id' => 9, 'itemtype' => 'Ticket', 'items_id' => 5]));
+    Events::onPurge(new PendingReason_Item(['pendingreasons_id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5]));
+});
+check(!in_array('pending_removed', array_column($rows, 'event'), true), 'solved while on hold (GLPI\'s automatic resolution): the solution says it');
+
+// --- Followups and tasks edited or deleted ----------------------------------------------------------------------
+[$rows] = request(fn() => Events::onUpdate(new ITILFollowup(['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 0], ['content', 'date_mod'])));
+check(count($rows) === 7 && $rows[0]['event'] === 'followup_updated', 'public followup edited: like a new one');
+[$rows] = request(fn() => Events::onUpdate(new ITILFollowup(['id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1], ['content'])));
+check(summary($rows) === ['13:followup_updated:direct', '21:followup_updated:group', '22:followup_updated:group'], 'private followup edited: assigned technicians only');
+[$rows] = request(fn() => Events::onUpdate(new ITILFollowup(['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5], ['date_mod', 'timeline_position'])));
+check($rows === [], 'followup touched without a change of content: nothing');
+[$rows] = request(fn() => Events::onPurge(new ITILFollowup(['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 0])));
+check(count($rows) === 7 && $rows[0]['event'] === 'followup_deleted', 'followup deleted');
+[$rows] = request(fn() => Events::onUpdate(new TicketTask(['id' => 6, 'tickets_id' => 5, 'is_private' => 0, 'users_id_tech' => 13], ['state'])));
+check(count($rows) === 7 && $rows[0]['event'] === 'task_updated', 'task done (state): actors and others');
+[$rows] = request(fn() => Events::onUpdate(new TicketTask(['id' => 6, 'tickets_id' => 5, 'is_private' => 0, 'users_id_tech' => 51], ['users_id_tech', 'content'])));
+check(summary($rows) !== [] && in_array('51:task_added:direct', summary($rows), true) && !in_array('51:task_updated:direct', summary($rows), true), 'task given to someone and edited: "given to you" for them');
+[$rows] = request(fn() => Events::onUpdate(new TicketTask(['id' => 6, 'tickets_id' => 5], ['date_mod'])));
+check($rows === [], 'task touched without a change: nothing');
+[$rows] = request(fn() => Events::onPurge(new TicketTask(['id' => 6, 'tickets_id' => 5, 'is_private' => 1])));
+check(summary($rows) === ['13:task_deleted:direct', '21:task_deleted:group', '22:task_deleted:group'], 'private task deleted: assigned technicians only');
+[$rows, , $cleanups] = request(function () {
+    Events::onPurge(new ITILFollowup(['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5]));
+    Events::onPurge(new TicketTask(['id' => 6, 'tickets_id' => 5]));
+    Events::onPurge(new Ticket(['id' => 5]));
+});
+check($rows === [] && $cleanups === ['Ticket:5' => null], 'ticket purged with its followups and tasks: no "deleted" notifications');
+
+$edit = ['itemtype' => 'Ticket', 'channel' => 'direct', 'event' => 'task_updated'];
+check(InboxView::wanted($edit, Inbox::DEFAULT_PREFERENCES), 'edits shown by default (GLPI mails them by default too)');
+check(!InboxView::wanted($edit, ['notify_edits' => false] + Inbox::DEFAULT_PREFERENCES), 'unless the user turned them off');
+check(InboxView::wanted(['event' => 'commented'] + $edit, ['notify_edits' => false] + Inbox::DEFAULT_PREFERENCES), 'new followups are not edits');
+check(!InboxView::wanted($edit, ['notify_edits' => true, 'notify_ticket_direct' => false] + Inbox::DEFAULT_PREFERENCES), 'and the per-type choice still applies');
 
 // --- Read state in another tab -------------------------------------------------------------------------------
 Inbox::sync(7);

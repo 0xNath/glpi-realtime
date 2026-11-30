@@ -127,7 +127,12 @@ else
     seed
 fi
 
-echo "==> Time-to-resolve alerts (the slaalert task, run now)"
+echo "==> What the bell announces besides followups and assignments, on a new ticket"
+nout=$(console plugins:rtseed:notify)
+echo "$nout"
+grep -q '^notify_ticket=[0-9]' <<<"$nout" || die "notify: $nout"
+
+echo "==> Bell alerts: time to resolve, planning and approval reminders (the slaalert task, run now)"
 console plugins:rtseed:cron slaalert
 
 # An automatic action run from the command line changes a ticket, as the mail collector
@@ -151,6 +156,7 @@ RT_TICKET_ID=$(id ticket)
 RT_ASSIGN_TICKET_ID=$(id assign_ticket)
 RT_SOLUTION_TICKET_ID=$(id solution_ticket)
 RT_SLA_TICKET_ID=$(id sla_ticket)
+RT_NOTIFY_TICKET_ID=$(sed -n 's/^notify_ticket=\([0-9]*\).*/\1/p' <<<"$nout")
 RT_CHANGE_ID=$(id change)
 RT_PROBLEM_ID=$(id problem)
 RT_COMPUTER_ID=$(id computer)

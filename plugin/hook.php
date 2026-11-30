@@ -65,7 +65,7 @@ function plugin_realtime_install(): bool
         'param'   => 30, // days a read notification is kept
     ]);
     CronTask::register(Inbox::class, 'slaalert', 5 * MINUTE_TIMESTAMP, [
-        'comment' => 'Realtime: warn assigned technicians of tickets nearing or past their time to resolve',
+        'comment' => 'Realtime: bell alerts (time to resolve, planning reminders of tasks, approval reminders)',
         'mode'    => CronTask::MODE_EXTERNAL,
     ]);
     return true;

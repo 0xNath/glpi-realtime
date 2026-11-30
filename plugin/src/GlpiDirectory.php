@@ -223,6 +223,110 @@ final class GlpiDirectory implements Directory
         return $out;
     }
 
+    /** Task type => [table, parent type]. */
+    private const TASKS = [
+        'TicketTask'  => ['glpi_tickettasks', 'Ticket'],
+        'ChangeTask'  => ['glpi_changetasks', 'Change'],
+        'ProblemTask' => ['glpi_problemtasks', 'Problem'],
+    ];
+
+    public function dueRecalls(int $from, int $to): array
+    {
+        global $DB;
+        $out = [];
+        $rows = $DB->request([
+            'SELECT' => ['itemtype', 'items_id', 'users_id', 'when'],
+            'FROM'   => 'glpi_planningrecalls',
+            'WHERE'  => [
+                'itemtype' => [...array_keys(self::TASKS), 'ProjectTask'],
+                'users_id' => ['>', 0],
+                'AND'      => [
+                    ['when' => ['>=', date('Y-m-d H:i:s', $from)]],
+                    ['when' => ['<=', date('Y-m-d H:i:s', $to)]],
+                ],
+            ],
+            'LIMIT'  => self::MAX,
+        ]);
+        foreach ($rows as $row) {
+            $when = strtotime((string) $row['when']);
+            $taskType = (string) $row['itemtype'];
+            $taskId = (int) $row['items_id'];
+            if ($when === false || $taskId <= 0) {
+                continue;
+            }
+            if ($taskType === 'ProjectTask') {
+                [$type, $id] = ['ProjectTask', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_projecttasks', 'WHERE' => ['id' => $taskId]])->count() > 0 ? $taskId : 0];
+            } else {
+                [$table, $type] = self::TASKS[$taskType];
+                $fk = self::LINKS[$type][2];
+                $task = $DB->request(['SELECT' => [$fk], 'FROM' => $table, 'WHERE' => ['id' => $taskId]])->current();
+                $id = (int) ($task[$fk] ?? 0);
+                // Like GLPI: no reminder once the parent is solved or closed (nor in the trash).
+                $parent = $id > 0 ? $DB->request(['SELECT' => ['status', 'is_deleted'], 'FROM' => $type::getTable(), 'WHERE' => ['id' => $id]])->current() : null;
+                if (!$parent || !empty($parent['is_deleted']) || in_array((int) $parent['status'], [\CommonITILObject::SOLVED, \CommonITILObject::CLOSED], true)) {
+                    $id = 0;
+                }
+            }
+            if ($id > 0) {
+                $out[] = ['users_id' => (int) $row['users_id'], 'itemtype' => $type, 'items_id' => $id, 'when' => $when, 'task' => "$taskType:$taskId"];
+            }
+        }
+        return $out;
+    }
+
+    public function waitingValidations(): array
+    {
+        global $DB;
+        $out = [];
+        $intervals = \Entity::getEntitiesToNotify('approval_reminder_repeat_interval');
+        if ($intervals === []) {
+            return [];
+        }
+        foreach (['TicketValidation' => 'Ticket', 'ChangeValidation' => 'Change'] as $class => $type) {
+            $fk = self::LINKS[$type][2];
+            $rows = $DB->request([
+                'SELECT'     => ['v.id', 'v.entities_id', "v.$fk", 'v.submission_date', 'v.itemtype_target', 'v.items_id_target', 'v.users_id_validate'],
+                'FROM'       => $class::getTable() . ' AS v',
+                'INNER JOIN' => [$type::getTable() . ' AS i' => ['ON' => ['i' => 'id', 'v' => $fk]]],
+                'WHERE'      => [
+                    'v.status'        => \CommonITILValidation::WAITING,
+                    'v.entities_id'   => array_keys($intervals),
+                    'i.is_deleted'    => 0,
+                    ['NOT' => ['v.submission_date' => null]],
+                    ['NOT' => ['i.status' => [\CommonITILObject::SOLVED, \CommonITILObject::CLOSED]]],
+                ],
+                'LIMIT'      => self::MAX,
+            ]);
+            foreach ($rows as $row) {
+                $submitted = strtotime((string) $row['submission_date']);
+                if ($submitted === false) {
+                    continue;
+                }
+                $targetType = (string) ($row['itemtype_target'] ?: 'User');
+                $out[] = [
+                    'id'          => (int) $row['id'],
+                    'itemtype'    => $type,
+                    'items_id'    => (int) $row[$fk],
+                    'submitted'   => $submitted,
+                    'interval'    => (int) $intervals[(int) $row['entities_id']],
+                    'target_type' => $targetType === 'Group' ? 'Group' : 'User',
+                    'target_id'   => (int) ($row['items_id_target'] ?: $row['users_id_validate']),
+                ];
+            }
+        }
+        return $out;
+    }
+
+    public function pendingReasonName(int $id): string
+    {
+        global $DB;
+        if ($id <= 0) {
+            return '';
+        }
+        $row = $DB->request(['SELECT' => ['name'], 'FROM' => 'glpi_pendingreasons', 'WHERE' => ['id' => $id]])->current();
+        return (string) ($row['name'] ?? '');
+    }
+
     public function notified(string $itemtype, int $id, string $event, string $detail): array
     {
         global $DB;

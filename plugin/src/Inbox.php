@@ -47,9 +47,28 @@ final class Inbox
     public const TTR_SOON = 'ttr_soon';
     /** ...or passed it. */
     public const TTR_LATE = 'ttr_late';
+    /** Added as a requester or an observer (`detail.role`). */
+    public const ACTOR_ADDED = 'actor_added';
+    /** A document attached to the item itself (not to a followup: that one is `commented`). */
+    public const DOCUMENT_ADDED = 'document_added';
+    /** Put on hold with a pending reason (`detail.reason`), or the reason lifted. */
+    public const PENDING_ADDED = 'pending_added';
+    public const PENDING_REMOVED = 'pending_removed';
+    /** Followups and tasks edited or deleted (the `notify_edits` preference). */
+    public const FOLLOWUP_UPDATED = 'followup_updated';
+    public const FOLLOWUP_DELETED = 'followup_deleted';
+    public const TASK_UPDATED = 'task_updated';
+    public const TASK_DELETED = 'task_deleted';
+    public const EDITS = [self::FOLLOWUP_UPDATED, self::FOLLOWUP_DELETED, self::TASK_UPDATED, self::TASK_DELETED];
+    /** GLPI's planning reminder of a task, to its user (`detail.when`, `detail.task`). */
+    public const PLANNING_RECALL = 'planning_recall';
+    /** An approval still waiting after the entity's reminder interval (`detail.n`: which one). */
+    public const VALIDATION_REMINDER = 'validation_reminder';
 
     /** Updated fields worth a notification ("updated" event). */
     public const WATCHED_FIELDS = ['name', 'content', 'priority', 'urgency', 'impact', 'itilcategories_id', 'type', 'time_to_resolve'];
+    /** Task fields whose change is announced (`task_updated`). */
+    private const TASK_FIELDS = ['content', 'state', 'begin', 'end', 'actiontime'];
 
     public const ITIL = ['Ticket', 'Change', 'Problem'];
     private const TASKS = ['TicketTask' => 'Ticket', 'ChangeTask' => 'Change', 'ProblemTask' => 'Problem'];
@@ -62,6 +81,7 @@ final class Inbox
         'Ticket', 'Change', 'Problem', 'ProjectTask', 'ProjectTaskTeam', 'ITILFollowup', 'ITILSolution',
         'TicketTask', 'ChangeTask', 'ProblemTask', 'TicketValidation', 'ChangeValidation',
         'Ticket_User', 'Change_User', 'Problem_User', 'Group_Ticket', 'Change_Group', 'Group_Problem',
+        'Document_Item', 'PendingReason_Item',
     ];
 
     public const DEFAULT_PREFERENCES = [
@@ -78,6 +98,8 @@ final class Inbox
         'notify_others'             => false,
         // "@me" in a description, followup, task, solution or approval.
         'notify_mentions'           => true,
+        // Followups and tasks edited or deleted (GLPI mails them by default too).
+        'notify_edits'              => true,
         // Sound, globally and per queue.
         'sound_enabled'             => true,
         'sound_new'                 => true,
@@ -194,9 +216,7 @@ final class Inbox
         if (in_array($class, self::ITIL, true)) {
             self::onItil($item, $action);
         } elseif ($class === 'ITILFollowup') {
-            if ($action === 'add') {
-                self::onFollowup($f);
-            }
+            self::onFollowup($f, $action, $updates);
         } elseif (isset(self::TASKS[$class])) {
             self::onTask(self::TASKS[$class], $f, $action, $updates);
         } elseif ($class === 'ITILSolution') {
@@ -209,6 +229,10 @@ final class Inbox
             self::onProjectTask($f, $action, $updates);
         } elseif ($class === 'ProjectTaskTeam') {
             self::onProjectTaskTeam($f, $action);
+        } elseif ($class === 'Document_Item') {
+            self::onDocument($f, $action);
+        } elseif ($class === 'PendingReason_Item') {
+            self::onPendingReason($f, $action);
         }
     }
 
@@ -332,16 +356,25 @@ final class Inbox
         }
     }
 
-    private static function onFollowup(array $f): void
+    private static function onFollowup(array $f, string $action, array $updates): void
     {
         $type = (string) ($f['itemtype'] ?? '');
         $id = (int) ($f['items_id'] ?? 0);
         if (!in_array($type, self::ITIL, true)) {
             return;
         }
+        $event = match (true) {
+            $action === 'add' => self::COMMENTED,
+            $action === 'update' && array_intersect(['content', 'is_private'], $updates) !== [] => self::FOLLOWUP_UPDATED,
+            $action === 'purge' => self::FOLLOWUP_DELETED,
+            default => null,
+        };
+        if ($event === null) {
+            return;
+        }
         // Private: technicians assigned only, never requesters or observers.
         $private = !empty($f['is_private']);
-        self::toActors($type, $id, self::COMMENTED, [], $f, assigneesOnly: $private, others: !$private);
+        self::toActors($type, $id, $event, [], $f, assigneesOnly: $private, others: !$private);
     }
 
     private static function onTask(string $type, array $f, string $action, array $updates): void
@@ -352,6 +385,10 @@ final class Inbox
         $private = !empty($f['is_private']);
         if ($action === 'add') {
             self::toActors($type, $id, self::TASK_ADDED, [], $f, assigneesOnly: $private, others: !$private);
+        } elseif ($action === 'update' && array_intersect([...self::TASK_FIELDS, 'is_private'], $updates) !== []) {
+            self::toActors($type, $id, self::TASK_UPDATED, [], $f, assigneesOnly: $private, others: !$private);
+        } elseif ($action === 'purge') {
+            self::toActors($type, $id, self::TASK_DELETED, [], $f, assigneesOnly: $private, others: !$private);
         }
         // The technician of the task is always told, directly.
         if ($tech > 0 && ($action === 'add' || ($action === 'update' && in_array('users_id_tech', $updates, true)))) {
@@ -410,11 +447,47 @@ final class Inbox
             }
             return;
         }
-        $assigned = (int) ($f['type'] ?? 0) === CommonITILActor::ASSIGN;
-        if ($assigned && ($action === 'add' || ($action === 'update' && in_array('type', $updates, true)))) {
+        if ($action !== 'add' && !($action === 'update' && in_array('type', $updates, true))) {
+            return;
+        }
+        $role = (int) ($f['type'] ?? 0);
+        $channel = $isUser ? 'direct' : 'group';
+        if ($role === CommonITILActor::ASSIGN) {
             foreach ($members as $uid) {
-                self::add($uid, $type, $id, self::ASSIGNED, $isUser ? 'direct' : 'group', [], $f);
+                self::add($uid, $type, $id, self::ASSIGNED, $channel, [], $f);
             }
+        } elseif ($role === CommonITILActor::REQUESTER || $role === CommonITILActor::OBSERVER) {
+            $detail = ['role' => $role === CommonITILActor::REQUESTER ? 'requester' : 'observer'];
+            foreach ($members as $uid) {
+                self::add($uid, $type, $id, self::ACTOR_ADDED, $channel, $detail, $f);
+            }
+        }
+    }
+
+    /** A document linked to the item itself; private (GLPI 12): assigned technicians only. */
+    private static function onDocument(array $f, string $action): void
+    {
+        $type = (string) ($f['itemtype'] ?? '');
+        if ($action !== 'add' || !in_array($type, self::ITIL, true)) {
+            return;
+        }
+        $private = !empty($f['is_private']);
+        self::toActors($type, (int) ($f['items_id'] ?? 0), self::DOCUMENT_ADDED, [], $f, assigneesOnly: $private, others: !$private);
+    }
+
+    /** A pending reason set on the item, or lifted (GLPI replaces one by deleting it first). */
+    private static function onPendingReason(array $f, string $action): void
+    {
+        $type = (string) ($f['itemtype'] ?? '');
+        $id = (int) ($f['items_id'] ?? 0);
+        if (!in_array($type, self::ITIL, true)) {
+            return;
+        }
+        if ($action === 'add') {
+            $reason = self::dir()->pendingReasonName((int) ($f['pendingreasons_id'] ?? 0));
+            self::toActors($type, $id, self::PENDING_ADDED, $reason === '' ? [] : ['reason' => $reason], $f);
+        } elseif ($action === 'purge') {
+            self::toActors($type, $id, self::PENDING_REMOVED, [], $f);
         }
     }
 
@@ -539,15 +612,44 @@ final class Inbox
         $rows = self::$rows;
         $byItem = [];
         foreach ($rows as $key => $r) {
+            // An item trashed or purged in this request (its followups and tasks go with it).
+            if (array_key_exists("{$r['itemtype']}:{$r['items_id']}", self::$cleanups) && self::$cleanups["{$r['itemtype']}:{$r['items_id']}"] === null) {
+                unset($rows[$key]);
+                continue;
+            }
             $byItem["{$r['users_id']}|{$r['itemtype']}|{$r['items_id']}"][$r['event']] = $key;
         }
+        $drop = static function (array $events, string $event) use (&$rows): void {
+            if (isset($events[$event])) {
+                unset($rows[$events[$event]]);
+            }
+        };
         foreach ($byItem as $events) {
             // "Created" says less than "assigned to you"; a refused solution explains the status change.
-            if (isset($events[self::ASSIGNED], $events[self::CREATED])) {
-                unset($rows[$events[self::CREATED]]);
+            if (isset($events[self::ASSIGNED])) {
+                $drop($events, self::CREATED);
             }
-            if (isset($events[self::SOLUTION_REFUSED], $events[self::STATUS_CHANGED])) {
-                unset($rows[$events[self::STATUS_CHANGED]]);
+            if (isset($events[self::SOLUTION_REFUSED])) {
+                $drop($events, self::STATUS_CHANGED);
+            }
+            // Made requester or observer while the item was created, assigned or mentioning you.
+            if (isset($events[self::CREATED]) || isset($events[self::ASSIGNED]) || isset($events[self::MENTIONED])) {
+                $drop($events, self::ACTOR_ADDED);
+            }
+            // A pending reason explains the status change; replaced (removed, then added): added.
+            if (isset($events[self::PENDING_ADDED]) || isset($events[self::PENDING_REMOVED])) {
+                $drop($events, self::STATUS_CHANGED);
+            }
+            if (isset($events[self::PENDING_ADDED]) || isset($events[self::SOLUTION])) {
+                $drop($events, self::PENDING_REMOVED);
+            }
+            // Task given to you and edited at once: given to you.
+            if (isset($events[self::TASK_ADDED])) {
+                $drop($events, self::TASK_UPDATED);
+            }
+            // Documents come with what is said about them (creation, followup...).
+            if (count($events) > 1) {
+                $drop($events, self::DOCUMENT_ADDED);
             }
         }
         return array_values($rows);
@@ -603,7 +705,7 @@ final class Inbox
     public static function cronInfo(string $name): array
     {
         if ($name === 'slaalert') {
-            return ['description' => 'Warn assigned technicians of tickets nearing or past their time to resolve'];
+            return ['description' => 'Bell alerts: time to resolve of assigned tickets, planning reminders of tasks, approval reminders'];
         }
         return [
             'description' => 'Purge read notifications and those of inactive users',
@@ -642,9 +744,59 @@ final class Inbox
         return $added;
     }
 
+    /**
+     * GLPI's planning reminders of tasks (ITIL tasks: on their ticket, change or problem;
+     * project tasks), to the user who set them, once their time came (within a day: an old
+     * backlog is not announced at once), once per reminder time. GLPI mails them only when
+     * its own notifications are on: the bell does not depend on that.
+     */
+    public static function planningRecalls(int $now): int
+    {
+        $added = 0;
+        foreach (self::dir()->dueRecalls($now - DAY_TIMESTAMP, $now) as $r) {
+            $detail = ['when' => $r['when'], 'task' => $r['task']];
+            if (in_array($r['users_id'], self::dir()->notified($r['itemtype'], $r['items_id'], self::PLANNING_RECALL, (string) json_encode($detail)), true)) {
+                continue;
+            }
+            self::add($r['users_id'], $r['itemtype'], $r['items_id'], self::PLANNING_RECALL, 'direct', $detail, [], system: true);
+            $added++;
+        }
+        return $added;
+    }
+
+    /**
+     * Approvals still waiting after their entity's reminder interval (GLPI's "Approval
+     * reminder", per entity): their approver (user, or members of the group) is reminded
+     * once per interval elapsed, within a day of it (no backlog at once). Like GLPI's own
+     * reminder, but whether or not GLPI's notifications are on.
+     */
+    public static function validationReminders(int $now): int
+    {
+        $added = 0;
+        foreach (self::dir()->waitingValidations() as $v) {
+            $interval = $v['interval'];
+            $elapsed = $now - $v['submitted'];
+            $n = $interval > 0 ? intdiv($elapsed, $interval) : 0;
+            if ($n < 1 || $elapsed - $n * $interval > DAY_TIMESTAMP) {
+                continue;
+            }
+            $detail = ['validation' => $v['id'], 'n' => $n];
+            $done = array_flip(self::dir()->notified($v['itemtype'], $v['items_id'], self::VALIDATION_REMINDER, (string) json_encode($detail)));
+            $group = $v['target_type'] === 'Group';
+            foreach ($group ? self::dir()->groupMembers($v['target_id']) : [$v['target_id']] as $uid) {
+                if ($uid > 0 && !isset($done[$uid])) {
+                    self::add($uid, $v['itemtype'], $v['items_id'], self::VALIDATION_REMINDER, $group ? 'group' : 'direct', $detail, [], system: true);
+                    $added++;
+                }
+            }
+        }
+        return $added;
+    }
+
     public static function cronSlaalert(\CronTask $task): int
     {
-        $task->addVolume(self::slaAlerts(time()));
+        $now = time();
+        $task->addVolume(self::slaAlerts($now) + self::planningRecalls($now) + self::validationReminders($now));
         // Written and published now, not only at the end of the process (setup.php registers
         // that flush early, as GLPI's command line exits in its own shutdown handler).
         Events::flush();

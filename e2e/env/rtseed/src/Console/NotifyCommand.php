@@ -1,0 +1,107 @@
+<?php
+
+/**
+ * @license GPL-3.0-or-later
+ */
+
+namespace GlpiPlugin\Rtseed\Console;
+
+use CommonITILActor;
+use CommonITILValidation;
+use Document;
+use Document_Item;
+use Entity;
+use Glpi\Console\AbstractCommand;
+use ITILFollowup;
+use PendingReason;
+use PendingReason_Item;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\OutputInterface;
+use Ticket;
+use Ticket_User;
+use TicketTask;
+use User;
+
+/**
+ * Does, on a new ticket, what the bell announces beyond followups and assignments (tests
+ * only): rt-alice made an observer, a document attached, a pending reason set, a followup
+ * edited, a task of hers with a planning reminder due, an approval asked of her two hours
+ * ago in an entity that reminds after one hour. Each step is its own "request" (the
+ * plugin's notifications are flushed after each), as when done from the web interface.
+ * The slaalert task, run afterwards, adds the reminders. Prints "notify_ticket=<id>".
+ */
+final class NotifyCommand extends AbstractCommand
+{
+    protected function configure()
+    {
+        parent::configure();
+        $this->setName('plugins:rtseed:notify');
+        $this->setDescription('Does what the bell announces on a new ticket (tests only)');
+    }
+
+    private function step(string $what, mixed $ok): void
+    {
+        if ($ok === false || $ok === 0 || $ok === null) {
+            throw new \RuntimeException("Cannot $what");
+        }
+        \GlpiPlugin\Realtime\Events::flush();
+    }
+
+    protected function execute(InputInterface $input, OutputInterface $output): int
+    {
+        global $DB;
+        $alice = new User();
+        $glpi = new User();
+        if (!$alice->getFromDBbyName('rt-alice') || !$glpi->getFromDBbyName('glpi')) {
+            throw new \RuntimeException('Run plugins:rtseed:seed first');
+        }
+        $aliceId = (int) $alice->getID();
+
+        $ticket = new Ticket();
+        $id = (int) $ticket->add([
+            'name'                => 'glpi-realtime e2e: notifications',
+            'content'             => 'Item of the end-to-end tests.',
+            'entities_id'         => 0,
+            '_users_id_requester' => (int) $glpi->getID(),
+        ]);
+        $this->step('create the ticket', $id);
+
+        $this->step('add an observer', (new Ticket_User())->add(['tickets_id' => $id, 'users_id' => $aliceId, 'type' => CommonITILActor::OBSERVER]));
+
+        // A document, then its link to the ticket (what GLPI does after an upload, which a
+        // document created for an item requires).
+        $doc = (int) (new Document())->add(['name' => 'glpi-realtime e2e document', 'link' => 'https://glpi.example.org/doc', 'entities_id' => 0]);
+        $this->step('attach a document', $doc > 0 ? (new Document_Item())->add(['documents_id' => $doc, 'itemtype' => Ticket::class, 'items_id' => $id]) : false);
+
+        $reason = (int) (new PendingReason())->add(['name' => 'e2e: waiting for the supplier', 'entities_id' => 0, 'is_recursive' => 1]);
+        $ticket->getFromDB($id);
+        $this->step('set a pending reason', $reason > 0 && PendingReason_Item::createForItem($ticket, [
+            'pendingreasons_id' => $reason, 'followup_frequency' => 0, 'followups_before_resolution' => 0,
+        ]));
+
+        $followup = new ITILFollowup();
+        $fid = (int) $followup->add(['itemtype' => Ticket::class, 'items_id' => $id, 'content' => 'First version.', 'is_private' => 0]);
+        $this->step('add a followup', $fid);
+        $this->step('edit the followup', $followup->update(['id' => $fid, 'content' => 'Second version.']));
+
+        $task = (int) (new TicketTask())->add(['tickets_id' => $id, 'content' => 'A task of rt-alice.', 'users_id_tech' => $aliceId]);
+        $this->step('add a task', $task);
+        // Her planning reminder of the task, due a minute ago (as GLPI's form sets it).
+        $DB->insert('glpi_planningrecalls', [
+            'itemtype' => TicketTask::class, 'items_id' => $task, 'users_id' => $aliceId,
+            'before_time' => 0, 'when' => date('Y-m-d H:i:s', time() - 60),
+        ]);
+
+        // Approval asked of rt-alice two hours ago; the root entity reminds after an hour.
+        $DB->update(Entity::getTable(), ['approval_reminder_repeat_interval' => HOUR_TIMESTAMP], ['id' => 0]);
+        $DB->insert('glpi_ticketvalidations', [
+            'tickets_id' => $id, 'entities_id' => 0, 'users_id' => (int) $glpi->getID(),
+            'itemtype_target' => User::class, 'items_id_target' => $aliceId, 'users_id_validate' => $aliceId,
+            'comment_submission' => 'Approve, please.', 'status' => CommonITILValidation::WAITING,
+            'submission_date' => date('Y-m-d H:i:s', time() - 2 * HOUR_TIMESTAMP),
+        ]);
+
+        $output->writeln("notify_ticket=$id");
+        return 0;
+    }
+}

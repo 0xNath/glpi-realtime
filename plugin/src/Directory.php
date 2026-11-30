@@ -57,6 +57,28 @@ interface Directory
      */
     public function dueTickets(int $from, int $to): array;
 
+    /**
+     * GLPI planning reminders whose time is between $from and $to (Unix seconds), of tasks
+     * of open, not deleted tickets, changes and problems (on the parent item), and of
+     * project tasks.
+     *
+     * @return list<array{users_id: int, itemtype: string, items_id: int, when: int, task: string}>
+     *         `task`: "TicketTask:12", the task the reminder is about
+     */
+    public function dueRecalls(int $from, int $to): array;
+
+    /**
+     * Approvals waiting on open, not deleted tickets and changes of entities with an
+     * approval reminder interval.
+     *
+     * @return list<array{id: int, itemtype: string, items_id: int, submitted: int, interval: int, target_type: string, target_id: int}>
+     *         `submitted`: Unix seconds; `interval`: seconds; `target_type`: 'User' or 'Group'
+     */
+    public function waitingValidations(): array;
+
+    /** Name of a pending reason ('' when unknown). */
+    public function pendingReasonName(int $id): string;
+
     /** Users who already have this notification (same item, event and detail). @return list<int> */
     public function notified(string $itemtype, int $id, string $event, string $detail): array;
 }
