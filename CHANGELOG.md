@@ -3,7 +3,7 @@
 Server and plugin share one version number. Upgrades never change your configuration:
 "Configuration" lists what to edit yourself.
 
-## Unreleased
+## 0.8.1
 
 - Release: the plugin archive (`glpi-plugin-realtime-<version>.tar.bz2`) of 0.8.0 was
   damaged and could not be unpacked; use 0.8.1's (or the plugin in the server archive).
