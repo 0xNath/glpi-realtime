@@ -24,8 +24,9 @@ use User;
 
 /**
  * Does, on a new ticket, what the bell announces beyond followups and assignments (tests
- * only): rt-alice made an observer, a document attached, a pending reason set, a followup
- * edited, a task of hers with a planning reminder due, an approval asked of her two hours
+ * only): rt-alice made an observer, the status changed and changed back, a document
+ * attached, a pending reason set, a followup added and edited then another one, a task of
+ * hers with a planning reminder due, an approval asked of her two hours
  * ago in an entity that reminds after one hour. Each step is its own "request" (the
  * plugin's notifications are flushed after each), as when done from the web interface.
  * The slaalert task, run afterwards, adds the reminders. Prints "notify_ticket=<id>".
@@ -42,7 +43,9 @@ final class NotifyCommand extends AbstractCommand
     private function step(string $what, mixed $ok): void
     {
         if ($ok === false || $ok === 0 || $ok === null) {
-            throw new \RuntimeException("Cannot $what");
+            // GLPI says why in the messages it keeps for the next page.
+            $why = json_encode($_SESSION['MESSAGE_AFTER_REDIRECT'] ?? []);
+            throw new \RuntimeException("Cannot $what: $why");
         }
         \GlpiPlugin\Realtime\Events::flush();
     }
@@ -68,6 +71,15 @@ final class NotifyCommand extends AbstractCommand
 
         $this->step('add an observer', (new Ticket_User())->add(['tickets_id' => $id, 'users_id' => $aliceId, 'type' => CommonITILActor::OBSERVER]));
 
+        // A status changed, then back before she looked: nothing new for her (before the
+        // pending reason: GLPI lifts it on any change of status).
+        // Without a profile, GLPI lets only an automatic action change it (as the mail
+        // collector does).
+        $_SESSION['glpicronuserrunning'] = 'cron_rtseed';
+        $this->step('change the status', $ticket->update(['id' => $id, 'status' => Ticket::WAITING]));
+        $this->step('change the status back', $ticket->update(['id' => $id, 'status' => Ticket::INCOMING]));
+        unset($_SESSION['glpicronuserrunning']);
+
         // A document, then its link to the ticket (what GLPI does after an upload, which a
         // document created for an item requires).
         $doc = (int) (new Document())->add(['name' => 'glpi-realtime e2e document', 'link' => 'https://glpi.example.org/doc', 'entities_id' => 0]);
@@ -83,6 +95,8 @@ final class NotifyCommand extends AbstractCommand
         $fid = (int) $followup->add(['itemtype' => Ticket::class, 'items_id' => $id, 'content' => 'First version.', 'is_private' => 0]);
         $this->step('add a followup', $fid);
         $this->step('edit the followup', $followup->update(['id' => $fid, 'content' => 'Second version.']));
+        // Another one: with the first, unread, "2 new followups".
+        $this->step('add another followup', (new ITILFollowup())->add(['itemtype' => Ticket::class, 'items_id' => $id, 'content' => 'Another one.', 'is_private' => 0]));
 
         $task = (int) (new TicketTask())->add(['tickets_id' => $id, 'content' => 'A task of rt-alice.', 'users_id_tech' => $aliceId]);
         $this->step('add a task', $task);

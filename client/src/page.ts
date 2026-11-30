@@ -1,6 +1,6 @@
 import { eventIcon, ensureStyle, type InboxController, openPreferences } from "./bell.ts";
 import { h, icon, safeHref } from "./dom.ts";
-import { actorName, eventText, type Group, groups, groupText, type InboxApi, type InboxList, type Labels, type Tab, tabs } from "./inbox.ts";
+import { authors, eventText, type Group, groups, groupText, type InboxApi, type InboxList, type Labels, type Tab, tabs } from "./inbox.ts";
 
 /** "today" | "week" | "month" | "" ("today": the browser's day), for the instant `ts` (Unix seconds). */
 export function inPeriod(ts: number, period: string, now: Date): boolean {
@@ -142,7 +142,7 @@ export class InboxPage {
       h("td", { text: o.entity ?? "" }),
       h("td", { text: (o.requesters ?? []).join(", ") }),
       h("td", { text: o.type_label ?? o.type }),
-      h("td", { text: actorName(list, latest.actor, t) }),
+      h("td", { text: authors(list, latest, t) }),
       h("td", {}, eventIcon(latest.event), " ", eventText(latest, style, t)),
       h("td", { text: groupText(g, style, t) }),
       h("td", {}, actions),

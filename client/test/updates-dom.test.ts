@@ -82,6 +82,17 @@ test("toasts: one per alert, its text and link, closed by hand or after a while,
   assert.equal(all().length, 0, "gone after the delay");
 });
 
+test("toasts: the latest news of an item replaces its previous toast", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const document = itemPage();
+  const toasts = new Toasts(document, "/glpi", 15_000);
+  toasts.show({ nid: "a", kind: "commented", room: "Ticket:42", by: BOB, alert: true } as any, 1);
+  toasts.show({ nid: "b", kind: "commented", room: "Ticket:43", by: BOB, alert: true } as any, 1);
+  toasts.show({ nid: "c", kind: "status_changed", room: "Ticket:42", by: BOB, alert: true } as any, 1);
+  const all = Array.from(document.querySelectorAll<HTMLElement>(".glpi-rt-toast"));
+  assert.deepEqual(all.map((e) => [e.dataset.room, e.dataset.kind]), [["Ticket:43", "commented"], ["Ticket:42", "status_changed"]]);
+});
+
 test("toasts: no link for a room that is not an item", () => {
   const document = itemPage();
   new Toasts(document, "").show({ nid: "x", kind: "inbox", room: "", by: BOB, alert: true } as any, 1);

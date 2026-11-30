@@ -15,7 +15,8 @@ export interface InboxItem {
   key: string;
   event: string;
   channel: string;
-  detail: { fields?: string[]; status?: number; in?: string; role?: string; reason?: string } | null;
+  /** `count`, `actors`: notifications folded into this one since it was last read. */
+  detail: { fields?: string[]; status?: number; in?: string; role?: string; reason?: string; count?: number; actors?: number[] } | null;
   is_read: boolean;
   actor: number;
   /** "YYYY-MM-DD HH:MM:SS", in GLPI's timezone (shown as is). */
@@ -88,6 +89,15 @@ export const LABELS = register("inbox", {
     assumed: "Ticket pris en charge",
     open: "Ouvrir",
     updates: (n: number) => `${n} mises à jour`,
+    plural: {
+      commented: (n: number) => `${n} nouveaux suivis`,
+      followup_updated: (n: number) => `${n} suivis modifiés`,
+      followup_deleted: (n: number) => `${n} suivis supprimés`,
+      task_added: (n: number) => `${n} nouvelles tâches`,
+      task_updated: (n: number) => `${n} tâches modifiées`,
+      task_deleted: (n: number) => `${n} tâches supprimées`,
+      document_added: (n: number) => `${n} nouveaux documents`,
+    } as Record<string, (n: number) => string>,
     glpi: "GLPI",
     colon: " : ",
     ago: { now: "à l'instant", m: (n: number) => `il y a ${n} min`, h: (n: number) => `il y a ${n} h`, d: (n: number) => `il y a ${n} j` },
@@ -184,6 +194,15 @@ export const LABELS = register("inbox", {
     assumed: "Ticket assumed",
     open: "Open",
     updates: (n: number) => `${n} updates`,
+    plural: {
+      commented: (n: number) => `${n} new followups`,
+      followup_updated: (n: number) => `${n} followups edited`,
+      followup_deleted: (n: number) => `${n} followups deleted`,
+      task_added: (n: number) => `${n} new tasks`,
+      task_updated: (n: number) => `${n} tasks edited`,
+      task_deleted: (n: number) => `${n} tasks deleted`,
+      document_added: (n: number) => `${n} new documents`,
+    } as Record<string, (n: number) => string>,
     glpi: "GLPI",
     colon: ": ",
     ago: { now: "just now", m: (n: number) => `${n} min ago`, h: (n: number) => `${n} h ago`, d: (n: number) => `${n} d ago` },
@@ -336,8 +355,12 @@ export function eventText(it: InboxItem, style: Preferences["update_message_styl
       if (texts.length === 1 || style === "priority") return texts[0];
       return style === "combined" ? texts.join(" + ") : t.fields.multiple;
     }
-    default:
+    default: {
+      const n = Number(it.detail?.count ?? 1);
+      const plural = t.plural[it.event];
+      if (n > 1 && plural) return plural(n);
       return t.events[it.event] ?? t.events.updated;
+    }
   }
 }
 
@@ -394,6 +417,12 @@ export function timeAgo(ts: number, now: Date, t: Labels): string {
   if (s < 3600) return t.ago.m(Math.floor(s / 60));
   if (s < 86400) return t.ago.h(Math.floor(s / 3600));
   return t.ago.d(Math.floor(s / 86400));
+}
+
+/** Who did it: every author of a folded notification ("Bob, Alice"), else its author. */
+export function authors(list: InboxList, it: InboxItem, t: Labels): string {
+  const ids = Array.isArray(it.detail?.actors) && it.detail.actors.length ? it.detail.actors : [it.actor];
+  return ids.map((uid) => actorName(list, Number(uid), t)).join(", ");
 }
 
 export function actorName(list: InboxList, uid: number, t: Labels): string {

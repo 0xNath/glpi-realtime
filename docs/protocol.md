@@ -232,6 +232,23 @@ in another tab, preferences saved) never alerts and reaches the author's own tab
 | `validation_reminder` (`detail.validation`, `detail.n`) | an approval still waiting after its entity's *Approval reminder* interval: its approver (user, or the group's members), once per interval elapsed (within a day of it); checked by the `slaalert` task; published with author 0 |
 | `ttr_soon` / `ttr_late` (`detail.ttr`: Unix seconds) | tickets, not solved or closed: assigned users and members of assigned groups, within their *Time to resolve* preference before it (30 min, 1 h by default, 4 h, or never) / once passed (up to a day late); once per time to resolve; checked every 5 minutes by the `slaalert` task; published with author 0 (GLPI's own alert, never withheld) |
 
+**Folding** (`InboxMerge`): a notification joins the recipient's **unread** one of the
+same family on the same item instead of adding a row; that row takes the latest date,
+author and channel. Read ones are never touched: what comes after reading is a new row.
+
+| Family | Folded |
+|---|---|
+| `commented` + `followup_updated`, `task_added` + `task_updated` | counted (`detail.count`); a new one says more than an edit, and an edit of an unread new one adds nothing |
+| `followup_deleted`, `task_deleted`, `document_added` | counted |
+| `updated` | every field changed since (`detail.fields`) |
+| `status_changed` (`detail.from`: the status left) | the latest status; **back to the one the user knew: the notification goes** |
+| `pending_added` / `pending_removed` | put on hold and lifted (or the reverse) before reading: the notification goes; another reason: the latest |
+| `actor_added` | same role only |
+
+A folded row lists its authors in `detail.actors` (the latest 5). Never folded: approvals,
+assignments, mentions, solutions, creations, transfers, reminders. A notification that
+cancels one is not pushed as such: the recipient's tabs refresh silently (`sync`).
+
 "Others": technicians with the STEAL right on the item's entity who enabled *Notify others*.
 Queues are computed per reader: **New** (nobody assigned), **Mine**, **Team** (one of my
 groups), **Others**, **Resolved**, **Closed** (or one **Ended** tab). Opening an item marks

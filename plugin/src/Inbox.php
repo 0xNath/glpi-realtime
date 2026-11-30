@@ -347,7 +347,9 @@ final class Inbox
             return;
         }
         if (in_array('status', $updates, true)) {
-            self::toActors($type, $id, self::STATUS_CHANGED, ['status' => (int) ($f['status'] ?? 0)], $f);
+            // `from`: the status before, so that a change and its undoing cancel out (InboxMerge).
+            $from = array_key_exists('status', $item->oldvalues) ? ['from' => (int) $item->oldvalues['status']] : [];
+            self::toActors($type, $id, self::STATUS_CHANGED, ['status' => (int) ($f['status'] ?? 0)] + $from, $f);
             return;
         }
         $fields = array_values(array_intersect(self::WATCHED_FIELDS, $updates));
@@ -670,11 +672,16 @@ final class Inbox
         self::$rows = self::$broadcasts = self::$cleanups = self::$syncs = [];
 
         $insert ??= self::$writer ?? [InboxStore::class, 'write'];
-        $insert($rows, $cleanups);
+        $cancelled = array_flip((array) ($insert($rows, $cleanups) ?? []));
 
         $pushes = [];
         $grouped = [];
-        foreach ($rows as $r) {
+        foreach ($rows as $i => $r) {
+            if (isset($cancelled[$i])) {
+                // Back to what the user knew (InboxMerge): their bell refreshes, silently.
+                $syncs[$r['users_id']] = true;
+                continue;
+            }
             $grouped["{$r['itemtype']}:{$r['items_id']}|{$r['event']}"][] = $r['users_id'];
             unset($syncs[$r['users_id']]); // told anyway
         }

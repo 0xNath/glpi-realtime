@@ -146,7 +146,11 @@ export class Toasts {
       body.append(a);
     }
     toast.append(header, body);
-    this.container().appendChild(toast);
+    // One toast per item: the latest news of it replaces the previous one.
+    const c = this.container();
+    toast.dataset.room = n.room;
+    for (const old of Array.from(c.querySelectorAll<HTMLElement>(".glpi-rt-toast"))) if (old.dataset.room === n.room) old.remove();
+    c.appendChild(toast);
     setTimeout(() => {
       // Keep it while the user reads it.
       if (!toast.matches(":hover")) toast.remove();
