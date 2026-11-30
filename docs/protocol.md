@@ -224,6 +224,12 @@ in another tab, preferences saved) never alerts and reaches the author's own tab
 | `validation_asked` / `validation_done` | approver (user or group members) / actors |
 | `transferred` | entity changed: actors, or technicians of the new entity when unassigned |
 | `mentioned` (`detail.in`: `description`, `followup`, `task`, `solution`, `validation`) | users newly mentioned ("@name", GLPI's rich text mentions), whatever their role; the user's *When I am mentioned* preference |
+| `actor_added` (`detail.role`: `requester`, `observer`) | the user added as requester or observer, members of the group added; not when the item was just created, assigned to them or mentions them (that says it) |
+| `document_added` | a document attached to the item itself (one in a followup is `commented`): actors and "others"; private (GLPI 12): assigned technicians; not when something else of the same request says it |
+| `pending_added` (`detail.reason`: its name) / `pending_removed` | pending reason set / lifted: actors and "others" (replaces `status_changed`; a reason replaced is `pending_added`, one lifted by a solution is `solution`) |
+| `followup_updated`, `followup_deleted`, `task_updated`, `task_deleted` | like a new followup or task (private: assigned technicians); a task's content, state, dates or duration; none when the item itself is purged; the user's *Followups and tasks edited or deleted* preference |
+| `planning_recall` (`detail.when`: Unix seconds, `detail.task`: `TicketTask:12`...) | GLPI's planning reminder of a task (ITIL tasks: on their item; project tasks), to whoever set it, once its time came (up to a day late), once; checked by the `slaalert` task, whether GLPI's own notifications are on or not; published with author 0 |
+| `validation_reminder` (`detail.validation`, `detail.n`) | an approval still waiting after its entity's *Approval reminder* interval: its approver (user, or the group's members), once per interval elapsed (within a day of it); checked by the `slaalert` task; published with author 0 |
 | `ttr_soon` / `ttr_late` (`detail.ttr`: Unix seconds) | tickets, not solved or closed: assigned users and members of assigned groups, within their *Time to resolve* preference before it (30 min, 1 h by default, 4 h, or never) / once passed (up to a day late); once per time to resolve; checked every 5 minutes by the `slaalert` task; published with author 0 (GLPI's own alert, never withheld) |
 
 "Others": technicians with the STEAL right on the item's entity who enabled *Notify others*.

@@ -101,6 +101,25 @@ test("the bell warns of an assigned ticket's time to resolve", async ({ browser 
   await expect(row).toContainText(/Time to resolve soon|Échéance de résolution proche/);
 });
 
+test("observer, document, pending reason, edited followup, planning and approval reminders reach the bell", async ({ browser }) => {
+  test.skip(!items.notifyTicket, "RT_NOTIFY_TICKET_ID is not set (e2e/env/up.sh: plugins:rtseed:notify, then the slaalert task)");
+  const alice = await login(browser, "alice");
+  const resp = await alice.page.request.get("/plugins/realtime/ajax/inbox.php?read=1&full=0");
+  expect(resp.status()).toBe(200);
+  const list = await resp.json();
+  const events = list.items.filter((i: { key: string }) => i.key === `Ticket:${items.notifyTicket}`);
+  const by = (e: string) => events.find((i: { event: string }) => i.event === e);
+  expect(by("actor_added")?.detail, "made an observer").toEqual({ role: "observer" });
+  expect(by("document_added"), "a document attached").toBeTruthy();
+  expect(by("pending_added")?.detail, "put on hold, with the reason").toEqual({ reason: "e2e: waiting for the supplier" });
+  expect(by("followup_updated"), "a followup edited").toBeTruthy();
+  expect(by("planning_recall")?.detail?.task, "her task's planning reminder").toMatch(/^TicketTask:\d+$/);
+  expect(by("validation_reminder")?.detail?.n, "her approval, waiting for two hours (reminder after one)").toBe(2);
+  // The bell shows the most important of them for the ticket.
+  const panel = await openBell(alice.page);
+  await expect(panel.locator(`.glpi-rt-n[data-key="Ticket:${items.notifyTicket}"]`)).toContainText(/Approval still waiting|Validation toujours en attente/);
+});
+
 /** Sets the user's menu layout (GLPI's preferences, Personalization); returns the previous one. */
 async function setLayout(page: Page, layout: "vertical" | "horizontal"): Promise<string> {
   await goto(page, "/front/preference.php?forcetab=Config$1");

@@ -15,7 +15,7 @@ export interface InboxItem {
   key: string;
   event: string;
   channel: string;
-  detail: { fields?: string[]; status?: number; in?: string } | null;
+  detail: { fields?: string[]; status?: number; in?: string; role?: string; reason?: string } | null;
   is_read: boolean;
   actor: number;
   /** "YYYY-MM-DD HH:MM:SS", in GLPI's timezone (shown as is). */
@@ -89,6 +89,7 @@ export const LABELS = register("inbox", {
     open: "Ouvrir",
     updates: (n: number) => `${n} mises à jour`,
     glpi: "GLPI",
+    colon: " : ",
     ago: { now: "à l'instant", m: (n: number) => `il y a ${n} min`, h: (n: number) => `il y a ${n} h`, d: (n: number) => `il y a ${n} j` },
     events: {
       created: "Nouvel élément vous concernant",
@@ -108,6 +109,19 @@ export const LABELS = register("inbox", {
       mentioned: "Vous avez été mentionné",
       ttr_soon: "Échéance de résolution proche",
       ttr_late: "Échéance de résolution dépassée",
+      actor_added_requester: "Vous avez été ajouté comme demandeur",
+      actor_added_observer: "Vous avez été ajouté comme observateur",
+      actor_added_requester_group: "Votre groupe a été ajouté comme demandeur",
+      actor_added_observer_group: "Votre groupe a été ajouté comme observateur",
+      document_added: "Nouveau document",
+      pending_added: "Mis en attente",
+      pending_removed: "Attente levée",
+      followup_updated: "Suivi modifié",
+      followup_deleted: "Suivi supprimé",
+      task_updated: "Tâche modifiée",
+      task_deleted: "Tâche supprimée",
+      planning_recall: "Rappel de planning",
+      validation_reminder: "Validation toujours en attente",
     } as Record<string, string>,
     mentionIn: {
       description: "dans la description",
@@ -138,6 +152,7 @@ export const LABELS = register("inbox", {
       types: { ticket: "Tickets", change: "Changements", problem: "Problèmes", projecttask: "Tâches de projet" } as Record<string, string>,
       others: "Activité des tickets, changements et problèmes que je peux voir (onglet Autres)",
       mentions: "Quand on me mentionne (@)",
+      edits: "Suivis et tâches modifiés ou supprimés",
       sound: "Son",
       desktop: "Notifications du bureau quand GLPI est en arrière-plan (ce navigateur)",
       soundQueues: { sound_new: "Nouveaux", sound_mine: "Mes tickets", sound_team: "Équipe", sound_other: "Autres", sound_ended: "Résolus / clos" } as Record<string, string>,
@@ -170,6 +185,7 @@ export const LABELS = register("inbox", {
     open: "Open",
     updates: (n: number) => `${n} updates`,
     glpi: "GLPI",
+    colon: ": ",
     ago: { now: "just now", m: (n: number) => `${n} min ago`, h: (n: number) => `${n} h ago`, d: (n: number) => `${n} d ago` },
     events: {
       created: "New item concerning you",
@@ -189,6 +205,19 @@ export const LABELS = register("inbox", {
       mentioned: "You were mentioned",
       ttr_soon: "Time to resolve soon",
       ttr_late: "Time to resolve passed",
+      actor_added_requester: "You were added as a requester",
+      actor_added_observer: "You were added as an observer",
+      actor_added_requester_group: "Your group was added as a requester",
+      actor_added_observer_group: "Your group was added as an observer",
+      document_added: "New document",
+      pending_added: "Put on hold",
+      pending_removed: "No longer on hold",
+      followup_updated: "Followup edited",
+      followup_deleted: "Followup deleted",
+      task_updated: "Task edited",
+      task_deleted: "Task deleted",
+      planning_recall: "Planning reminder",
+      validation_reminder: "Approval still waiting",
     } as Record<string, string>,
     mentionIn: {
       description: "in the description",
@@ -219,6 +248,7 @@ export const LABELS = register("inbox", {
       types: { ticket: "Tickets", change: "Changes", problem: "Problems", projecttask: "Project tasks" } as Record<string, string>,
       others: "Activity on tickets, changes and problems I can see (Others tab)",
       mentions: "When I am mentioned (@)",
+      edits: "Followups and tasks edited or deleted",
       sound: "Sound",
       desktop: "Desktop notifications while GLPI is in the background (this browser)",
       soundQueues: { sound_new: "New", sound_mine: "Mine", sound_team: "Team", sound_other: "Others", sound_ended: "Resolved / closed" } as Record<string, string>,
@@ -264,8 +294,9 @@ export function inTab(queue: Queue, tab: Tab): boolean {
 
 /** Most important first: what the bell says when an item has several events. */
 const IMPORTANCE = [
-  "ttr_late", "solution_refused", "validation_asked", "ttr_soon", "mentioned", "assigned", "transferred", "created", "solution",
-  "validation_done", "commented", "task_added", "status_changed", "updated",
+  "ttr_late", "solution_refused", "validation_asked", "validation_reminder", "ttr_soon", "planning_recall", "mentioned", "assigned",
+  "actor_added", "transferred", "created", "solution", "validation_done", "pending_added", "pending_removed", "commented", "task_added",
+  "document_added", "status_changed", "followup_updated", "task_updated", "followup_deleted", "task_deleted", "updated",
 ];
 
 /** Field changes, most important first (Notifier+ "priority" style). */
@@ -286,6 +317,14 @@ export function eventText(it: InboxItem, style: Preferences["update_message_styl
       return it.channel === "group" ? t.events.assigned_group : t.events.assigned;
     case "validation_done":
       return it.detail?.status === 4 ? t.events.validation_refused : t.events.validation_accepted;
+    case "actor_added": {
+      const role = it.detail?.role === "requester" ? "requester" : "observer";
+      return t.events[`actor_added_${role}${it.channel === "group" ? "_group" : ""}`];
+    }
+    case "pending_added": {
+      const reason = typeof it.detail?.reason === "string" ? it.detail.reason : "";
+      return reason ? `${t.events.pending_added}${t.colon}${reason}` : t.events.pending_added;
+    }
     case "mentioned": {
       const where = t.mentionIn[String(it.detail?.in ?? "")];
       return where ? `${t.events.mentioned} ${where}` : t.events.mentioned;

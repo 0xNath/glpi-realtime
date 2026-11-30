@@ -87,6 +87,16 @@ const EVENT_ICONS: Record<string, string> = {
   mentioned: "at",
   ttr_soon: "clock",
   ttr_late: "alarm",
+  actor_added: "user-plus",
+  document_added: "paperclip",
+  pending_added: "player-pause",
+  pending_removed: "player-play",
+  followup_updated: "message",
+  followup_deleted: "message-off",
+  task_updated: "checkbox",
+  task_deleted: "trash",
+  planning_recall: "calendar-event",
+  validation_reminder: "clipboard-check",
 };
 
 export function eventIcon(event: string): HTMLElement {
@@ -459,6 +469,7 @@ export function openPreferences(doc: Document, list: InboxList, t: Labels, save:
       h("table", {}, h("thead", {}, h("tr", {}, h("th"), h("th", { text: t.p.direct }), h("th", { text: t.p.group }))), h("tbody", {}, ...types)),
     ]),
     box("notify_mentions", t.p.mentions),
+    box("notify_edits", t.p.edits),
     list.can_see_others ? box("notify_others", t.p.others) : null,
     h("h3", { text: t.p.sound }),
     box("sound_enabled", t.p.sound),

@@ -3,6 +3,24 @@
 Server and plugin share one version number. Upgrades never change your configuration:
 "Configuration" lists what to edit yourself.
 
+## Unreleased
+
+- Bell: more of what GLPI notifies by mail.
+  - Added as a requester or an observer (you, or your group).
+  - A document attached to the item.
+  - Put on hold, with the pending reason, and taken off hold.
+  - Followups and tasks edited or deleted, to whoever their new versions would reach
+    (private ones: assigned technicians). A new preference, *Followups and tasks edited
+    or deleted*, turns them off; on by default, as GLPI's own notifications of them.
+  - Planning reminders of tasks (tickets, changes, problems, project tasks), to whoever
+    set them, and approvals still waiting after the entity's *Approval reminder*
+    interval, to their approver. Both are checked by the `slaalert` automatic action
+    (every 5 minutes, GLPI's cron), whether GLPI's mail notifications are on or not.
+  Nothing to edit. Protocol: new notification kinds (`actor_added`, `document_added`,
+  `pending_added`, `pending_removed`, `followup_updated`, `followup_deleted`,
+  `task_updated`, `task_deleted`, `planning_recall`, `validation_reminder`), shown by
+  older clients as "Item updated".
+
 ## 0.8.1
 
 - Release: the plugin archive (`glpi-plugin-realtime-<version>.tar.bz2`) of 0.8.0 was

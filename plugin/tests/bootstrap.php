@@ -286,6 +286,8 @@ final class Change_Group extends CommonITILActor {}
 
 final class Document_Item extends CommonDBTM {}
 
+final class PendingReason_Item extends CommonDBTM {}
+
 final class Group_User extends CommonDBTM
 {
     /** @var array<int, list<int>> */
@@ -386,6 +388,28 @@ final class FakeDirectory implements Directory
     public function dueTickets(int $from, int $to): array
     {
         return array_filter($this->due, static fn(int $t) => $t >= $from && $t <= $to);
+    }
+
+    /** @var list<array{users_id: int, itemtype: string, items_id: int, when: int, task: string}> */
+    public array $recalls = [];
+    /** @var list<array{id: int, itemtype: string, items_id: int, submitted: int, interval: int, target_type: string, target_id: int}> */
+    public array $validations = [];
+    /** @var array<int, string> */
+    public array $pendingReasons = [];
+
+    public function dueRecalls(int $from, int $to): array
+    {
+        return array_values(array_filter($this->recalls, static fn(array $r) => $r['when'] >= $from && $r['when'] <= $to));
+    }
+
+    public function waitingValidations(): array
+    {
+        return $this->validations;
+    }
+
+    public function pendingReasonName(int $id): string
+    {
+        return $this->pendingReasons[$id] ?? '';
     }
 
     public function notified(string $itemtype, int $id, string $event, string $detail): array

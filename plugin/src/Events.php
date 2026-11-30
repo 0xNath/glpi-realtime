@@ -333,7 +333,7 @@ final class Events
     {
         // GLPI's own alerts (time to resolve) have no author: never withheld from the user
         // whose request happened to run the cron task.
-        $system = [Inbox::TTR_SOON => true, Inbox::TTR_LATE => true];
+        $system = [Inbox::TTR_SOON => true, Inbox::TTR_LATE => true, Inbox::PLANNING_RECALL => true, Inbox::VALIDATION_REMINDER => true];
         $groups = [];
         foreach ($pushes as [$item, $kind, $uids, $sync]) {
             $g = isset($system[$kind]) ? 'system' : 'by';

@@ -102,5 +102,61 @@ foreach ($msgs as $m) {
     }
 }
 check($byKind === ['ttr_soon' => 0, 'assigned' => 7], 'alerts published by GLPI (id 0), other notifications by their author');
+$msgs = array_map(fn($m) => json_decode($m, true), Events::notices(['id' => 7, 'name' => 'Seven'], [
+    ['Ticket:1', 'planning_recall', [7], false],
+    ['Ticket:1', 'validation_reminder', [7], false],
+]));
+check($msgs !== [] && array_unique(array_map(fn($m) => $m['by']['id'], $msgs)) === [0], 'planning and approval reminders: by GLPI too, the user is told even in their own request');
+
+// --- Planning reminders of tasks (GLPI's "Reminder" on a task) -------------------------------------------------
+$rows = static function (callable $fn): array {
+    Inbox::reset();
+    $fn();
+    $out = [];
+    foreach (Inbox::pendingRows() as $r) {
+        $out[] = "{$r['users_id']} {$r['itemtype']}:{$r['items_id']} {$r['event']} {$r['channel']} {$r['detail']}";
+    }
+    sort($out);
+    Inbox::reset();
+    return $out;
+};
+$dir->recalls = [
+    ['users_id' => 7, 'itemtype' => 'Ticket', 'items_id' => 1, 'when' => $now - 120, 'task' => 'TicketTask:3'],
+    ['users_id' => 13, 'itemtype' => 'ProjectTask', 'items_id' => 4, 'when' => $now - 60, 'task' => 'ProjectTask:4'],
+    ['users_id' => 13, 'itemtype' => 'Ticket', 'items_id' => 2, 'when' => $now + 600, 'task' => 'TicketTask:5'],            // not yet
+    ['users_id' => 13, 'itemtype' => 'Ticket', 'items_id' => 2, 'when' => $now - 2 * DAY_TIMESTAMP, 'task' => 'TicketTask:6'], // long gone
+];
+$r1 = '{"when":' . ($now - 120) . ',"task":"TicketTask:3"}';
+check($rows(fn() => Inbox::planningRecalls($now)) === [
+    "13 ProjectTask:4 planning_recall direct {\"when\":" . ($now - 60) . ",\"task\":\"ProjectTask:4\"}",
+    "7 Ticket:1 planning_recall direct $r1",
+], 'reminders whose time came, to whoever set them (even the session\'s user), on the ticket or the project task; not the future, not the old backlog');
+$dir->notifiedRows = [['Ticket', 1, 'planning_recall', $r1, 7]];
+check(count($rows(fn() => Inbox::planningRecalls($now))) === 1, 'once per reminder');
+$dir->notifiedRows = [];
+$dir->recalls = [];
+
+// --- Approval reminders (the entity's "Approval reminder" interval) ----------------------------------------------
+$dir->groups[9] = [70, 71];
+$dir->validations = [
+    ['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 1, 'submitted' => $now - 3 * 3600, 'interval' => 7200, 'target_type' => 'User', 'target_id' => 72],
+    ['id' => 2, 'itemtype' => 'Change', 'items_id' => 3, 'submitted' => $now - 25 * 3600, 'interval' => 86400, 'target_type' => 'Group', 'target_id' => 9],
+    ['id' => 3, 'itemtype' => 'Ticket', 'items_id' => 2, 'submitted' => $now - 3600, 'interval' => 7200, 'target_type' => 'User', 'target_id' => 73],   // not yet
+    ['id' => 4, 'itemtype' => 'Ticket', 'items_id' => 2, 'submitted' => $now - 50 * 3600, 'interval' => 7 * 86400, 'target_type' => 'User', 'target_id' => 74], // not yet either
+];
+check($rows(fn() => Inbox::validationReminders($now)) === [
+    '70 Change:3 validation_reminder group {"validation":2,"n":1}',
+    '71 Change:3 validation_reminder group {"validation":2,"n":1}',
+    '72 Ticket:1 validation_reminder direct {"validation":1,"n":1}',
+], 'approvers of approvals waiting longer than the interval (user, or the group\'s members); not before');
+$dir->notifiedRows = [['Ticket', 1, 'validation_reminder', '{"validation":1,"n":1}', 72]];
+check(!in_array('72 Ticket:1 validation_reminder direct {"validation":1,"n":1}', $rows(fn() => Inbox::validationReminders($now)), true), 'once per interval');
+check(in_array('72 Ticket:1 validation_reminder direct {"validation":1,"n":2}', $rows(fn() => Inbox::validationReminders($now + 3600)), true), 'again after another interval');
+$dir->validations = [['id' => 5, 'itemtype' => 'Ticket', 'items_id' => 1, 'submitted' => $now - 30 * 86400, 'interval' => 7 * 86400 + 3600, 'target_type' => 'User', 'target_id' => 72]];
+check($rows(fn() => Inbox::validationReminders($now)) === [], 'the last interval ended days ago: the backlog is not announced at once');
+$dir->validations = [['id' => 6, 'itemtype' => 'Ticket', 'items_id' => 1, 'submitted' => $now - 3 * 3600, 'interval' => 0, 'target_type' => 'User', 'target_id' => 72]];
+check($rows(fn() => Inbox::validationReminders($now)) === [], 'no interval: never');
+$dir->validations = [];
+$dir->notifiedRows = [];
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

@@ -19,6 +19,9 @@ final class InboxView
         if (($row['event'] ?? '') === Inbox::MENTIONED) {
             return (bool) ($prefs['notify_mentions'] ?? true);
         }
+        if (in_array($row['event'] ?? '', Inbox::EDITS, true) && !($prefs['notify_edits'] ?? true)) {
+            return false;
+        }
         $slug = strtolower((string) $row['itemtype']);
         $channel = (string) $row['channel'];
         if (in_array($channel, ['direct', 'group'], true)) {

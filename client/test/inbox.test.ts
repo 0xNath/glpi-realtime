@@ -64,6 +64,25 @@ test("event texts depend on channel and status", () => {
   assert.equal(eventText(item({ event: "validation_done", detail: { status: 3 } }), "priority", LABELS.fr), "Validation acceptée");
 });
 
+test("new events: role, group, pending reason; a known text for each", () => {
+  const fr = LABELS.fr;
+  assert.equal(eventText(item({ event: "actor_added", detail: { role: "observer" } }), "priority", en), "You were added as an observer");
+  assert.equal(eventText(item({ event: "actor_added", channel: "group", detail: { role: "requester" } }), "priority", en), "Your group was added as a requester");
+  assert.equal(eventText(item({ event: "actor_added", detail: { role: "requester" } }), "priority", fr), "Vous avez été ajouté comme demandeur");
+  assert.equal(eventText(item({ event: "pending_added", detail: { reason: "Supplier" } }), "priority", en), "Put on hold: Supplier");
+  assert.equal(eventText(item({ event: "pending_added", detail: { reason: "Fournisseur" } }), "priority", fr), "Mis en attente : Fournisseur");
+  assert.equal(eventText(item({ event: "pending_added" }), "priority", en), "Put on hold");
+  for (const event of ["document_added", "pending_removed", "followup_updated", "followup_deleted", "task_updated", "task_deleted", "planning_recall", "validation_reminder"]) {
+    for (const t of [en, fr]) {
+      const text = eventText(item({ event }), "priority", t);
+      assert.ok(text && text !== t.events.updated, `${event}: its own text`);
+    }
+  }
+  // An approval reminder outranks a followup on the same item.
+  const g = groups(list([item({ id: 1, event: "commented" }), item({ id: 2, event: "validation_reminder" })]), "all")[0];
+  assert.equal(groupText(g, "priority", en), "Approval still waiting");
+});
+
 test("grouped per item, most important event first", () => {
   const l = list([
     item({ id: 1, event: "commented", date: "2026-11-24 10:00:00", ts: 1_000 }),
