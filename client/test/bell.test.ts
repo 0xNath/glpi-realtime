@@ -192,6 +192,29 @@ test("preferences: shown as saved, sent as edited, then the list is reloaded", a
   assert.ok($(".glpi-rt-overlay") === null, "closed after saving");
 });
 
+test("preferences: shared reading, for technicians only", async () => {
+  const { ctl, fake, $ } = bell(list([item({})]));
+  await ctl.load();
+  ($(".glpi-rt-bell-head button[aria-label='" + en.prefs + "']") as HTMLElement).click();
+  await tick();
+  const box = $<HTMLInputElement>(".glpi-rt-prefs input[name='shared_read']");
+  assert.ok(box !== null, "offered to technicians");
+  assert.equal(box!.checked, false, "per user unless chosen");
+  box!.checked = true;
+  $<HTMLFormElement>(".glpi-rt-prefs")!.dispatchEvent(event("submit", {}, { cancelable: true }));
+  await tick();
+  await tick();
+  assert.equal((fake.calls.find((c) => c.method === "savePreferences")!.body as Record<string, unknown>).shared_read, true);
+
+  const self = list([item({})]);
+  self.interface = "helpdesk";
+  const h = bell(self);
+  await h.ctl.load();
+  (h.$(".glpi-rt-bell-head button[aria-label='" + en.prefs + "']") as HTMLElement).click();
+  await tick();
+  assert.ok(h.$(".glpi-rt-prefs") !== null && h.$(".glpi-rt-prefs input[name='shared_read']") === null, "not in self-service: nothing to share");
+});
+
 test("preferences: when to be warned of a ticket's time to resolve", async () => {
   const l = list([item({})]);
   l.preferences = { ...l.preferences, sla_alert: "240" };

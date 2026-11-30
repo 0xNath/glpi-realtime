@@ -258,7 +258,7 @@ $DB->tables = [\GlpiPlugin\Realtime\Inbox::TABLE];
 $res = $db();
 check($res['tables'][0] === Health::ERROR && str_contains($res['tables'][1], \GlpiPlugin\Realtime\Inbox::PREFS_TABLE) && !str_contains($res['tables'][1], \GlpiPlugin\Realtime\Inbox::TABLE . ','), 'a missing table: error, named');
 check(str_contains($res['tables'][2], 'plugin:install --force realtime'), 'a missing table: how to create it');
-$DB->tables = [\GlpiPlugin\Realtime\Inbox::TABLE, \GlpiPlugin\Realtime\Inbox::PREFS_TABLE, \GlpiPlugin\Realtime\Reads::TABLE];
+$DB->tables = [\GlpiPlugin\Realtime\Inbox::TABLE, \GlpiPlugin\Realtime\Inbox::PREFS_TABLE, \GlpiPlugin\Realtime\Reads::TABLE, \GlpiPlugin\Realtime\SharedRead::TABLE];
 check($db()['tables'][0] === Health::OK, 'both tables: ok');
 
 CronTask::$task = null;

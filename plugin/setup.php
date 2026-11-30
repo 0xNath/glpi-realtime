@@ -12,6 +12,7 @@
  */
 
 use Glpi\Plugin\Hooks;
+use GlpiPlugin\Realtime\EntityTab;
 use GlpiPlugin\Realtime\ConcurrencyGuard;
 use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\Grants;
@@ -105,6 +106,9 @@ function plugin_init_realtime(): void
             Settings::enabledItemtypes(),
             [ConcurrencyGuard::class, 'onPreUpdate']
         );
+
+        // Administration > Entities > Realtime: shared reading of notifications.
+        Plugin::registerClass(EntityTab::class, ['addtabon' => ['Entity']]);
 
         // Setup > Plugins > Realtime: health checks (everything needed, and how to fix it).
         if (Session::haveRight('config', UPDATE)) {

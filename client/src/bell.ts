@@ -470,6 +470,7 @@ export function openPreferences(doc: Document, list: InboxList, t: Labels, save:
     ]),
     box("notify_mentions", t.p.mentions),
     box("notify_edits", t.p.edits),
+    helpdesk ? null : box("shared_read", t.p.shared),
     list.can_see_others ? box("notify_others", t.p.others) : null,
     h("h3", { text: t.p.sound }),
     box("sound_enabled", t.p.sound),

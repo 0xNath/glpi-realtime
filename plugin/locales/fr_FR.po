@@ -183,9 +183,18 @@ msgstr "Connecté et authentifié en tant que %s."
 msgid "Cookie name: letters, digits, _ and - only."
 msgstr "Nom du cookie : lettres, chiffres, _ et - uniquement."
 
+#: src/EntityTab.php:71
+#, php-format
+msgid "Currently: %s"
+msgstr "Actuellement : %s"
+
 #: src/Console/CheckCommand.php:34
 msgid "Do not request GLPI's URL (web server checks)"
 msgstr "Ne pas interroger l'URL de GLPI (vérifications du serveur web)"
+
+#: src/EntityTab.php:46
+msgid "Each user's choice (their preference)"
+msgstr "Au choix de chaque utilisateur (sa préférence)"
 
 #: front/config.php:132
 msgid "Empty without ACL user."
@@ -242,6 +251,17 @@ msgid ""
 msgstr ""
 "Pour une révocation immédiate : notify-keyspace-events Kgx dans valkey.conf, "
 "et keyspace_events = true dans config.toml."
+
+#: src/EntityTab.php:63
+msgid ""
+"For tickets, changes and problems of this entity. Never shared: mentions, "
+"approvals and planning reminders addressed to one person, notifications of "
+"self-service users, and what is new in a timeline since one's last visit."
+msgstr ""
+"Pour les tickets, changements et problèmes de cette entité. Jamais partagé : "
+"les mentions, validations et rappels de planning adressés à une personne, "
+"les notifications des utilisateurs du libre-service, et ce qui est nouveau "
+"dans une chronologie depuis sa dernière visite."
 
 #: front/config.php:39 src/Console/CheckCommand.php:56
 msgid "GLPI"
@@ -307,6 +327,10 @@ msgstr ""
 #: front/config.php:47 src/Console/CheckCommand.php:65
 msgid "Info"
 msgstr "Info"
+
+#: src/EntityTab.php:44
+msgid "Inherited from the parent entity"
+msgstr "Héritée de l'entité parente"
 
 #: src/Health.php:116
 msgid ""
@@ -382,6 +406,10 @@ msgstr ""
 #, php-format
 msgid "Missing: %s."
 msgstr "Manquantes : %s."
+
+#: src/EntityTab.php:64
+msgid "Mode"
+msgstr "Mode"
 
 #: front/config.php:100 src/Console/CheckCommand.php:87
 #, php-format
@@ -470,6 +498,10 @@ msgstr "Opcache PHP et mises à jour"
 msgid "PHP redis extension"
 msgstr "Extension PHP redis"
 
+#: src/EntityTab.php:48
+msgid "Per user: everyone reads for themselves"
+msgstr "Par utilisateur : chacun lit pour soi"
+
 #: src/Health.php:463
 #, php-format
 msgid "Plugin %s, server %s."
@@ -487,7 +519,7 @@ msgstr "Limité par le serveur web (HTTP 429) : réessayez dans une minute."
 msgid "Read, write, publish and delete allowed."
 msgstr "Lecture, écriture, publication et suppression autorisées."
 
-#: front/config.php:35
+#: front/config.php:35 src/EntityTab.php:22
 msgid "Realtime"
 msgstr "Temps réel"
 
@@ -600,6 +632,18 @@ msgstr "Réglages"
 #: front/config.php:26
 msgid "Settings saved. The checks below use them."
 msgstr "Réglages enregistrés. Les vérifications ci-dessous les utilisent."
+
+#: src/EntityTab.php:62
+msgid "Shared reading of notifications"
+msgstr "Lecture partagée des notifications"
+
+#: front/entity.form.php:23
+msgid "Shared reading saved."
+msgstr "Lecture partagée enregistrée."
+
+#: src/EntityTab.php:47
+msgid "Shared: what a technician reads is read for the others"
+msgstr "Partagée : ce qu’un technicien lit est lu pour les autres"
 
 #: src/Health.php:443
 #, php-format
@@ -741,6 +785,10 @@ msgid ""
 msgstr ""
 "Cette page est servie en %s : le cookie du WebSocket est \"Secure\" et les "
 "navigateurs ne l'envoient qu'en HTTPS."
+
+#: front/entity.form.php:19
+msgid "This setting cannot be saved for this entity."
+msgstr "Ce réglage ne peut pas être enregistré pour cette entité."
 
 #: front/config.php:115
 msgid ""

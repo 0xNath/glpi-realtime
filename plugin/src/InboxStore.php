@@ -297,6 +297,24 @@ final class InboxStore
         global $DB;
         $DB->update(Inbox::TABLE, ['is_read' => (int) $read, 'date_mod' => date('Y-m-d H:i:s')], ['id' => $id, 'users_id' => $uid]);
         Inbox::sync($uid);
+        $row = $read ? $DB->request(['SELECT' => ['itemtype', 'items_id', 'event'], 'FROM' => Inbox::TABLE, 'WHERE' => ['id' => $id, 'users_id' => $uid]])->current() : null;
+        if ($row) {
+            self::share($uid, (string) $row['itemtype'], (int) $row['items_id'], [(string) $row['event']]);
+        }
+    }
+
+    /**
+     * Shared reading (SharedRead); never breaks reading one's own notifications.
+     *
+     * @param list<string> $events
+     */
+    private static function share(int $uid, string $type, int $id, array $events, bool $offered = false): void
+    {
+        try {
+            SharedRead::propagate($uid, $type, $id, $events, $offered);
+        } catch (\Throwable $e) {
+            \Toolbox::logInFile('realtime', 'shared reading skipped: ' . $e->getMessage() . "\n");
+        }
     }
 
     /**
@@ -306,6 +324,12 @@ final class InboxStore
     public static function markItemRead(int $uid, string $type, int $id): void
     {
         global $DB;
+        // What the user is reading now: shared with their team (SharedRead).
+        $events = [];
+        foreach ($DB->request(['SELECT' => ['event'], 'DISTINCT' => true, 'FROM' => Inbox::TABLE, 'WHERE' => ['users_id' => $uid, 'itemtype' => $type, 'items_id' => $id, 'is_read' => 0]]) as $row) {
+            $events[] = (string) $row['event'];
+        }
+        $offered = false;
         $res = $DB->update(
             Inbox::TABLE,
             ['is_read' => 1, 'date_mod' => date('Y-m-d H:i:s')],
@@ -319,11 +343,12 @@ final class InboxStore
                 'event' => Inbox::CREATED, 'channel' => 'seen', 'detail' => '', 'is_read' => 1,
                 'date_creation' => $now, 'date_mod' => $now,
             ]);
-            $changed = true;
+            $changed = $offered = true;
         }
         if ($changed) {
             Inbox::sync($uid);
         }
+        self::share($uid, $type, $id, $events, $offered);
     }
 
     /** Whether the ticket is currently in the user's New queue (unassigned, unseen). */

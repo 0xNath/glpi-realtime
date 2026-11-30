@@ -194,7 +194,7 @@ final class Health
     {
         global $DB;
         $label = __('Plugin tables', 'realtime');
-        $missing = array_values(array_filter([Inbox::TABLE, Inbox::PREFS_TABLE, Reads::TABLE], static fn($t) => !$DB->tableExists($t)));
+        $missing = array_values(array_filter([Inbox::TABLE, Inbox::PREFS_TABLE, Reads::TABLE, SharedRead::TABLE], static fn($t) => !$DB->tableExists($t)));
         if ($missing === []) {
             return self::check('tables', $label, self::OK);
         }
