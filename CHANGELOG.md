@@ -5,6 +5,10 @@ Server and plugin share one version number. Upgrades never change your configura
 
 ## Unreleased
 
+- Release: the plugin archive (`glpi-plugin-realtime-<version>.tar.bz2`) of 0.8.0 was
+  damaged and could not be unpacked; use 0.8.1's (or the plugin in the server archive).
+  Both architectures' builds wrote it under one name; one build now publishes it, and the
+  release checks that every archive reads back whole before publishing it.
 - Bell: with GLPI's horizontal menu, it sits at the top, left of the global search (in the
   bar under the menu), as with the vertical menu. It used to float at the bottom right.
 - A page opened (or reconnected) while Valkey was unreachable joins its item once Valkey
