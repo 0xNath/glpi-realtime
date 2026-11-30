@@ -256,6 +256,16 @@ its notifications read. Rows are removed when the item is trashed or purged, or 
 who is no longer an actor; a daily task purges read rows after 30 days and rows of inactive
 users.
 
+**Unread in the timeline**: `glpi_plugin_realtime_reads` keeps when each user last
+displayed each ticket, change or problem. The item's form (`post_item_form`) prints, before
+recording the visit, `<span hidden data-glpi-realtime-unread='["ITILFollowup:12",
+"TicketTask:3", "Document_Item:7", "TicketValidation:2:validation-answer", ...]'>`: the
+timeline entries others added since (keys as GLPI's timeline names them: `data-itemtype`,
+`data-items-id`, `data-item-action`; at most 100). Only ids: the client marks the entries
+GLPI chose to show this user, and ignores the others. A first visit starts at the user's
+oldest unread notification on the item; without one, nothing is marked. List rows are
+marked from the bell's list (unread items), without another request.
+
 The self-service interface has no bell: it shows a toast for each `alert`.
 
 ## Closing

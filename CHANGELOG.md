@@ -5,6 +5,14 @@ Server and plugin share one version number. Upgrades never change your configura
 
 ## Unreleased
 
+- What you have not read yet. In a ticket, change or problem, the followups, tasks,
+  solutions, approvals and documents others added since your last visit are marked,
+  under a line "New since your last visit" (on a first visit: since the oldest unread
+  notification of your bell about it; nothing on an item you discover). In lists of
+  tickets, changes and problems, the rows of items with unread notifications are in bold
+  with a dot, in step with the bell. The upgrade (`deploy/install.sh`) creates the table
+  of last visits, `glpi_plugin_realtime_reads`; the daily purge removes visits older than
+  180 days.
 - Bell: notifications of the same kind on the same item are folded until read: a
   requester answering twice is "2 new followups" (both authors named), field changes
   add up, and a status changed then changed back before you looked, or a ticket put on

@@ -5,6 +5,7 @@
  */
 
 use GlpiPlugin\Realtime\Inbox;
+use GlpiPlugin\Realtime\Reads;
 use GlpiPlugin\Realtime\Settings;
 
 function plugin_realtime_install(): bool
@@ -49,6 +50,21 @@ function plugin_realtime_install(): bool
         ) ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation} ROW_FORMAT=DYNAMIC");
     }
 
+    // Last visit of each user on each ticket, change or problem: the timeline marks what
+    // others added since (Reads).
+    if (!$DB->tableExists(Reads::TABLE)) {
+        $DB->doQuery("CREATE TABLE `" . Reads::TABLE . "` (
+            `id`        INT {$sign} NOT NULL AUTO_INCREMENT,
+            `users_id`  INT {$sign} NOT NULL DEFAULT 0,
+            `itemtype`  VARCHAR(100) NOT NULL DEFAULT '',
+            `items_id`  INT {$sign} NOT NULL DEFAULT 0,
+            `date_read` TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (`id`),
+            UNIQUE KEY `unicity` (`users_id`, `itemtype`, `items_id`),
+            KEY `date_read` (`date_read`)
+        ) ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation} ROW_FORMAT=DYNAMIC");
+    }
+
     // Preferences: a missing row means the defaults (Inbox::DEFAULT_PREFERENCES).
     if (!$DB->tableExists(Inbox::PREFS_TABLE)) {
         $DB->doQuery("CREATE TABLE `" . Inbox::PREFS_TABLE . "` (
@@ -76,7 +92,7 @@ function plugin_realtime_uninstall(): bool
     global $DB;
     $config = new Config();
     $config->deleteConfigurationValues(Settings::CONTEXT, array_keys(Settings::DEFAULTS));
-    foreach ([Inbox::TABLE, Inbox::PREFS_TABLE] as $table) {
+    foreach ([Inbox::TABLE, Inbox::PREFS_TABLE, Reads::TABLE] as $table) {
         if ($DB->tableExists($table)) {
             $DB->doQuery("DROP TABLE `{$table}`");
         }

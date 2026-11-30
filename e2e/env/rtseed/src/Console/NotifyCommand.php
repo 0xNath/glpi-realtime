@@ -25,8 +25,8 @@ use User;
 /**
  * Does, on a new ticket, what the bell announces beyond followups and assignments (tests
  * only): rt-alice made an observer, the status changed and changed back, a document
- * attached, a pending reason set, a followup added and edited then another one, a task of
- * hers with a planning reminder due, an approval asked of her two hours
+ * attached, a followup added and edited then another one, a task of hers with a planning
+ * reminder due, the ticket put on hold with a reason, an approval asked of her two hours
  * ago in an entity that reminds after one hour. Each step is its own "request" (the
  * plugin's notifications are flushed after each), as when done from the web interface.
  * The slaalert task, run afterwards, adds the reminders. Prints "notify_ticket=<id>".
@@ -71,8 +71,7 @@ final class NotifyCommand extends AbstractCommand
 
         $this->step('add an observer', (new Ticket_User())->add(['tickets_id' => $id, 'users_id' => $aliceId, 'type' => CommonITILActor::OBSERVER]));
 
-        // A status changed, then back before she looked: nothing new for her (before the
-        // pending reason: GLPI lifts it on any change of status).
+        // A status changed, then back before she looked: nothing new for her.
         // Without a profile, GLPI lets only an automatic action change it (as the mail
         // collector does).
         $_SESSION['glpicronuserrunning'] = 'cron_rtseed';
@@ -84,12 +83,6 @@ final class NotifyCommand extends AbstractCommand
         // document created for an item requires).
         $doc = (int) (new Document())->add(['name' => 'glpi-realtime e2e document', 'link' => 'https://glpi.example.org/doc', 'entities_id' => 0]);
         $this->step('attach a document', $doc > 0 ? (new Document_Item())->add(['documents_id' => $doc, 'itemtype' => Ticket::class, 'items_id' => $id]) : false);
-
-        $reason = (int) (new PendingReason())->add(['name' => 'e2e: waiting for the supplier', 'entities_id' => 0, 'is_recursive' => 1]);
-        $ticket->getFromDB($id);
-        $this->step('set a pending reason', $reason > 0 && PendingReason_Item::createForItem($ticket, [
-            'pendingreasons_id' => $reason, 'followup_frequency' => 0, 'followups_before_resolution' => 0,
-        ]));
 
         $followup = new ITILFollowup();
         $fid = (int) $followup->add(['itemtype' => Ticket::class, 'items_id' => $id, 'content' => 'First version.', 'is_private' => 0]);
@@ -105,6 +98,18 @@ final class NotifyCommand extends AbstractCommand
             'itemtype' => TicketTask::class, 'items_id' => $task, 'users_id' => $aliceId,
             'before_time' => 0, 'when' => date('Y-m-d H:i:s', time() - 60),
         ]);
+
+        // On hold with a reason, as GLPI's form does it: the reason and the status at once
+        // (one request). Last: GLPI lifts the reason on any other change of status, and its
+        // own task lifts a reason left on a ticket that is not on hold.
+        $reason = (int) (new PendingReason())->add(['name' => 'e2e: waiting for the supplier', 'entities_id' => 0, 'is_recursive' => 1]);
+        $ticket->getFromDB($id);
+        $_SESSION['glpicronuserrunning'] = 'cron_rtseed';
+        $held = $reason > 0 && PendingReason_Item::createForItem($ticket, [
+            'pendingreasons_id' => $reason, 'followup_frequency' => 0, 'followups_before_resolution' => 0,
+        ]) && $ticket->update(['id' => $id, 'status' => Ticket::WAITING]);
+        unset($_SESSION['glpicronuserrunning']);
+        $this->step('put it on hold with a reason', $held);
 
         // Approval asked of rt-alice two hours ago; the root entity reminds after an hour.
         $DB->update(Entity::getTable(), ['approval_reminder_repeat_interval' => HOUR_TIMESTAMP], ['id' => 0]);

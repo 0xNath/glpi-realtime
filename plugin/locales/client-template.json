@@ -255,6 +255,10 @@
     "solutionLost": "{0} took over the solution: yours cannot be saved.",
     "fieldsBusy": "{0} is editing the fields of {1}: wait until they save before adding a solution or putting it on hold."
   },
+  "unread": {
+    "since": "New since your last visit",
+    "row": "Unread notifications"
+  },
   "updates.actions": {
     "followup.add": "added a followup",
     "followup.update": "edited a followup",
