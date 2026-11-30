@@ -334,7 +334,12 @@ jobs:
       - run: npm ci
         working-directory: client
       - name: Archives (the suites ran in the test job)
-        run: SKIP_TESTS=1 scripts/release.sh
+        run: |
+          SKIP_TESTS=1 scripts/release.sh
+          # The plugin archive is the same on both architectures: only x86_64 uploads it.
+          # Both under one name in the merged download wrote one file twice (v0.8.0's was
+          # corrupt, with a checksum of the corrupt file).
+          if [ "$(uname -m)" != x86_64 ]; then rm dist/glpi-plugin-realtime-*.tar.bz2; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ steps.arch.outputs.arch }}
@@ -355,7 +360,13 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - run: cd dist && ls -l && sha256sum ./*.tar.* > SHA256SUMS && cat SHA256SUMS
+      - name: Every archive is there and reads back whole
+        run: |
+          cd dist && ls -l
+          [ "$(ls ./*.tar.* | wc -l)" = 3 ] || { echo "expected 3 archives"; exit 1; }
+          for f in ./*.tar.*; do tar -tf "$f" > /dev/null || { echo "::error::$f is damaged"; exit 1; }; done
+          tar -tjf ./glpi-plugin-realtime-*.tar.bz2 realtime/setup.php
+      - run: cd dist && sha256sum ./*.tar.* > SHA256SUMS && cat SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.tar.*
@@ -438,9 +449,15 @@ jobs:
       - name: Download and verify the release
         run: |
           version="${TAG#v}"
-          gh release download "$TAG" -D dl -p "glpi-realtime-$version-linux-x86_64.tar.gz" -p SHA256SUMS
+          gh release download "$TAG" -D dl -p "glpi-realtime-$version-linux-x86_64.tar.gz" -p "glpi-plugin-realtime-$version.tar.bz2" -p SHA256SUMS
           (cd dl && sha256sum --check --ignore-missing SHA256SUMS)
           gh attestation verify "dl/glpi-realtime-$version-linux-x86_64.tar.gz" --repo "$GITHUB_REPOSITORY"
+          gh attestation verify "dl/glpi-plugin-realtime-$version.tar.bz2" --repo "$GITHUB_REPOSITORY"
+          # The plugin archive alone, as users unpack it into <GLPI>/plugins/: same plugin
+          # as the one in the server archive (installed below).
+          mkdir dl/plugin && tar -C dl/plugin -xjf "dl/glpi-plugin-realtime-$version.tar.bz2"
+          tar -C dl -xzf "dl/glpi-realtime-$version-linux-x86_64.tar.gz" "glpi-realtime-$version/plugin"
+          diff -r dl/plugin/realtime "dl/glpi-realtime-$version/plugin"
           echo "RELEASE_ARCHIVE=$PWD/dl/glpi-realtime-$version-linux-x86_64.tar.gz" >> "$GITHUB_ENV"
       - name: The image starts and checks its configuration
         run: |

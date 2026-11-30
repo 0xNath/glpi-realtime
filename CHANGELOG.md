@@ -5,6 +5,10 @@ Server and plugin share one version number. Upgrades never change your configura
 
 ## Unreleased
 
+- Release: the plugin archive (`glpi-plugin-realtime-<version>.tar.bz2`) of 0.8.0 was
+  damaged and could not be unpacked; use 0.8.1's (or the plugin in the server archive).
+  Both architectures' builds wrote it under one name; one build now publishes it, and the
+  release checks that every archive reads back whole before publishing it.
 - A page opened (or reconnected) while Valkey was unreachable joins its item once Valkey
   is back, without a reload: the browser asks again, with the reconnection's backoff.
 - Server: `[limits] outbound_queue` below 128 is raised to 128, with a warning in the log
