@@ -177,7 +177,7 @@ export interface BellOptions {
   go?: (url: string) => void;
 }
 
-/** The bell, bottom right of every page of the technician interface. */
+/** The bell of the technician interface: left of the global search, else bottom right. */
 export class Bell {
   readonly root: HTMLElement;
   private readonly o: Required<BellOptions>;
@@ -232,7 +232,7 @@ export class Bell {
     );
     this.root = h("div", { class: "glpi-rt-bell" }, button, this.panel);
     if (!dock(doc, this.root)) {
-      // No GLPI header (or no search bar in it): floating, bottom right.
+      // No bar with a search form (global search off, popups): floating, bottom right.
       this.root.replaceChildren(this.panel, button);
       if (storage("glpi-rt-bell-min") === "1") this.root.classList.add("is-minimized");
       doc.body.appendChild(this.root);
@@ -255,7 +255,7 @@ export class Bell {
       target.click();
       this.tabsEl.querySelector<HTMLElement>(`[data-tab="${target.dataset.tab}"]`)?.focus();
     });
-    // Docked in the header, the panel behaves like GLPI's dropdowns: a click elsewhere closes it.
+    // Docked next to the search, the panel behaves like GLPI's dropdowns: a click elsewhere closes it.
     doc.addEventListener("click", (e) => {
       const target = e.target as Node | null;
       if (this.root.classList.contains("is-docked") && !this.panel.hidden && target?.isConnected && !this.root.contains(target)) {
@@ -405,25 +405,30 @@ export class Bell {
 }
 
 /**
- * Puts the bell in GLPI's header, just left of the global search bar
- * (`body > div.page > header > div`). The search block carries the `ms-lg-auto` that pushes
- * it right: the bell takes it over so that both stay together on the right.
- * Returns false when there is no such header or search bar (horizontal layout, popups).
+ * Puts the bell just left of GLPI's global search bar: in the header with the vertical menu
+ * (`body > div.page > header > div`), in the bar under it with the horizontal menu
+ * (`body > div.page > div.secondary-bar > div`). The search block carries the `ms-*-auto`
+ * that pushes it right: the bell takes it over so that both stay together on the right.
+ * Returns false when there is no such bar with a search form (global search off, popups).
  */
 export function dock(doc: Document, bell: HTMLElement): boolean {
-  const header = doc.querySelector("body > div.page > header > div");
-  const form = header?.querySelector("form[role=search]");
-  if (!header || !form) return false;
-  let search: Element = form;
-  while (search.parentElement && search.parentElement !== header) search = search.parentElement;
-  if (search.parentElement !== header) return false;
-  bell.classList.add("is-docked");
-  if (search.classList.contains("ms-lg-auto")) {
-    search.classList.replace("ms-lg-auto", "ms-lg-0");
-    bell.classList.add("ms-lg-auto");
+  for (const selector of ["body > div.page > header > div", "body > div.page > div.secondary-bar > div"]) {
+    const bar = doc.querySelector(selector);
+    const form = bar?.querySelector("form[role=search]");
+    if (!bar || !form) continue;
+    let search: Element = form;
+    while (search.parentElement && search.parentElement !== bar) search = search.parentElement;
+    if (search.parentElement !== bar) continue;
+    bell.classList.add("is-docked");
+    const push = Array.from(search.classList).find((c) => /^ms-(sm|md|lg|xl|xxl)-auto$/.test(c));
+    if (push) {
+      search.classList.replace(push, push.replace(/auto$/, "0"));
+      bell.classList.add(push);
+    }
+    bar.insertBefore(bell, search);
+    return true;
   }
-  header.insertBefore(bell, search);
-  return true;
+  return false;
 }
 
 /** Preferences dialog (Notifier+'s set). */
