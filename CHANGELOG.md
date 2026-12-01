@@ -8,6 +8,9 @@ Server and plugin share one version number. Upgrades never change your configura
 - Bell: a ticket, change or problem put in the trash by an update that also removes
   actors (one API call, for instance) now leaves every bell; only the removed actors'
   notifications about it went.
+- Plugin: "Valkey unavailable" is logged again (`files/_log/realtime.log`) where APCu is
+  installed but disabled, as in the CLI by default (GLPI's cron, the console): the
+  once-a-minute throttle took the disabled cache for "already logged".
 
 ## 0.9.1
 
