@@ -31,7 +31,8 @@ test("a user who cannot see the ticket gets no subscription", async ({ browser, 
 });
 
 test("logging out of GLPI revokes the WebSocket", async ({ browser, ticket }) => {
-  const alice = await login(browser, "alice");
+  // Its own session: the one saved for the next tests (login()) must outlive this logout.
+  const alice = await login(browser, "alice", { fresh: true });
   await openTicketAsAllowed(alice, ticket);
   await waitForFrame(alice, (f) => f.t === "subscribed", "subscribed");
 
