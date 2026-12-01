@@ -3,6 +3,12 @@
 Server and plugin share one version number. Upgrades never change your configuration:
 "Configuration" lists what to edit yourself.
 
+## Unreleased
+
+- Bell: a ticket, change or problem put in the trash by an update that also removes
+  actors (one API call, for instance) now leaves every bell; only the removed actors'
+  notifications about it went.
+
 ## 0.9.1
 
 Nothing to edit.

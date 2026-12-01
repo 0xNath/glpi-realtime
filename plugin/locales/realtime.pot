@@ -5,17 +5,17 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: src/Health.php:272
+#: src/Health.php:291
 #, php-format
 msgid "%d KiB, built %s."
 msgstr ""
 
-#: src/Health.php:372
+#: src/Health.php:394
 #, php-format
 msgid "%s %s does not expire hash fields (presence needs HEXPIRE)."
 msgstr ""
 
-#: src/Health.php:342
+#: src/Health.php:363
 #, php-format
 msgid "%s (as %s): %s"
 msgstr ""
@@ -25,17 +25,17 @@ msgstr ""
 msgid "%s changed this item while you were editing it: your changes were not saved. Refresh the page and try again."
 msgstr ""
 
-#: src/Health.php:591
+#: src/Health.php:616
 #, php-format
 msgid "%s is answered by GLPI itself (HTTP %d): the web server does not forward it."
 msgstr ""
 
-#: src/Health.php:599
+#: src/Health.php:624
 #, php-format
 msgid "%s reaches glpi-realtime (HTTP %d)."
 msgstr ""
 
-#: src/Health.php:344
+#: src/Health.php:365
 #, php-format
 msgid "%s, database %d."
 msgstr ""
@@ -48,37 +48,37 @@ msgstr ""
 msgid "A solution has already been proposed for this item. Refresh the page to see it."
 msgstr ""
 
-#: src/Health.php:491 src/Health.php:611
+#: src/Health.php:516 src/Health.php:636
 #, php-format
 msgid "Add \"%s\" to [security] allowed_origins in config.toml, then restart the server."
 msgstr ""
 
-#: front/config.php:158 src/Health.php:591
+#: front/config.php:158 src/Health.php:616
 msgid "Add the /ws location to the GLPI vhost (README, \"Web server\": nginx location or Apache ProxyPass), then reload the web server."
 msgstr ""
 
-#: src/Health.php:485 src/Health.php:488
+#: src/Health.php:510 src/Health.php:513
 msgid "Allowed origin"
 msgstr ""
 
-#: src/Health.php:269
+#: src/Health.php:288
 msgid "Browser client"
 msgstr ""
 
-#: src/Health.php:490
+#: src/Health.php:515
 #, php-format
 msgid "Browsers open the WebSocket from %s, the server only accepts %s: every connection is refused (403)."
 msgstr ""
 
-#: src/Health.php:274
+#: src/Health.php:293
 msgid "Build it (cd client && npm ci && npm run build) and run deploy/install.sh, or install a release archive."
 msgstr ""
 
-#: src/Health.php:534
+#: src/Health.php:559
 msgid "Cannot be verified: Valkey refuses CONFIG GET to the server (ACL). Make sure notify-keyspace-events contains K, g and x."
 msgstr ""
 
-#: src/Health.php:312
+#: src/Health.php:333
 msgid "Cannot try without the PHP redis extension."
 msgstr ""
 
@@ -86,23 +86,23 @@ msgstr ""
 msgid "Check again"
 msgstr ""
 
-#: src/Console/CheckCommand.php:32
+#: src/Console/CheckCommand.php:34
 msgid "Check everything the real-time layer needs (exit code: 0 ok, 1 warnings, 2 errors)"
 msgstr ""
 
-#: src/Health.php:588
+#: src/Health.php:613
 msgid "Check that GLPI's URL can be reached from this machine (DNS, firewall, certificate)."
 msgstr ""
 
-#: src/Health.php:320
+#: src/Health.php:341
 msgid "Check that Valkey runs and that its \"unixsocket\" (valkey.conf) is the plugin setting valkey_socket (bin/console config:set --context=plugin:realtime valkey_socket ...)."
 msgstr ""
 
-#: src/Health.php:340
+#: src/Health.php:361
 msgid "Check that Valkey runs, and the plugin settings valkey_socket and valkey_db."
 msgstr ""
 
-#: src/Health.php:329
+#: src/Health.php:350
 msgid "Check valkey_username and valkey_password (bin/console config:set --context=plugin:realtime valkey_password ...) against the ACL user of valkey.conf."
 msgstr ""
 
@@ -124,7 +124,7 @@ msgstr ""
 msgid "Currently: %s"
 msgstr ""
 
-#: src/Console/CheckCommand.php:34
+#: src/Console/CheckCommand.php:36
 msgid "Do not request GLPI's URL (web server checks)"
 msgstr ""
 
@@ -136,42 +136,42 @@ msgstr ""
 msgid "Empty without ACL user."
 msgstr ""
 
-#: src/Health.php:218
+#: src/Health.php:234
 msgid "Enable it in Setup > Automatic actions (\"inboxpurge\")."
 msgstr ""
 
-#: src/Health.php:247
+#: src/Health.php:265
 msgid "Enable it in Setup > Automatic actions (\"slaalert\") to warn them."
 msgstr ""
 
-#: src/Health.php:520
+#: src/Health.php:545
 msgid "Enable them in the plugin's settings (Setup > Plugins > Realtime, \"Item types\")."
 msgstr ""
 
-#: src/Health.php:511
+#: src/Health.php:536
 #, php-format
 msgid "Enabled in GLPI but refused by the server: %s."
 msgstr ""
 
-#: src/Health.php:519
+#: src/Health.php:544
 #, php-format
 msgid "Enabled: %s. Also available (presence and a single editor of their form): %s."
 msgstr ""
 
-#: front/config.php:46 src/Console/CheckCommand.php:64
+#: front/config.php:46 src/Console/CheckCommand.php:66
 msgid "Error"
 msgstr ""
 
-#: front/config.php:52 src/Console/CheckCommand.php:90
+#: front/config.php:52 src/Console/CheckCommand.php:92
 msgid "Everything the real-time layer needs is available."
 msgstr ""
 
-#: src/Health.php:287
+#: src/Health.php:307
 #, php-format
 msgid "Files are revalidated every %d s."
 msgstr ""
 
-#: src/Health.php:528
+#: src/Health.php:553
 msgid "For instant revocation: notify-keyspace-events Kgx in valkey.conf, and keyspace_events = true in config.toml."
 msgstr ""
 
@@ -179,32 +179,32 @@ msgstr ""
 msgid "For tickets, changes and problems of this entity. Never shared: mentions, approvals and planning reminders addressed to one person, notifications of self-service users, and what is new in a timeline since one's last visit."
 msgstr ""
 
-#: front/config.php:39 src/Console/CheckCommand.php:56
+#: front/config.php:39 src/Console/CheckCommand.php:58
 msgid "GLPI"
 msgstr ""
 
-#: src/Health.php:178
+#: src/Health.php:192
 msgid "GLPI's URL"
 msgstr ""
 
-#: src/Health.php:188
+#: src/Health.php:202
 #, php-format
 msgid "GLPI's URL is \"%s\" while this page is used at %s: links in GLPI's notifications point there, and the real-time server would refuse browsers coming from it."
 msgstr ""
 
-#: src/Health.php:582
+#: src/Health.php:607
 msgid "GLPI's URL is not set."
 msgstr ""
 
-#: src/Health.php:227
+#: src/Health.php:243
 msgid "GLPI's automatic actions do not seem to run: add a system cron job running \"php front/cron.php\" (in GLPI's directory) every minute as the user running GLPI (see GLPI's documentation)."
 msgstr ""
 
-#: src/Health.php:241
+#: src/Health.php:259
 msgid "GLPI's automatic actions must run every minute: a system cron job running \"php front/cron.php\" (in GLPI's directory) as the user running GLPI (see GLPI's documentation)."
 msgstr ""
 
-#: src/Health.php:161
+#: src/Health.php:172
 msgid "HTTPS"
 msgstr ""
 
@@ -212,7 +212,7 @@ msgstr ""
 msgid "If the line above is OK: the web server does not pass the upgrade (nginx: proxy_http_version 1.1 and the Upgrade/Connection headers; Apache: upgrade=websocket), or the server refused this origin or session (see the \"Allowed origin\" and \"Session cookie name\" checks, and journalctl -u glpi-realtime)."
 msgstr ""
 
-#: front/config.php:47 src/Console/CheckCommand.php:65
+#: front/config.php:47 src/Console/CheckCommand.php:67
 msgid "Info"
 msgstr ""
 
@@ -220,24 +220,24 @@ msgstr ""
 msgid "Inherited from the parent entity"
 msgstr ""
 
-#: src/Health.php:116
+#: src/Health.php:126
 msgid "Install the \"redis\" extension (phpredis) for this PHP (Debian/Ubuntu: php-redis, Arch: php-redis or php-legacy-redis, RHEL: php-pecl-redis), enable it, and restart PHP (PHP-FPM, uWSGI or Apache)."
 msgstr ""
 
-#: src/Health.php:464
+#: src/Health.php:489
 msgid "Install the same version of both: deploy/install.sh installs the binary and the plugin together."
 msgstr ""
 
-#: src/Health.php:453
+#: src/Health.php:478
 #, php-format
 msgid "Instances: %d, connections: %d."
 msgstr ""
 
-#: src/Health.php:528 src/Health.php:530 src/Health.php:532 src/Health.php:534
+#: src/Health.php:553 src/Health.php:555 src/Health.php:557 src/Health.php:559
 msgid "Instant logout"
 msgstr ""
 
-#: front/config.php:114 src/Health.php:509 src/Health.php:517 src/Health.php:523
+#: front/config.php:114 src/Health.php:534 src/Health.php:542 src/Health.php:548
 msgid "Item types"
 msgstr ""
 
@@ -249,26 +249,26 @@ msgstr ""
 msgid "Key prefix: 1 to 32 letters, digits or _ : . -"
 msgstr ""
 
-#: src/Health.php:530
+#: src/Health.php:555
 msgid "Keyspace notifications are on."
 msgstr ""
 
-#: src/Health.php:257
+#: src/Health.php:275
 #, php-format
 msgid "Last run: %s (it runs every 5 minutes): GLPI's automatic actions do not run, or not often enough. Alerts, and the notifications of changes made by the mail collector, are late."
 msgstr ""
 
-#: src/Health.php:226 src/Health.php:230 src/Health.php:264
+#: src/Health.php:242 src/Health.php:246 src/Health.php:282
 #, php-format
 msgid "Last run: %s."
 msgstr ""
 
-#: src/Health.php:262
+#: src/Health.php:280
 #, php-format
 msgid "Last run: %s; run by GLPI's pages (mode GLPI): only while someone browses GLPI."
 msgstr ""
 
-#: src/Health.php:205
+#: src/Health.php:220
 #, php-format
 msgid "Missing: %s."
 msgstr ""
@@ -277,20 +277,20 @@ msgstr ""
 msgid "Mode"
 msgstr ""
 
-#: front/config.php:100 src/Console/CheckCommand.php:87
+#: front/config.php:100 src/Console/CheckCommand.php:89
 #, php-format
 msgid "More on each problem: %s."
 msgstr ""
 
-#: src/Health.php:226
+#: src/Health.php:242
 msgid "Never run."
 msgstr ""
 
-#: src/Health.php:256
+#: src/Health.php:274
 msgid "Never run: GLPI's automatic actions do not seem to run. Alerts, and the notifications of changes made by the mail collector, are missing."
 msgstr ""
 
-#: src/Health.php:588
+#: src/Health.php:613
 #, php-format
 msgid "No answer from %s: %s"
 msgstr ""
@@ -299,20 +299,20 @@ msgstr ""
 msgid "No answer within 5 s."
 msgstr ""
 
-#: src/Health.php:441
+#: src/Health.php:466
 msgid "No server instance reports to this Valkey database."
 msgstr ""
 
-#: src/Health.php:320
+#: src/Health.php:341
 #, php-format
 msgid "No socket at %s."
 msgstr ""
 
-#: src/Health.php:295
+#: src/Health.php:316
 msgid "No token was issued for your GLPI session (Valkey was probably unavailable when you logged in)."
 msgstr ""
 
-#: src/Health.php:115
+#: src/Health.php:125
 #, php-format
 msgid "Not loaded by the PHP that runs GLPI (%s)."
 msgstr ""
@@ -321,31 +321,31 @@ msgstr ""
 msgid "Not set. Stored encrypted by GLPI."
 msgstr ""
 
-#: src/Health.php:212
+#: src/Health.php:228
 msgid "Notification purge task"
 msgstr ""
 
-#: front/config.php:44 src/Console/CheckCommand.php:62
+#: front/config.php:44 src/Console/CheckCommand.php:64
 msgid "OK"
 msgstr ""
 
-#: src/Health.php:528
+#: src/Health.php:553
 msgid "Off ([revocation] keyspace_events = false): a closed GLPI session is noticed within 15 s."
 msgstr ""
 
-#: src/Health.php:295
+#: src/Health.php:316
 msgid "Once the Valkey checks pass, log out and in again."
 msgstr ""
 
-#: src/Console/CheckCommand.php:33
+#: src/Console/CheckCommand.php:35
 msgid "Output format: text or json"
 msgstr ""
 
-#: src/Health.php:279
+#: src/Health.php:299
 msgid "PHP opcache and upgrades"
 msgstr ""
 
-#: src/Health.php:107
+#: src/Health.php:117
 msgid "PHP redis extension"
 msgstr ""
 
@@ -353,20 +353,20 @@ msgstr ""
 msgid "Per user: everyone reads for themselves"
 msgstr ""
 
-#: src/Health.php:463
+#: src/Health.php:488
 #, php-format
 msgid "Plugin %s, server %s."
 msgstr ""
 
-#: src/Health.php:196
+#: src/Health.php:211
 msgid "Plugin tables"
 msgstr ""
 
-#: src/Health.php:613
+#: src/Health.php:638
 msgid "Rate-limited by the web server (HTTP 429): try again in a minute."
 msgstr ""
 
-#: src/Health.php:404
+#: src/Health.php:429
 msgid "Read, write, publish and delete allowed."
 msgstr ""
 
@@ -379,15 +379,15 @@ msgstr ""
 msgid "Realtime %s: health checks"
 msgstr ""
 
-#: src/Health.php:284
+#: src/Health.php:304
 msgid "Reload PHP after every upgrade: deploy/install.sh with RELOAD_PHP (e.g. \"systemctl reload php-fpm\")."
 msgstr ""
 
-#: src/Health.php:298
+#: src/Health.php:319
 msgid "Reload the page: a new token is issued. If it keeps happening, check valkey_db and key_prefix."
 msgstr ""
 
-#: src/Health.php:512
+#: src/Health.php:537
 msgid "Remove allowed_itemtypes from [security] in config.toml (the server then follows GLPI's list), or add them to it; then restart the server."
 msgstr ""
 
@@ -395,11 +395,11 @@ msgstr ""
 msgid "Remove the password"
 msgstr ""
 
-#: src/Health.php:215 src/Health.php:244
+#: src/Health.php:231 src/Health.php:262
 msgid "Run the plugin upgrade (deploy/install.sh) to register it."
 msgstr ""
 
-#: src/Health.php:206
+#: src/Health.php:221
 msgid "Run the plugin upgrade: deploy/install.sh, or bin/console plugin:install --force realtime then bin/console plugin:activate realtime (as the user running GLPI)."
 msgstr ""
 
@@ -407,24 +407,24 @@ msgstr ""
 msgid "Save"
 msgstr ""
 
-#: src/Health.php:171
+#: src/Health.php:182
 msgid "Serve GLPI over HTTPS (and set its URL in Setup > General > General setup, \"URL of the application\")."
 msgstr ""
 
-#: src/Health.php:458 src/Health.php:461
+#: src/Health.php:483 src/Health.php:486
 msgid "Server version"
 msgstr ""
 
-#: front/config.php:142 src/Health.php:470 src/Health.php:473
+#: front/config.php:142 src/Health.php:495 src/Health.php:498
 msgid "Session cookie name"
 msgstr ""
 
-#: src/Health.php:189
+#: src/Health.php:203
 #, php-format
 msgid "Set \"%s\" in Setup > General > General setup (\"URL of the application\")."
 msgstr ""
 
-#: src/Health.php:532
+#: src/Health.php:557
 msgid "Set \"notify-keyspace-events Kgx\" in valkey.conf (or CONFIG SET notify-keyspace-events Kgx) and restart Valkey."
 msgstr ""
 
@@ -432,11 +432,11 @@ msgstr ""
 msgid "Set (stored encrypted by GLPI). Leave empty to keep it."
 msgstr ""
 
-#: src/Health.php:582
+#: src/Health.php:607
 msgid "Set it in Setup > General > General setup (\"URL of the application\")."
 msgstr ""
 
-#: src/Health.php:262
+#: src/Health.php:280
 msgid "Set its mode to CLI in Setup > Automatic actions, with a system cron job running \"php front/cron.php\" every minute."
 msgstr ""
 
@@ -460,12 +460,12 @@ msgstr ""
 msgid "Shared: what a technician reads is read for the others"
 msgstr ""
 
-#: src/Health.php:443
+#: src/Health.php:468
 #, php-format
 msgid "Start it (systemctl start glpi-realtime; journalctl -u glpi-realtime shows why it stopped). Its config.toml must use the same Valkey as GLPI: [valkey] url, db = %d, key_prefix = \"%s\"."
 msgstr ""
 
-#: front/config.php:160 src/Health.php:594
+#: front/config.php:160 src/Health.php:619
 msgid "Start the server (systemctl status glpi-realtime). With a unix socket, the web server's user must be in the socket's group: [listen] group in config.toml, and the service's SupplementaryGroups."
 msgstr ""
 
@@ -474,12 +474,12 @@ msgstr ""
 msgid "The WebSocket was refused or closed before the server greeted it (close code %s)."
 msgstr ""
 
-#: src/Health.php:475
+#: src/Health.php:500
 #, php-format
 msgid "The plugin sets \"%s\", the server reads \"%s\": every connection is refused (401)."
 msgstr ""
 
-#: src/Console/CheckCommand.php:92
+#: src/Console/CheckCommand.php:94
 msgid "The real-time layer cannot work: fix the errors above, from the top."
 msgstr ""
 
@@ -487,7 +487,7 @@ msgstr ""
 msgid "The real-time layer cannot work: fix the errors below, from the top."
 msgstr ""
 
-#: front/config.php:53 src/Console/CheckCommand.php:91
+#: front/config.php:53 src/Console/CheckCommand.php:93
 msgid "The real-time layer works, with limitations: see the warnings."
 msgstr ""
 
@@ -496,42 +496,42 @@ msgstr ""
 msgid "The request reached glpi-realtime (HTTP %s)."
 msgstr ""
 
-#: src/Health.php:611
+#: src/Health.php:636
 #, php-format
 msgid "The server refuses the origin %s."
 msgstr ""
 
-#: src/Health.php:218
+#: src/Health.php:234
 msgid "The task is disabled: read notifications are never purged."
 msgstr ""
 
-#: src/Health.php:247
+#: src/Health.php:265
 msgid "The task is disabled: technicians are not warned of tickets nearing their time to resolve."
 msgstr ""
 
-#: src/Health.php:215
+#: src/Health.php:231
 msgid "The task is not registered."
 msgstr ""
 
-#: src/Health.php:244
+#: src/Health.php:262
 msgid "The task is not registered: no alert of tickets nearing their time to resolve."
 msgstr ""
 
-#: src/Health.php:612
+#: src/Health.php:637
 #, php-format
 msgid "The upgrade headers do not reach the server (HTTP %d: %s)."
 msgstr ""
 
-#: src/Health.php:610
+#: src/Health.php:635
 msgid "The upgrade reaches the server, which accepts GLPI's origin (and asks for a session: expected here)."
 msgstr ""
 
-#: src/Health.php:337
+#: src/Health.php:358
 #, php-format
 msgid "The user running PHP (%s) cannot open Valkey's socket: add it to the socket's group (valkey or redis, see \"unixsocketperm\" in valkey.conf) and restart PHP."
 msgstr ""
 
-#: front/config.php:159 src/Health.php:594
+#: front/config.php:159 src/Health.php:619
 #, php-format
 msgid "The web server cannot reach glpi-realtime (HTTP %s)."
 msgstr ""
@@ -544,7 +544,7 @@ msgstr ""
 msgid "These must match the server's config.toml: Valkey (url, db), key prefix, cookie name; the WebSocket path is the web server's location."
 msgstr ""
 
-#: src/Health.php:170
+#: src/Health.php:181
 #, php-format
 msgid "This page is served over %s: the WebSocket cookie is \"Secure\" and browsers only send it over HTTPS."
 msgstr ""
@@ -557,16 +557,16 @@ msgstr ""
 msgid "Tickets, changes and problems get every feature; other items get presence (on the item and on the lists) and a single editor of their form. The server follows this list."
 msgstr ""
 
-#: src/Health.php:240
+#: src/Health.php:258
 msgid "Time-to-resolve alerts task"
 msgstr ""
 
-#: src/Health.php:597
+#: src/Health.php:622
 #, php-format
 msgid "Unexpected answer from %s: HTTP %d."
 msgstr ""
 
-#: src/Health.php:614
+#: src/Health.php:639
 #, php-format
 msgid "Unexpected answer: HTTP %d."
 msgstr ""
@@ -585,16 +585,16 @@ msgstr ""
 msgid "Unknown item types: %s."
 msgstr ""
 
-#: src/Health.php:373
+#: src/Health.php:395
 #, php-format
 msgid "Upgrade to Valkey %s or later (or Redis %s or later)."
 msgstr ""
 
-#: src/Health.php:476
+#: src/Health.php:501
 msgid "Use the same name: [security] cookie_name in config.toml, plugin setting cookie_name."
 msgstr ""
 
-#: front/config.php:40 front/config.php:130 src/Console/CheckCommand.php:57
+#: front/config.php:40 front/config.php:130 src/Console/CheckCommand.php:59
 msgid "Valkey"
 msgstr ""
 
@@ -602,7 +602,7 @@ msgstr ""
 msgid "Valkey and server"
 msgstr ""
 
-#: src/Health.php:308
+#: src/Health.php:329
 msgid "Valkey connection"
 msgstr ""
 
@@ -618,15 +618,15 @@ msgstr ""
 msgid "Valkey password"
 msgstr ""
 
-#: src/Health.php:380
+#: src/Health.php:405
 msgid "Valkey permissions"
 msgstr ""
 
-#: src/Health.php:329
+#: src/Health.php:350
 msgid "Valkey refused the user name or password."
 msgstr ""
 
-#: src/Health.php:338
+#: src/Health.php:359
 msgid "Valkey requires a password: set valkey_username and valkey_password (bin/console config:set --context=plugin:realtime valkey_password ...)."
 msgstr ""
 
@@ -638,16 +638,16 @@ msgstr ""
 msgid "Valkey user: letters, digits and _ . @ - only."
 msgstr ""
 
-#: src/Health.php:359
+#: src/Health.php:381
 msgid "Valkey version"
 msgstr ""
 
-#: src/Health.php:401
+#: src/Health.php:426
 #, php-format
 msgid "Valkey's ACL must allow the plugin's user the keys and channels \"%s*\" (see deploy/examples/valkey.conf.example)."
 msgstr ""
 
-#: src/Health.php:532
+#: src/Health.php:557
 #, php-format
 msgid "Valkey's notify-keyspace-events is %s: logouts are only noticed within 15 s."
 msgstr ""
@@ -656,16 +656,16 @@ msgstr ""
 msgid "Valkey: a unix socket path (/run/valkey/valkey.sock) or host[:port]."
 msgstr ""
 
-#: src/Health.php:109
+#: src/Health.php:119
 #, php-format
 msgid "Version %s, for %s."
 msgstr ""
 
-#: front/config.php:45 src/Console/CheckCommand.php:63
+#: front/config.php:45 src/Console/CheckCommand.php:65
 msgid "Warning"
 msgstr ""
 
-#: src/Console/CheckCommand.php:59
+#: src/Console/CheckCommand.php:61
 msgid "Web server"
 msgstr ""
 
@@ -673,7 +673,7 @@ msgstr ""
 msgid "Web server and browser"
 msgstr ""
 
-#: front/config.php:155 src/Health.php:580
+#: front/config.php:155 src/Health.php:605
 msgid "Web server forwards /ws"
 msgstr ""
 
@@ -689,15 +689,15 @@ msgstr ""
 msgid "WebSocket path: starts with / (e.g. /ws)."
 msgstr ""
 
-#: src/Health.php:601
+#: src/Health.php:626
 msgid "WebSocket upgrade"
 msgstr ""
 
-#: src/Health.php:287
+#: src/Health.php:307
 msgid "When upgrading, pass RELOAD_PHP to deploy/install.sh (otherwise it waits for opcache)."
 msgstr ""
 
-#: src/Health.php:339
+#: src/Health.php:360
 msgid "Wrong user name or password: check valkey_username and valkey_password against valkey.conf."
 msgstr ""
 
@@ -705,11 +705,11 @@ msgstr ""
 msgid "You are already assigned to this item."
 msgstr ""
 
-#: src/Health.php:292
+#: src/Health.php:313
 msgid "Your WebSocket session"
 msgstr ""
 
-#: src/Health.php:298
+#: src/Health.php:319
 msgid "Your token is not in Valkey any more (Valkey restarted, or another database/prefix)."
 msgstr ""
 
@@ -729,23 +729,23 @@ msgstr ""
 msgid "all features"
 msgstr ""
 
-#: front/config.php:41 src/Console/CheckCommand.php:58 src/Health.php:430
+#: front/config.php:41 src/Console/CheckCommand.php:60 src/Health.php:455
 msgid "glpi-realtime server"
 msgstr ""
 
-#: src/Health.php:612
+#: src/Health.php:637
 msgid "nginx: proxy_http_version 1.1, proxy_set_header Upgrade $http_upgrade and Connection \"upgrade\"; Apache: upgrade=websocket on the ProxyPass (README, \"Web server\")."
 msgstr ""
 
-#: src/Health.php:281
+#: src/Health.php:301
 msgid "opcache is off."
 msgstr ""
 
-#: src/Health.php:284
+#: src/Health.php:304
 msgid "opcache never revalidates files: after an upgrade, PHP keeps serving the old plugin files."
 msgstr ""
 
-#: src/Health.php:274
+#: src/Health.php:293
 msgid "public/realtime.js is missing."
 msgstr ""
 

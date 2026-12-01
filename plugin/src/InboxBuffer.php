@@ -48,7 +48,7 @@ final class InboxBuffer
             'items_id' => $id,
             'event'    => $event,
             'channel'  => $channel,
-            'detail'   => $detail === [] ? '' : json_encode($detail),
+            'detail'   => $detail === [] ? '' : (string) json_encode($detail), // unencodable: no detail
         ] + ($system ? ['actor_users_id' => 0] : []); // GLPI's own alert: whoever's request ran the task
         Events::ensureFlush();
     }
@@ -72,7 +72,11 @@ final class InboxBuffer
      */
     public static function cleanup(string $item, ?array $uids = null): void
     {
-        self::$cleanups[$item] = $uids === null ? null : array_merge(self::$cleanups[$item] ?? [], $uids);
+        if ($uids === null || (array_key_exists($item, self::$cleanups) && self::$cleanups[$item] === null)) {
+            self::$cleanups[$item] = null; // everyone, whatever came before or after
+            return;
+        }
+        self::$cleanups[$item] = array_merge(self::$cleanups[$item] ?? [], $uids);
     }
 
     private static function author(array $f = []): int

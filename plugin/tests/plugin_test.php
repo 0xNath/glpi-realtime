@@ -96,6 +96,14 @@ $g = $r->hGetAll(Valkey::key('g:' . $h3 . ':Ticket:42'));
 check(($g['read'] ?? null) === '1' && ($g['update'] ?? null) === '1', 'grant flags read/update');
 check(($g['see_private_followup'] ?? null) === '1' && ($g['see_private_task'] ?? null) === '0', 'private visibility flags follow GLPI rights');
 check(($g['see_private_followup_groups'] ?? null) === '0', 'group private flag');
+// GLPI 11's Session::haveRight() returns the profile's bits (an int): flags stay booleans.
+Session::$glpi11 = true;
+$flags = Grants::flags($t);
+Session::$glpi11 = false;
+check(
+    array_filter($flags, 'is_bool') === $flags && $flags['see_private_followup'] === true && $flags['see_private_task'] === false,
+    'grant flags are booleans with GLPI 11\'s haveRight() too'
+);
 $gttl = $r->ttl(Valkey::key('g:' . $h3 . ':Ticket:42'));
 check($gttl > 0 && $gttl <= $r->ttl(SessionToken::sessionKey($h3)), 'grant expires with the session');
 

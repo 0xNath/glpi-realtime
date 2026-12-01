@@ -37,8 +37,14 @@ final class Session
         self::$messages[] = [$msg, $message_type];
     }
 
-    public static function haveRight(string $module, int $right): bool
+    /** GLPI 11's haveRight(): the profile's bits for the right (an int), not a bool. */
+    public static bool $glpi11 = false;
+
+    public static function haveRight(string $module, int $right): bool|int
     {
+        if (self::$glpi11) {
+            return isset(self::$rights[$module]) ? self::$rights[$module] & $right : false;
+        }
         return ((self::$rights[$module] ?? 0) & $right) === $right;
     }
 }

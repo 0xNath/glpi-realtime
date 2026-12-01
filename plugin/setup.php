@@ -59,6 +59,7 @@ function plugin_realtime_check_prerequisites(): bool
     return true;
 }
 
+/** @param bool $verbose */
 function plugin_realtime_check_config($verbose = false): bool
 {
     return true;

@@ -4,6 +4,8 @@
  * @license GPL-3.0-or-later
  */
 
+declare(strict_types=1);
+
 namespace GlpiPlugin\Realtime\Console;
 
 use Glpi\Console\AbstractCommand;
@@ -48,7 +50,7 @@ final class CheckCommand extends AbstractCommand
             $output->writeln(json_encode([
                 'status' => [self::EXIT_OK => Health::OK, self::EXIT_WARNING => Health::WARNING, self::EXIT_ERROR => Health::ERROR][$code],
                 'checks' => $checks,
-            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), OutputInterface::OUTPUT_RAW);
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR), OutputInterface::OUTPUT_RAW);
             return $code;
         }
 
