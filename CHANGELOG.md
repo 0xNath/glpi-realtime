@@ -3,6 +3,11 @@
 Server and plugin share one version number. Upgrades never change your configuration:
 "Configuration" lists what to edit yourself.
 
+## Unreleased
+
+- Bell: in GLPI's header also when the global search is off (left of the user menu, with
+  either menu layout); it was floating at the bottom right.
+
 ## 0.9.0
 
 Nothing to edit: the upgrade (`deploy/install.sh`) creates the plugin's two new tables.

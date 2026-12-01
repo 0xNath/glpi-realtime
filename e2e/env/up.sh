@@ -187,6 +187,7 @@ RT_PROJECT_TASK_ID=$(id project_task)
 E2E_INSECURE=1
 E2E_VALKEY_RESTART=$COMPOSE -f $HERE/compose.yaml restart valkey
 E2E_SEED=$COMPOSE -f $HERE/compose.yaml exec -T glpi php bin/console plugins:rtseed:item
+E2E_CONSOLE=$COMPOSE -f $HERE/compose.yaml exec -T glpi php bin/console
 ENV
 echo "   settings of the tests: $ENV_FILE"
 

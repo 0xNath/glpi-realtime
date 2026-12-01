@@ -272,7 +272,41 @@ test("horizontal layout: docked in the bar under the header, left of the search"
   assert.equal(root.classList.contains("ms-md-auto") && document.querySelector(".search-wrap")!.classList.contains("ms-md-0"), true, "takes over the push to the right");
 });
 
-test("no GLPI header with a search bar: floating; minimized, remembered", async () => {
+test("global search off, vertical menu: in the header, left of the user menu", async () => {
+  // GLPI keeps the search's wrapper (with its push to the right), empty.
+  const { document } = page(`<!doctype html><html lang="en"><head></head><body><div class="page"><header><div class="hdr">
+    <ol class="breadcrumb"></ol>
+    <div class="ms-lg-auto d-none d-lg-block search-wrap">
+    </div>
+    <div class="ms-md-4 d-none d-lg-block user-wrap"><div class="btn-group"><div class="navbar-nav user-menu"></div></div></div>
+    </div></header><main>x</main></div></body></html>`);
+  const fake = fakeApi(list([item({})]));
+  new Bell({ doc: document, ctl: new InboxController(fake.api), api: fake.api, t: en, rootDoc: "", ring: () => {}, go: () => {} });
+  const root = document.querySelector(".glpi-rt-bell")!;
+  assert.equal(root.classList.contains("is-docked"), true);
+  assert.equal(root.nextElementSibling?.classList.contains("user-wrap"), true, "just before the user menu");
+  assert.equal(root.classList.contains("ms-auto") && document.querySelector(".search-wrap")!.classList.contains("ms-lg-0"), true, "takes over the push to the right");
+});
+
+test("global search off, horizontal menu: in the header, left of the user menu shown on large screens", async () => {
+  // No search in the bar under the header; the user menu is twice in the header (small and large screens).
+  const { document } = page(`<!doctype html><html lang="en"><head></head><body class="horizontal-layout"><div class="page">
+    <header><div class="hdr"><a class="navbar-brand"></a>
+    <div class="d-lg-none user-small"><div class="btn-group"><div class="navbar-nav user-menu"></div></div></div>
+    <nav id="navbar-menu" class="collapse navbar-collapse"></nav>
+    <div class="ms-md-4 d-none d-lg-block user-wrap"><div class="btn-group"><div class="navbar-nav user-menu"></div></div></div></div></header>
+    <div class="navbar secondary-bar"><div class="container-fluid"><ol class="breadcrumb"></ol>
+    <div class="ms-md-auto d-none d-md-block search-wrap"></div></div></div>
+    <main>x</main></div></body></html>`);
+  const fake = fakeApi(list([item({})]));
+  new Bell({ doc: document, ctl: new InboxController(fake.api), api: fake.api, t: en, rootDoc: "", ring: () => {}, go: () => {} });
+  const root = document.querySelector(".glpi-rt-bell")!;
+  assert.equal(root.classList.contains("is-docked"), true);
+  assert.equal(root.parentElement?.parentElement?.tagName, "HEADER", "in the header");
+  assert.equal(root.nextElementSibling?.classList.contains("user-wrap"), true, "just before the user menu of large screens");
+});
+
+test("no GLPI header: floating; minimized, remembered", async () => {
   const { ctl, $ } = bell(list([item({})]));
   await ctl.load();
   assert.equal($(".glpi-rt-bell")!.classList.contains("is-docked"), false);
