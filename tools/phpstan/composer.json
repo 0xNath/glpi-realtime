@@ -1,0 +1,11 @@
+{
+    "description": "Static analysis of the PHP plugin (scripts/phpstan.sh): development only, never part of the plugin archive.",
+    "license": "GPL-3.0-or-later",
+    "require-dev": {
+        "phpstan/phpstan": "2.3.6"
+    },
+    "config": {
+        "platform": { "php": "8.2.0" },
+        "sort-packages": true
+    }
+}

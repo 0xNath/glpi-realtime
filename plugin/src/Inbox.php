@@ -185,7 +185,7 @@ final class Inbox
             }
             if (is_bool($default)) {
                 $out[$key] = filter_var($input[$key], FILTER_VALIDATE_BOOLEAN);
-            } elseif (in_array($input[$key], self::CHOICES[$key], true)) {
+            } elseif (in_array($input[$key], self::CHOICES[$key] ?? [], true)) {
                 $out[$key] = $input[$key];
             }
         }
@@ -587,7 +587,7 @@ final class Inbox
             'items_id' => $id,
             'event'    => $event,
             'channel'  => $channel,
-            'detail'   => $detail === [] ? '' : json_encode($detail),
+            'detail'   => $detail === [] ? '' : (string) json_encode($detail), // unencodable: no detail
         ] + ($system ? ['actor_users_id' => 0] : []); // GLPI's own alert: whoever's request ran the task
         Events::ensureFlush();
     }

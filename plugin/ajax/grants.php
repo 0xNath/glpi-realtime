@@ -48,7 +48,9 @@ foreach ($items as $i => $raw) {
         $rooms[] = $raw;
         continue;
     }
-    preg_match('/^([A-Za-z_][A-Za-z0-9_\\\\]*):([1-9][0-9]*)$/', $raw, $m);
+    if (!preg_match('/^([A-Za-z_][A-Za-z0-9_\\\\]*):([1-9][0-9]*)$/', $raw, $m)) {
+        continue;
+    }
     [, $type, $id] = $m;
     if (!in_array($type, $enabled, true) || !is_a($type, CommonDBTM::class, true)) {
         continue;

@@ -132,7 +132,7 @@ final class InboxStore
         $objects = array_filter($objects);
         self::addAssignments($objects);
 
-        $myGroups = array_map('intval', (array) ($_SESSION['glpigroups'] ?? []));
+        $myGroups = array_values(array_map('intval', (array) ($_SESSION['glpigroups'] ?? [])));
         $items = [];
         $actors = [];
         foreach ($rows as $r) {
@@ -202,7 +202,7 @@ final class InboxStore
             'status' => (int) ($f['status'] ?? $f['projectstates_id'] ?? 0),
         ];
         if ($item instanceof CommonITILObject) {
-            $o['status_label'] = $type::getStatus($o['status']);
+            $o['status_label'] = $item::getStatus($o['status']);
             $o['priority'] = (int) ($f['priority'] ?? 0);
             $o['can_assign'] = $item->canAssignToMe();
             if ($full) {

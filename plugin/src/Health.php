@@ -15,6 +15,8 @@ use Throwable;
  * dedicated connection with a 1 s timeout: the plugin's usual one fails open in 50 ms and
  * hides errors), and the server instances through the status they publish in Valkey
  * (`rt:srv:*`, see server/src/status.rs). The browser checks the web server (`/ws`) itself.
+ *
+ * @phpstan-type Check array{id: string, label: string, status: string, detail: string, fix: string}
  */
 final class Health
 {
@@ -51,36 +53,33 @@ final class Health
     public static function run(bool $cli = false): array
     {
         $out = [];
-        $add = static function (string $group, array $check) use (&$out) {
-            $out[] = ['group' => $group] + $check + ['detail' => '', 'fix' => ''];
-        };
 
         // --- GLPI -------------------------------------------------------------------
-        $add('glpi', self::phpRedis());
-        $add('glpi', self::https());
-        $add('glpi', self::urlSetting());
+        $out[] = self::grouped('glpi', self::phpRedis());
+        $out[] = self::grouped('glpi', self::https());
+        $out[] = self::grouped('glpi', self::urlSetting());
         if (!self::$skipDatabase) {
-            $add('glpi', self::tables());
-            $add('glpi', self::cron());
-            $add('glpi', self::slaTask());
+            $out[] = self::grouped('glpi', self::tables());
+            $out[] = self::grouped('glpi', self::cron());
+            $out[] = self::grouped('glpi', self::slaTask());
         }
-        $add('glpi', self::bundle());
+        $out[] = self::grouped('glpi', self::bundle());
         if (!$cli) {
-            $add('glpi', self::opcache()); // the command line's PHP is not the web server's
+            $out[] = self::grouped('glpi', self::opcache()); // the command line's PHP is not the web server's
         }
 
         // --- Valkey -----------------------------------------------------------------
         [$r, $check] = self::connect();
-        $add('valkey', $check);
+        $out[] = self::grouped('valkey', $check);
         if ($r !== null) {
-            $add('valkey', self::version($r));
-            $add('valkey', self::permissions($r));
+            $out[] = self::grouped('valkey', self::version($r));
+            $out[] = self::grouped('valkey', self::permissions($r));
             if (!$cli) {
-                $add('glpi', self::sessionToken($r)); // no GLPI session on the command line
+                $out[] = self::grouped('glpi', self::sessionToken($r)); // no GLPI session on the command line
             }
             // --- Server -------------------------------------------------------------
             foreach (self::servers($r) as $check) {
-                $add('server', $check);
+                $out[] = self::grouped('server', $check);
             }
             if ($r !== Valkey::$override) {
                 $r->close(); // ours only (tests pass their client)
@@ -89,12 +88,22 @@ final class Health
         // --- Web server: what the browser checks on the configuration page -------------
         if ($cli) {
             foreach (self::webServer() as $check) {
-                $add('web', $check);
+                $out[] = self::grouped('web', $check);
             }
         }
         return $out;
     }
 
+    /**
+     * @param Check $check
+     * @return array{group: string, id: string, label: string, status: string, detail: string, fix: string}
+     */
+    private static function grouped(string $group, array $check): array
+    {
+        return ['group' => $group] + $check;
+    }
+
+    /** @return Check */
     private static function check(string $id, string $label, string $status, string $detail = '', string $fix = ''): array
     {
         return compact('id', 'label', 'status', 'detail', 'fix');
@@ -102,6 +111,7 @@ final class Health
 
     // ------------------------------------------------------------------ GLPI
 
+    /** @return Check */
     private static function phpRedis(): array
     {
         $label = __('PHP redis extension', 'realtime');
@@ -156,6 +166,7 @@ final class Health
         return self::requestOrigin() ?: self::origin(self::urlBase());
     }
 
+    /** @return Check */
     private static function https(): array
     {
         $label = __('HTTPS', 'realtime');
@@ -172,7 +183,10 @@ final class Health
         );
     }
 
-    /** GLPI's URL setting (links in notifications) should be the address people use. */
+    /** GLPI's URL setting (links in notifications) should be the address people use.
+     *
+     * @return Check
+     */
     private static function urlSetting(): array
     {
         $label = __('GLPI\'s URL', 'realtime');
@@ -190,6 +204,7 @@ final class Health
         );
     }
 
+    /** @return Check */
     private static function tables(): array
     {
         global $DB;
@@ -207,6 +222,7 @@ final class Health
         );
     }
 
+    /** @return Check */
     private static function cron(): array
     {
         $label = __('Notification purge task', 'realtime');
@@ -234,6 +250,8 @@ final class Health
      * The time-to-resolve alerts' task, every 5 minutes: it tells whether GLPI's cron runs
      * often enough, which also decides when changes made by automatic actions (the mail
      * collector...) are notified.
+     *
+     * @return Check
      */
     private static function slaTask(): array
     {
@@ -264,6 +282,7 @@ final class Health
         return self::check('cron_sla', $label, self::OK, sprintf(__('Last run: %s.', 'realtime'), $last));
     }
 
+    /** @return Check */
     private static function bundle(): array
     {
         $label = __('Browser client', 'realtime');
@@ -274,6 +293,7 @@ final class Health
         return self::check('bundle', $label, self::ERROR, __('public/realtime.js is missing.', 'realtime'), __('Build it (cd client && npm ci && npm run build) and run deploy/install.sh, or install a release archive.', 'realtime'));
     }
 
+    /** @return Check */
     private static function opcache(): array
     {
         $label = __('PHP opcache and upgrades', 'realtime');
@@ -287,6 +307,7 @@ final class Health
         return self::check('opcache', $label, self::INFO, sprintf(__('Files are revalidated every %d s.', 'realtime'), $freq), $freq > 2 ? __('When upgrading, pass RELOAD_PHP to deploy/install.sh (otherwise it waits for opcache).', 'realtime') : '');
     }
 
+    /** @return Check */
     private static function sessionToken(Redis $r): array
     {
         $label = __('Your WebSocket session', 'realtime');
@@ -302,7 +323,7 @@ final class Health
 
     // ------------------------------------------------------------------ Valkey
 
-    /** @return array{0: ?Redis, 1: array} */
+    /** @return array{0: ?Redis, 1: Check} */
     private static function connect(): array
     {
         $label = __('Valkey connection', 'realtime');
@@ -354,6 +375,7 @@ final class Health
         return ['Redis', $v, version_compare($v, self::MIN_REDIS, '>=')];
     }
 
+    /** @return Check */
     private static function version(Redis $r): array
     {
         $label = __('Valkey version', 'realtime');
@@ -374,7 +396,10 @@ final class Health
         );
     }
 
-    /** What the plugin does with Valkey, on a probe key: write, read, index, publish, delete. */
+    /** What the plugin does with Valkey, on a probe key: write, read, index, publish, delete.
+     *
+     * @return Check
+     */
     private static function permissions(Redis $r): array
     {
         $label = __('Valkey permissions', 'realtime');
@@ -424,7 +449,7 @@ final class Health
         return $out;
     }
 
-    /** @return list<array> */
+    /** @return list<Check> */
     public static function servers(Redis $r): array
     {
         $label = __('glpi-realtime server', 'realtime');
@@ -571,7 +596,7 @@ final class Health
      * must get the server's 401 (upgrade passed, origin accepted), not its 403 (origin) nor
      * a 400 (upgrade headers lost by the proxy).
      *
-     * @return list<array>
+     * @return list<Check>
      */
     public static function webServer(): array
     {

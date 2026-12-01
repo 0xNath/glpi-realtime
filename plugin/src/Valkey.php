@@ -4,6 +4,8 @@
  * @license GPL-3.0-or-later
  */
 
+declare(strict_types=1);
+
 namespace GlpiPlugin\Realtime;
 
 use Redis;
@@ -35,7 +37,7 @@ final class Valkey
         if (str_starts_with($setting, '/')) {
             return [$setting, 0];
         }
-        $setting = preg_replace('#^(redis|valkey|tcp)://#', '', $setting);
+        $setting = preg_replace('#^(redis|valkey|tcp)://#', '', $setting) ?? $setting;
         if (preg_match('/^\[(.+)\](?::(\d+))?$/', $setting, $m)) { // [IPv6]:port
             return [$m[1], (int) ($m[2] ?? 6379) ?: 6379];
         }

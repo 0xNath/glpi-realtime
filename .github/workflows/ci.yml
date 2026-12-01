@@ -53,6 +53,13 @@ jobs:
         with:
           php-version: "8.4"
           extensions: redis, igbinary
+          # PHPStan (tools/phpstan, scripts/phpstan.sh).
+          tools: composer:2.11.2
+      # The GLPI release archives the plugin is analysed against (checked by their SHA-256).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/glpi-realtime
+          key: glpi-sources-${{ hashFiles('scripts/phpstan.sh') }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -67,7 +74,7 @@ jobs:
         working-directory: server
       - name: Translations template up to date
         run: python3 scripts/i18n.py --check
-      - name: All suites (Rust, PHP plugin, client)
+      - name: All suites (Rust, PHP plugin and PHPStan, client)
         run: scripts/test-all.sh
       - name: Bundle up to date
         run: |

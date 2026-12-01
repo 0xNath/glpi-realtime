@@ -315,7 +315,7 @@ final class Events
             // Rights changed: only the sessions concerned get new grants.
             foreach (RightsWatch::flush($r) as $room => $hashes) {
                 foreach (array_chunk(array_values(array_unique($hashes)), self::MAX_RECIPIENTS) as $chunk) {
-                    $r->publish(Valkey::key('ev'), json_encode(['room' => $room, 'by' => $by, 'regrant' => true, 'sessions' => $chunk]));
+                    $r->publish(Valkey::key('ev'), json_encode(['room' => $room, 'by' => $by, 'regrant' => true, 'sessions' => $chunk], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
                 }
             }
         });
