@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { expect, goto, items, login, ownItems, test, waitForFrame } from "./helpers.ts";
+import { expect, glpiConsole, goto, items, login, ownItems, test, waitForFrame } from "./helpers.ts";
 
 /** Opens the bell, with read notifications shown too (they stay listed once read). */
 async function openBell(page: Page) {
@@ -181,7 +181,39 @@ test.describe(() => {
         await alice.page.keyboard.press("Escape");
       }
     } finally {
-      if (before && before !== "vertical") await setLayout(alice.page, before as "horizontal");
+      // Always: a failure may leave her on either layout.
+      if (before) await setLayout(alice.page, before as "vertical" | "horizontal");
+    }
+  });
+
+  test("global search off: the bell sits left of the user menu, in the header, with either layout", async ({ browser }) => {
+    test.skip(!glpiConsole, "changes GLPI's configuration: disposable environment only (E2E_CONSOLE)");
+    const alice = await login(browser, "alice");
+    let before: string | undefined;
+    await glpiConsole!("config:set", "allow_search_global", "0");
+    try {
+      for (const layout of ["horizontal", "vertical"] as const) {
+        const previous = await setLayout(alice.page, layout);
+        before ??= previous;
+        await goto(alice.page, "/front/central.php");
+        await expect(alice.page.locator("form[role=search]"), "no global search").toHaveCount(0);
+        const bell = alice.page.locator(".glpi-rt-bell");
+        await expect(bell).toHaveClass(/is-docked/);
+        expect(await bell.evaluate((el) => el.parentElement!.parentElement!.matches("header")), `${layout}: in the header`).toBe(true);
+        expect(await bell.evaluate((el) => el.nextElementSibling?.querySelector(".user-menu") !== null), `${layout}: just before the user menu`).toBe(true);
+        const bellBox = (await bell.locator(".glpi-rt-bell-button").boundingBox())!;
+        const userBox = (await alice.page.locator("header .user-menu").last().boundingBox())!;
+        expect(bellBox.x + bellBox.width, `${layout}: left of the user menu`).toBeLessThanOrEqual(userBox.x);
+        expect(bellBox.x, `${layout}: on the right half`).toBeGreaterThan(alice.page.viewportSize()!.width / 2);
+        expect(Math.abs(bellBox.y + bellBox.height / 2 - (userBox.y + userBox.height / 2)), `${layout}: on the user menu's line`).toBeLessThan(userBox.height);
+        await bell.locator(".glpi-rt-bell-button").click();
+        await expect(alice.page.locator(".glpi-rt-bell-panel")).toBeInViewport();
+        await alice.page.keyboard.press("Escape");
+      }
+    } finally {
+      await glpiConsole!("config:set", "allow_search_global", "1");
+      // Always: a failure may leave her on either layout.
+      if (before) await setLayout(alice.page, before as "vertical" | "horizontal");
     }
   });
 });

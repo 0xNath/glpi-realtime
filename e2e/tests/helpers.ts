@@ -57,6 +57,11 @@ const run = promisify(execFile);
 /** Items the running test created ("<type>:<id>"), purged once it passed. */
 const created: string[] = [];
 
+/** GLPI's console in the disposable environment (E2E_CONSOLE, written by up.sh); undefined elsewhere. */
+export const glpiConsole = process.env.E2E_CONSOLE
+  ? async (...args: string[]) => (await run("sh", ["-c", `${process.env.E2E_CONSOLE} "$@"`, "sh", ...args], { timeout: 30_000 })).stdout
+  : undefined;
+
 /** Runs plugins:rtseed:item (E2E_SEED is a command line, as E2E_VALKEY_RESTART: arguments passed apart). */
 async function seed(args: string[]): Promise<string> {
   const { stdout } = await run("sh", ["-c", `${seeder} "$@"`, "sh", ...args], { timeout: 30_000 });

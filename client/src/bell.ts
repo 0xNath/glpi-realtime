@@ -242,7 +242,7 @@ export class Bell {
     );
     this.root = h("div", { class: "glpi-rt-bell" }, button, this.panel);
     if (!dock(doc, this.root)) {
-      // No bar with a search form (global search off, popups): floating, bottom right.
+      // No GLPI header (popups, pages without GLPI's layout): floating, bottom right.
       this.root.replaceChildren(this.panel, button);
       if (storage("glpi-rt-bell-min") === "1") this.root.classList.add("is-minimized");
       doc.body.appendChild(this.root);
@@ -419,7 +419,8 @@ export class Bell {
  * (`body > div.page > header > div`), in the bar under it with the horizontal menu
  * (`body > div.page > div.secondary-bar > div`). The search block carries the `ms-*-auto`
  * that pushes it right: the bell takes it over so that both stay together on the right.
- * Returns false when there is no such bar with a search form (global search off, popups).
+ * Without the search (global search off, simplified interface): left of the user menu, in
+ * the header. Returns false when there is no GLPI header (popups).
  */
 export function dock(doc: Document, bell: HTMLElement): boolean {
   for (const selector of ["body > div.page > header > div", "body > div.page > div.secondary-bar > div"]) {
@@ -438,7 +439,19 @@ export function dock(doc: Document, bell: HTMLElement): boolean {
     bar.insertBefore(bell, search);
     return true;
   }
-  return false;
+  // No search form (global search off, the simplified interface): left of the user menu,
+  // in the header with either layout. GLPI keeps the search's empty wrapper; its push to
+  // the right goes to the bell, or the space would be split between the two.
+  const bar = doc.querySelector("body > div.page > header > div");
+  const user = bar && Array.from(bar.children).filter((c) => c.querySelector(".user-menu")).pop();
+  if (!bar || !user) return false;
+  bell.classList.add("is-docked", "ms-auto");
+  for (const c of Array.from(bar.children)) {
+    const push = Array.from(c.classList).find((k) => /^ms-(sm|md|lg|xl|xxl)-auto$/.test(k));
+    if (push && c.children.length === 0) c.classList.replace(push, push.replace(/auto$/, "0"));
+  }
+  bar.insertBefore(bell, user);
+  return true;
 }
 
 /** Preferences dialog (Notifier+'s set). */
