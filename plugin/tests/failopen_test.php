@@ -111,6 +111,9 @@ $use = static function (array $values): void {
     Valkey::$override = null;
     $_SESSION = [];
     Toolbox::$logs = [];
+    if (function_exists('apcu_delete')) {
+        apcu_delete('plugin_realtime_valkey_error'); // the once-a-minute log throttle
+    }
 };
 
 $use($settings + ['valkey_password' => 'garbage']);
@@ -123,6 +126,11 @@ check(SessionToken::currentHash() === null, 'wrong password: no token');
 check(Valkey::run(static fn() => 'reached', 'skipped') === 'skipped', 'Valkey skipped for the rest of the request');
 check(microtime(true) - $start < 0.5, 'without retrying');
 check(count(Toolbox::$logs) === 1 && str_contains(Toolbox::$logs[0][1], 'Valkey unavailable'), 'failure logged once');
+if (function_exists('apcu_add') && ini_get('apc.enable_cli')) {
+    Valkey::reset(); // the next request, within the minute
+    SessionToken::ensure(7);
+    check(count(Toolbox::$logs) === 1, 'and not again by the next requests of the minute (APCu)');
+}
 
 $use($settings + ['valkey_password' => 'enc:s3cret']);
 SessionToken::ensure(7);
