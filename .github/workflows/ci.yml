@@ -181,6 +181,12 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: e2e/package-lock.json
+      # The browser Playwright downloads, per Playwright version (package-lock.json);
+      # `install` skips the download when it is there and still installs the apt packages.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/package-lock.json') }}
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: e2e
       # The Monday run repeats each test 3 times on GLPI 12.0: intermittent failures show
@@ -490,6 +496,12 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: e2e/package-lock.json
+      # The browser Playwright downloads, per Playwright version (package-lock.json);
+      # `install` skips the download when it is there and still installs the apt packages.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/package-lock.json') }}
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: e2e
       - run: npx playwright test
