@@ -7,7 +7,7 @@
  * @license GPL-3.0-or-later
  */
 
-use GlpiPlugin\Realtime\Inbox;
+use GlpiPlugin\Realtime\InboxPreferences;
 
 Session::checkLoginUser();
 header('Content-Type: application/json; charset=UTF-8');
@@ -16,8 +16,8 @@ header('Cache-Control: no-store');
 $uid = (int) Session::getLoginUserID();
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $in = json_decode((string) file_get_contents('php://input'), true);
-    $prefs = Inbox::savePreferences($uid, is_array($in) ? $in : []);
+    $prefs = InboxPreferences::save($uid, is_array($in) ? $in : []);
 } else {
-    $prefs = Inbox::preferences($uid);
+    $prefs = InboxPreferences::get($uid);
 }
 echo json_encode(['preferences' => $prefs, 'can_see_others' => Session::haveRight('ticket', Ticket::STEAL)]);

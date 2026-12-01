@@ -14,6 +14,7 @@ require __DIR__ . '/bootstrap.php';
 
 use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\Inbox;
+use GlpiPlugin\Realtime\InboxBuffer;
 
 test_valkey((string) $argv[1]);
 $by = (int) $argv[2];
@@ -26,7 +27,7 @@ Ticket::$actors[$tid] = [CommonITILActor::REQUESTER => [5]];
 $dir = new FakeDirectory();
 $dir->actors["Ticket:$tid"] = [5 => ['channel' => 'direct', 'types' => [CommonITILActor::REQUESTER]]];
 Inbox::$directory = $dir;
-Inbox::$writer = static function (): void {};
+InboxBuffer::$writer = static function (): void {};
 
 switch ($argv[4]) {
     case 'changes':
