@@ -14,7 +14,10 @@ if [[ -n "${1:-}" ]]; then
     mkdir -p "$(dirname "$1")"
     printf '%s\n' "$content" > "$1"
 fi
-if grep -i realtime <<<"$content"; then
+# Expected: GLPI's notice when an upgrade's new files show up (UPGRADE_FROM), before
+# deploy/install.sh runs the plugin's update.
+expected='Plugin "realtime" version changed. It has been deactivated as its update process has to be launched.'
+if grep -i realtime <<<"$content" | grep -vF "$expected"; then
     echo "!! GLPI's $LOG mentions the plugin (above)" >&2
     exit 1
 fi
