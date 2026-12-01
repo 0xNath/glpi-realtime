@@ -6,8 +6,26 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
-Nothing to edit.
+Configuration: if your Valkey ACL user comes from the previous `valkey.conf.example`
+(`&__keyspace@*__:rt:*`), instant logout was silently off (sessions were checked every
+15 s): Valkey compares a subscribed pattern literally, and that rule did not allow the
+server's subscription to session deletions. Add it, with your `db` and `key_prefix`:
+`ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
+other changes are to the examples, for new installs: compare yours with them.
 
+- `valkey.conf.example`: two ACL users allowed only the commands each side sends,
+  `rt-glpi` (GLPI) and `rt-server`, and the default user off; the keyspace rule is the
+  server's exact pattern. A test runs the server as `rt-server`.
+- `glpi-realtime.service` (and the packages' unit): also `ProcSubset=pid`, `PrivateIPC`,
+  `RemoveIPC`, `SystemCallErrorNumber=EPERM` (a refused system call fails instead of
+  killing the server), runtime directory `0711`; network limited to the loopback as
+  commented lines, for installs with Valkey on the same host.
+- nginx and Apache examples: WebSocket timeouts of 5 minutes instead of 1 hour (above
+  the server's 30 s pings and 90 s idle timeout), only `GET` on `/ws`. Caddy: only
+  `GET /ws` to the server.
+- `compose.yaml`: Caddy, glpi-realtime and Valkey with a read-only root file system,
+  capabilities dropped, `no-new-privileges`; Valkey as its own user, with a health check
+  the server waits for; a `caddy-config` volume.
 - The server is published as packages too (.deb for Debian and Ubuntu, .rpm for RHEL and
   its derivatives; x86_64 and aarch64): binary, unit, system user, and a configuration
   created from the example only when there is none. They change nothing of a manual
