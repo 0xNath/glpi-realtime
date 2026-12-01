@@ -10,6 +10,9 @@
 //! - presence fan-out: one more member per room, time until the others saw the list;
 //! - server memory (RSS, when started here).
 //!
+//! `--server-pid PID` (with `--addr`): the server's own memory (RSS once every client is
+//! connected, and its peak) and CPU time, read from /proc — the README's figures.
+//!
 //! `--check` (CI): exit code 1 unless every connection, event and presence update went
 //! through, with every p99 under `--max-p99-ms` and the RSS under `--max-rss-mib`.
 //!
@@ -33,6 +36,8 @@ const ORIGIN: &str = "https://loadtest.invalid";
 struct Args {
     valkey: String,
     addr: Option<String>,
+    /// Process of the server behind `--addr`, to report its memory and CPU.
+    server_pid: Option<u32>,
     connections: usize,
     rooms: usize,
     concurrency: usize,
@@ -47,6 +52,7 @@ fn args() -> Args {
     let mut a = Args {
         valkey: "unix:///run/valkey/valkey.sock".into(),
         addr: None,
+        server_pid: None,
         connections: 2000,
         rooms: 200,
         concurrency: 500,
@@ -64,6 +70,7 @@ fn args() -> Args {
         match k.as_str() {
             "--valkey" => a.valkey = v,
             "--addr" => a.addr = Some(v),
+            "--server-pid" => a.server_pid = Some(v.parse().expect("--server-pid PID")),
             "--connections" => a.connections = v.parse().expect("--connections N"),
             "--rooms" => a.rooms = v.parse().expect("--rooms N"),
             "--concurrency" => a.concurrency = v.parse().expect("--concurrency N"),
@@ -101,16 +108,31 @@ fn report(label: &str, v: &mut [Duration]) -> Option<Duration> {
     Some(pct(v, 0.99))
 }
 
-fn rss_mib() -> Option<u64> {
-    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+/// A `/proc/<pid>/status` field in MiB (`VmRSS`, `VmHWM`).
+fn status_mib(pid: &str, field: &str) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let kb: u64 = s
         .lines()
-        .find(|l| l.starts_with("VmRSS:"))?
+        .find(|l| l.starts_with(field) && l[field.len()..].starts_with(':'))?
         .split_whitespace()
         .nth(1)?
         .parse()
         .ok()?;
     Some(kb / 1024)
+}
+
+fn rss_mib() -> Option<u64> {
+    status_mib("self", "VmRSS")
+}
+
+/// User + system CPU time of a process (clock ticks of 1/100 s on Linux).
+fn cpu_time(pid: u32) -> Option<Duration> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the command name, which is in parentheses and may contain spaces.
+    let mut f = s.rsplit_once(')')?.1.split_whitespace();
+    let utime: u64 = f.nth(11)?.parse().ok()?;
+    let stime: u64 = f.next()?.parse().ok()?;
+    Some(Duration::from_millis((utime + stime) * 10))
 }
 
 type Ws =
@@ -197,6 +219,7 @@ async fn main() -> anyhow::Result<()> {
     println!("setup: {:?}", t0.elapsed());
 
     // Connections.
+    let cpu_start = a.server_pid.and_then(cpu_time);
     let sem = Arc::new(Semaphore::new(a.concurrency));
     let failed = Arc::new(AtomicUsize::new(0));
     let started = Instant::now();
@@ -248,6 +271,14 @@ async fn main() -> anyhow::Result<()> {
             .map(|m| format!(", load test + server RSS {m} MiB"))
             .unwrap_or_default()
     );
+    if let Some(pid) = a.server_pid {
+        if let Some(m) = status_mib(&pid.to_string(), "VmRSS") {
+            println!(
+                "server RSS {m} MiB ({} KiB per connection)",
+                m * 1024 / conns.len().max(1) as u64
+            );
+        }
+    }
     let mut problems: Vec<String> = vec![];
     let limit = Duration::from_millis(a.max_p99_ms);
     let failures = failed.load(Ordering::Relaxed);
@@ -360,6 +391,19 @@ async fn main() -> anyhow::Result<()> {
         report("presence fan-out (from first newcomer)", &mut pres).filter(|&p| p > limit)
     {
         problems.push(format!("presence p99 {p:?} > {limit:?}"));
+    }
+
+    if let Some(pid) = a.server_pid {
+        let p = pid.to_string();
+        println!(
+            "server: RSS {} MiB, peak {} MiB, CPU {:?} during the run",
+            status_mib(&p, "VmRSS").unwrap_or(0),
+            status_mib(&p, "VmHWM").unwrap_or(0),
+            cpu_time(pid)
+                .zip(cpu_start)
+                .map(|(end, start)| end.saturating_sub(start))
+                .unwrap_or_default()
+        );
     }
 
     // Clean up.
