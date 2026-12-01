@@ -27,6 +27,12 @@ change what every page sees (the plugin's settings, the entity's reading mode, a
 layout, Valkey restarted) declare `test.use({ exclusive: true })` and run alone. On your
 GLPI (no `E2E_SEED`), tests share the items below and run one at a time.
 
+Each worker logs each account in once and opens the next tests' sessions with its cookies
+(`login()` in `tests/helpers.ts`; cookies GLPI sets later, such as a new WebSocket token
+after a Valkey restart, are kept with it; a session found ended or expired logs in again). The
+tests that end a session (logout) log in themselves (`login(browser, who, { fresh: true })`),
+and `useProfile()` forgets the session whose profile it switches.
+
 ```bash
 env/up.sh                                    # GLPI_VERSION=11.0 env/up.sh
 npm ci && E2E_ENV_FILE=../.e2e.local.env npx playwright test

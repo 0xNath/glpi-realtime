@@ -235,11 +235,56 @@ function password(who: Who): string {
   return p;
 }
 
-/** Logs a test account in, in its own isolated browser context (`options`: its timezone...). */
-export async function login(browser: Browser, who: Who, options: BrowserContextOptions = {}): Promise<Session> {
-  const context = await browser.newContext(options);
+/**
+ * The session of each account, once logged in, for the next tests of this worker (each
+ * worker its own: two processes never share a PHP session): its cookies, without any
+ * page's storage. Fewer logins (faster, and fewer rate-limited ones on your GLPI).
+ */
+const saved = new Map<Who, Awaited<ReturnType<BrowserContext["storageState"]>>>();
+/** The open contexts using a saved session, and whose: a second one of the same account logs in. */
+const reusing = new Map<BrowserContext, Who>();
+
+/**
+ * The cookies GLPI sets later in a context using the saved session go into the saved
+ * session too: the WebSocket token's cookie (SessionToken.php) belongs to the PHP session,
+ * and GLPI sends a new one, when Valkey lost the old one (resilience.spec.ts), only to the
+ * browser that asked: the next tests would keep connecting with the old one.
+ */
+function follow(context: BrowserContext): void {
+  let saving = Promise.resolve();
+  context.on("response", (r) => {
+    if (!reusing.has(context)) return;
+    saving = saving
+      .then(async () => {
+        if (!(await r.headerValue("set-cookie"))) return;
+        const cookies = await context.cookies();
+        const who = reusing.get(context);
+        if (who) saved.set(who, { cookies, origins: [] });
+      })
+      .catch(() => {}); // context closed meanwhile
+  });
+}
+
+/**
+ * Logs a test account in, in its own isolated browser context (`options`: its timezone...).
+ *
+ * Reuses the account's session saved by an earlier test of the worker when it is still
+ * valid (GLPI shows its user menu, not the login form), else logs in and saves the new
+ * one. `fresh: true` always logs in and saves nothing: for the tests that end their
+ * session (logout) or check logging in; useProfile() forgets the saved session it
+ * changes. A second session of the same account in a test is a real login too.
+ */
+export async function login(browser: Browser, who: Who, options: BrowserContextOptions & { fresh?: boolean } = {}): Promise<Session> {
+  const { fresh = false, ...contextOptions } = options;
+  const state = fresh || [...reusing.values()].includes(who) ? undefined : saved.get(who);
+  const context = await browser.newContext(state ? { ...contextOptions, storageState: state } : contextOptions);
   open.add(context);
-  context.on("close", () => open.delete(context));
+  if (state) reusing.set(context, who);
+  follow(context);
+  context.on("close", () => {
+    open.delete(context);
+    reusing.delete(context);
+  });
   const page = await focusedPage(context);
   const frames: Session["frames"] = [];
   const sent: Session["sent"] = [];
@@ -257,6 +302,16 @@ export async function login(browser: Browser, who: Who, options: BrowserContextO
     ws.on("framereceived", keep(frames));
     ws.on("framesent", keep(sent));
   });
+  if (state) {
+    await goto(page, "/");
+    await page.waitForLoadState();
+    // Still valid: GLPI's user menu is there. Else (expired, ended): log in again.
+    if ((await page.locator("#login_name").count()) === 0 && (await page.locator("header .avatar").count()) > 0) {
+      return { who, context, page, frames, sent };
+    }
+    saved.delete(who);
+    reusing.delete(context);
+  }
   // The web server may rate-limit logins (HTTP 429, e.g. nginx limit_req on login.php):
   // several tests log in quickly one after the other, so try again after a pause.
   const rateLimited = new Error("login rate-limited (HTTP 429)");
@@ -280,6 +335,10 @@ export async function login(browser: Browser, who: Who, options: BrowserContextO
   // Logged in: GLPI's user menu is there, not the login form.
   await expect(page.locator("#login_name")).toHaveCount(0);
   await expect(page.locator("header .avatar").first()).toBeVisible();
+  if (!fresh && !saved.has(who)) {
+    saved.set(who, { cookies: (await context.storageState()).cookies, origins: [] });
+    reusing.set(context, who);
+  }
   return { who, context, page, frames, sent };
 }
 
@@ -302,8 +361,12 @@ export async function setTabVisible(page: Page, visible: boolean): Promise<void>
   }, visible);
 }
 
-/** Switches the active GLPI profile (the account must have it). */
+/**
+ * Switches the active GLPI profile (the account must have it). The session keeps it: a
+ * saved one is forgotten (see login()), the next test logs in again.
+ */
 export async function useProfile(s: Session, name: string): Promise<void> {
+  if (reusing.delete(s.context)) saved.delete(s.who);
   const button = s.page.locator("form[action$='/Session/ChangeProfile'] button", { hasText: name }).first();
   await expect(button, `rt-${s.who} must have the ${name} profile`).toHaveCount(1);
   await Promise.all([s.page.waitForEvent("load"), button.evaluate((b: HTMLButtonElement) => b.form!.submit())]);
