@@ -16,6 +16,8 @@ shown live, one editor at a time, and instant notifications.
 | Shared answer drafts: follow them live, take them over | ✓ | |
 | One solution at a time (enforced by GLPI) | ✓ | |
 | Bell: queues, read/unread, assume, preferences, sound, desktop notifications | ✓ | project tasks |
+| Bell: what GLPI notifies by mail (followups, tasks, solutions, approvals, documents, actors added, on hold and back, followups and tasks edited or deleted) | ✓ | project tasks |
+| Bell: notifications on the same item folded until read ("2 new followups"); a change undone before you looked is no news | ✓ | project tasks |
 | Bell: a ticket's time to resolve near or passed (assigned technicians) | ✓ | |
 | Bell: planning reminders of tasks, approvals still waiting (GLPI's reminders, with or without its mails) | ✓ | project tasks |
 | Mentions ("@name") notified at once | ✓ | |
@@ -237,6 +239,9 @@ runs GLPI's official image with it, Valkey, MariaDB and Caddy (HTTPS, `/ws` to t
 Download the new release (step 1) and run step 2 again. Configuration is never changed
 by an upgrade; [CHANGELOG.md](CHANGELOG.md) says when you have to edit it, e.g.:
 
+- **0.9.0**: nothing to edit; the upgrade creates two tables. Shared reading of
+  notifications is set per entity (Administration > Entities > Realtime); not set, each
+  user chooses in the bell's preferences (off by default).
 - **0.8.0**: the server follows the item types enabled in GLPI: remove
   `allowed_itemtypes` from `[security]` in `config.toml` (it now only restricts them),
   then restart the server. Item types and the other plugin settings are changed in
@@ -271,8 +276,14 @@ End-to-end, against a disposable GLPI in containers (Docker or Podman; any
 
 ```bash
 e2e/env/up.sh && (cd e2e && npm ci && E2E_ENV_FILE=../.e2e.local.env npx playwright test)
+e2e/env/sync.sh                # after a plugin or client change: copied in, seconds
 e2e/env/down.sh
 ```
+
+`up.sh` loads every plugin class and runs the plugin's database code inside the real
+GLPI, and stops GLPI's automatic actions (time stays frozen: a run hours later tests the
+same thing). Each test creates and removes its own items, so Playwright runs several
+workers; against your own GLPI the tests share the seeded items, one at a time.
 
 The CI runs them on GLPI 11.0, 12.0.0 and the latest 12.0, after an upgrade from the
 previous release (`UPGRADE_FROM`), and, as warnings only, on the next 12.0 and GLPI's main
@@ -288,6 +299,10 @@ cd server && cargo run --release --example loadtest -- --valkey unix:///path/to/
     --connections 2000 --rooms 200 --check --max-p99-ms 1000 --max-rss-mib 768
 cargo +nightly fuzz run message --fuzz-dir fuzz     # and room, batch, handshake (cargo-fuzz)
 ```
+
+Fuzzing: 20 s per target on pull requests, a minute on master and tags, 5 minutes on
+the Monday run. A PHP error of the plugin in GLPI's log fails an end-to-end job even when
+no test noticed it, and a pull request runs the end-to-end tests it changed 5 times.
 
 The examples of `deploy/` run through the software they are written for (server,
 Valkey, nginx, Apache httpd, Caddy, compose), in the CI and with
