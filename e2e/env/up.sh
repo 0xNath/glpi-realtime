@@ -127,6 +127,17 @@ else
     seed
 fi
 
+# Time stands still from here: the environment gives the same results now and hours later.
+# No cron runs in the container (GLPI_CRONTAB_ENABLED=0, compose.yaml), and GLPI's
+# automatic actions are off, but the two run below on purpose, once (both are "external":
+# page loads do not run them). The tasks stay registered (the upgrade test checks that).
+echo "==> Automatic actions off, but slaalert and rttouch (run below), and no cron"
+as_root sh -c '! grep -qsa "[f]ront/cron.php" /proc/[0-9]*/cmdline' \
+    || die "something runs GLPI's cron (front/cron.php) in the container: GLPI_CRONTAB_ENABLED=0 not honoured?"
+frozen=$(console plugins:rtseed:freeze --except=slaalert --except=rttouch)
+echo "   $frozen"
+[[ "$frozen" == "enabled=rttouch,slaalert" ]] || die "plugins:rtseed:freeze: $frozen"
+
 echo "==> The plugin's database code against this GLPI (plugins:rtseed:selftest)"
 console plugins:rtseed:selftest || die "selftest failed (above)"
 
