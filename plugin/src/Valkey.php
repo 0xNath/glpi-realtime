@@ -104,7 +104,10 @@ final class Valkey
     {
         self::$down = true;
         self::$client = null;
-        $throttled = function_exists('apcu_add') && !apcu_add('plugin_realtime_valkey_error', 1, 60);
+        // Once a minute across requests when APCu works here; APCu can be loaded but off
+        // (the CLI's default, apc.enable_cli=0: cron), where apcu_add() always fails.
+        $throttled = function_exists('apcu_enabled') && apcu_enabled()
+            && !apcu_add('plugin_realtime_valkey_error', 1, 60);
         if (!$throttled) {
             \Toolbox::logInFile('realtime', 'Valkey unavailable, real-time features disabled for this request: ' . $e->getMessage() . "\n");
         }

@@ -28,6 +28,14 @@ final class GLPIKey
     }
 }
 
+// APCu loaded but off for the CLI (apc.enable_cli=0, its default; the CI's PHP): every
+// apcu_* call fails. Without APCu here, the same is emulated.
+if (!extension_loaded('apcu')) {
+    function apcu_enabled(): bool { return false; }
+    function apcu_add(string $key, mixed $value, int $ttl = 0): bool { return false; }
+    function apcu_delete(string $key): bool { return false; }
+}
+
 $r = test_valkey((string) ($argv[1] ?? '6379'));
 $r->flushDB();
 session_start();
