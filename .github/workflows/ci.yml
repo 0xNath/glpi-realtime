@@ -190,6 +190,22 @@ jobs:
         env:
           REPEAT: ${{ matrix.glpi == '12.0' && !matrix.upgrade && (github.event_name == 'schedule' && '3' || inputs.e2e_repeat) || '1' }}
         run: npx playwright test --repeat-each="${REPEAT:-1}"
+      # Pull requests: the spec files they add or change, 5 times each on GLPI 12.0, so
+      # that a flaky test fails the pull request that brings it.
+      - name: Changed specs, 5 times each
+        if: github.event_name == 'pull_request' && matrix.glpi == '12.0' && !matrix.upgrade
+        working-directory: e2e
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mapfile -t specs < <(git diff --relative --name-only --diff-filter=d "$BASE" HEAD -- tests/ | grep '\.spec\.ts$' || true)
+          if [ ${#specs[@]} -eq 0 ]; then echo "No spec file changed."; exit 0; fi
+          printf 'Repeating: %s\n' "${specs[@]}"
+          npx playwright test --repeat-each=5 "${specs[@]}"
+      # A PHP error of the plugin fails the job even when no test noticed it.
+      - name: No PHP error from the plugin
+        if: ${{ !cancelled() }}
+        run: e2e/env/php-errors.sh e2e/test-results/php-errors.log
       - name: Logs
         if: failure()
         run: mkdir -p e2e/test-results && docker compose -f e2e/env/compose.yaml logs --no-color glpi > e2e/test-results/glpi.log 2>&1 || true
@@ -478,6 +494,9 @@ jobs:
         working-directory: e2e
       - run: npx playwright test
         working-directory: e2e
+      - name: No PHP error from the plugin
+        if: ${{ !cancelled() }}
+        run: e2e/env/php-errors.sh e2e/test-results/php-errors.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

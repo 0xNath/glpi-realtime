@@ -6,6 +6,7 @@ import {
   login,
   openTicket,
   openTicketAsAllowed,
+  presenceSettled,
   room,
   type Session,
   setTabVisible,
@@ -46,13 +47,15 @@ test("technicians on the same ticket see each other, never themselves", async ({
   // A second tab of Bob does not add a second avatar.
   const bobTab2 = await focusedPage(bob.context);
   await bobTab2.goto(`/front/ticket.form.php?id=${room.split(":")[1]}`);
-  await expect(bobTab2.locator(bar)).toBeAttached();
-  await alice.page.waitForTimeout(1000);
+  await expect(avatar(bobTab2, aliceId)).toBeVisible(); // in the room
+  await presenceSettled(alice);
   await expect(avatar(alice.page, bobId)).toHaveCount(1);
 
   // Bob closes one tab: still there. Closes the last one: gone for Alice.
+  // The tab left in the background, Bob shows inactive once the active one is gone.
+  await setTabVisible(bobTab2, false);
   await bob.page.close();
-  await alice.page.waitForTimeout(1000);
+  await expect(avatar(alice.page, bobId)).toHaveAttribute("data-active", "false");
   await expect(avatar(alice.page, bobId)).toHaveCount(1);
   await bobTab2.close();
   await expect(avatar(alice.page, bobId)).toHaveCount(0);
@@ -73,7 +76,7 @@ test("a user without access to the ticket never appears", async ({ browser }) =>
   await carol.page.evaluate((r) => (window as any).glpiRealtime.subscribe(r), room);
   await waitForFrame(carol, (f) => f.t === "error" && f.code === "forbidden", "forbidden");
 
-  await alice.page.waitForTimeout(1500);
+  await presenceSettled(alice);
   await expect(avatar(alice.page, carolId)).toHaveCount(0);
   expect(alice.frames.some((f) => f.t === "presence" && f.users.some((u: any) => u.id === carolId))).toBe(false);
   expect(carol.frames.some((f) => f.t === "presence" && f.room === room)).toBe(false);
@@ -161,9 +164,11 @@ test("avatars are GLPI's, and hovering one shows GLPI's user card", async ({ bro
   await expect(card).toContainText(/bob/i);
   await expect(popover).toHaveAttribute("data-popper-placement", /bottom|top/);
 
-  // Kept open while the card itself is hovered, well past the 300 ms hide delay.
+  // Kept open while the card itself is hovered, well past the 300 ms hide delay (the
+  // page's clock runs those 800 ms at once, firing the hide timers on the way).
+  await page.clock.install();
   await card.hover();
-  await page.waitForTimeout(800);
+  await page.clock.runFor(800);
   await expect(card).toBeVisible();
 
   // Closed once the pointer is elsewhere.

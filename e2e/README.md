@@ -18,8 +18,14 @@ and the test items with random passwords (test-only plugin `env/rtseed`), runs
 ```bash
 env/up.sh                                    # GLPI_VERSION=11.0 env/up.sh
 npm ci && E2E_ENV_FILE=../.e2e.local.env npx playwright test
+env/php-errors.sh                            # fails if GLPI's php-errors.log mentions the plugin
 env/down.sh
 ```
+
+The CI fails an e2e job whose GLPI logged a PHP error of the plugin (`env/php-errors.sh`,
+the log is uploaded with the test results), and runs the spec files a pull request
+changes 5 times each (`--repeat-each=5`). Tests wait on conditions, never for a fixed
+time: `scripts/test-all.sh` refuses `waitForTimeout`.
 
 - `UPGRADE_FROM=v0.4.0`: installs that release's plugin first, creates data with it,
   upgrades with `deploy/install.sh`, and checks that the plugin is active, at the new
