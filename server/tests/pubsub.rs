@@ -136,7 +136,8 @@ async fn a_lock_taken_while_the_subscriber_was_away_is_pushed_after_it_reconnect
     listening(&vk).await;
 
     // Another instance took the lock; its announcement on `rt:lc` never arrived here.
-    let holder = json!({"conn":"00000000-0000-0000-0000-000000000001","id":12,"name":"Carol","since":1});
+    let holder =
+        json!({"conn":"00000000-0000-0000-0000-000000000001","id":12,"name":"Carol","since":1});
     let _: () = vk
         .client
         .set("rt:l:Ticket:5", holder.to_string(), None, None, false)

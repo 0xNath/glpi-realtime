@@ -390,8 +390,7 @@ impl Drafts {
     }
 
     pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
-        let Some(mut sub) =
-            Listener::open(&cfg.valkey, "drafts", self.channel(), &mut stop).await
+        let Some(mut sub) = Listener::open(&cfg.valkey, "drafts", self.channel(), &mut stop).await
         else {
             return;
         };
