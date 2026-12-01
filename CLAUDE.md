@@ -69,6 +69,7 @@ End-to-end, in a disposable GLPI (Podman here, Docker in the CI): build, install
 
 ```bash
 e2e/env/up.sh                                            # GLPI_VERSION=11.0|12.0.0|12.0|dev-nightly
+e2e/env/sync.sh                                          # after plugin/, rtseed or bundle changes: copy, cmp, opcache reset, selftest (seconds)
 cd e2e && E2E_ENV_FILE=../.e2e.local.env npx playwright test
 e2e/env/down.sh
 ```
