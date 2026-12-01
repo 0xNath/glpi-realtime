@@ -7,9 +7,12 @@
 # SERVER_SOURCE=server-prebuilt takes e2e/env/bin/glpi-realtime (a static binary, CI)
 # instead of compiling it. RELEASE_SOURCE=release-archive takes /opt/release from a
 # release archive extracted in e2e/env/release (up.sh RELEASE_ARCHIVE=...).
+# PHP_COVERAGE=on adds pcov and records which lines of the plugin each request and console
+# command runs (up.sh PHP_COVERAGE=1; read them with php-coverage.sh).
 ARG GLPI_VERSION=12.0
 ARG SERVER_SOURCE=server-build
 ARG RELEASE_SOURCE=release-repo
+ARG PHP_COVERAGE=off
 
 FROM docker.io/library/rust:1-trixie AS server-build
 WORKDIR /src
@@ -37,7 +40,25 @@ COPY e2e/env/release/ /opt/release/
 
 FROM ${RELEASE_SOURCE} AS release
 
-FROM docker.io/glpi/glpi:${GLPI_VERSION}
+FROM docker.io/glpi/glpi:${GLPI_VERSION} AS php-coverage-off
+
+# pcov (built here: the image's PHP has no package), plugin/tests/coverage_prepend.php
+# before every script, one JSON file per distinct result in /tmp/rt-coverage. The plugin's
+# files stay out of opcache, so that each request's coverage lists their lines.
+FROM docker.io/glpi/glpi:${GLPI_VERSION} AS php-coverage-on
+USER root
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends $PHPIZE_DEPS >/dev/null \
+ && pecl install pcov-1.0.12 >/dev/null \
+ && docker-php-ext-enable pcov \
+ && rm -rf /var/lib/apt/lists/* /tmp/pear \
+ && install -d -m 1777 /tmp/rt-coverage \
+ && echo /var/www/glpi/plugins/realtime/ > /usr/local/etc/php/opcache-rt-coverage.txt
+COPY e2e/env/php-coverage.ini /usr/local/etc/php/conf.d/zz-rt-coverage.ini
+COPY plugin/tests/coverage_prepend.php /opt/rt-coverage/coverage_prepend.php
+ENV PHP_COVERAGE_DIR=/tmp/rt-coverage PHP_COVERAGE_ROOT=/var/www/glpi/plugins/realtime
+
+FROM php-coverage-${PHP_COVERAGE}
 USER root
 RUN a2enmod ssl proxy proxy_http headers \
  && mkdir -p /etc/ssl/glpi /run/glpi-realtime /etc/glpi-realtime \
@@ -56,3 +77,4 @@ COPY --from=release /opt/release/bin/glpi-realtime /usr/local/bin/glpi-realtime
 COPY e2e/env/.old/ /opt/realtime-old/
 COPY --chown=www-data e2e/env/rtseed/ /var/www/glpi/plugins/rtseed/
 USER www-data
+
