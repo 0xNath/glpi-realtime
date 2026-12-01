@@ -68,9 +68,11 @@ final class Reads
         if ($fk === null) {
             return [];
         }
-        // From the second of the last visit on: an entry written in that very second after the
-        // page was drawn is not missed (one drawn in it may be marked again: rare, harmless).
-        $after = ['>=', $since];
+        // Strictly after the last visit. GLPI's dates are to the second: a visit recorded in
+        // the second an entry was written (the live timeline refreshes within a second of a
+        // followup, and that refresh records the visit) must not mark it new again. The
+        // price: an entry written in the second the user leaves the page is not marked.
+        $after = ['>', $since];
         $others = ['<>', $uid];
         $out = [];
         $add = static function (string $prefix, iterable $rows, string $idField = 'id', string $suffix = '') use (&$out): void {

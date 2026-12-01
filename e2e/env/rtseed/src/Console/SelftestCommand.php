@@ -117,9 +117,10 @@ final class SelftestCommand extends AbstractCommand
             $_SESSION['glpiactiveprofile'] = ['interface' => 'central', 'followup' => \ITILFollowup::SEEPRIVATE | \ITILFollowup::SEEPUBLIC, 'task' => 0];
             $keys = Reads::newEntries($alice, 'Ticket', $t, date('Y-m-d H:i:s', time() - 3600));
             $this->check(in_array("ITILFollowup:$private", $keys, true) && in_array("TicketValidation:$validation:validation-request", $keys, true), 'technician with the right: private followups and approvals too');
-            // An entry written in the very second of the last visit is not missed.
+            // A visit recorded in the second an entry was written (the live timeline showed it):
+            // not new again.
             $keys = Reads::newEntries($alice, 'Ticket', $t, $at);
-            $this->check(in_array("ITILFollowup:$public", $keys, true), 'an entry from the second of the last visit is new');
+            $this->check(!in_array("ITILFollowup:$public", $keys, true), 'an entry from the second of the last visit is not new again (seen live)');
 
             // --- Shared reading ------------------------------------------------------------------
             SharedRead::store(0, SharedRead::SHARED);
