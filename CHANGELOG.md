@@ -3,7 +3,9 @@
 Server and plugin share one version number. Upgrades never change your configuration:
 "Configuration" lists what to edit yourself.
 
-## Unreleased
+## 0.9.0
+
+Nothing to edit: the upgrade (`deploy/install.sh`) creates the plugin's two new tables.
 
 - Shared reading of notifications, per entity (Administration > Entities > Realtime):
   what a technician reads is read for the other technicians, and an unassigned ticket one
