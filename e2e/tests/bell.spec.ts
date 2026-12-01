@@ -210,6 +210,20 @@ test.describe(() => {
         await expect(alice.page.locator(".glpi-rt-bell-panel")).toBeInViewport();
         await alice.page.keyboard.press("Escape");
       }
+      // Small screen, horizontal menu: left of the user menu shown there, which comes before
+      // the menu (collapsed behind its button); opening the menu leaves the bell in place.
+      await setLayout(alice.page, "horizontal");
+      await alice.page.setViewportSize({ width: 800, height: 900 });
+      await goto(alice.page, "/front/central.php");
+      const bell = alice.page.locator(".glpi-rt-bell");
+      await expect(bell).toHaveClass(/is-docked/);
+      const user = alice.page.locator("header .user-menu").locator("visible=true");
+      const bellBox = (await bell.locator(".glpi-rt-bell-button").boundingBox())!;
+      const userBox = (await user.boundingBox())!;
+      expect(bellBox.x + bellBox.width, "small screen: left of the user menu").toBeLessThanOrEqual(userBox.x);
+      await alice.page.locator("header .navbar-toggler").click();
+      await expect(alice.page.locator("#navbar-menu")).toBeVisible();
+      expect((await bell.locator(".glpi-rt-bell-button").boundingBox())!.y, "small screen: still on the top row").toBeLessThan(userBox.y + userBox.height);
     } finally {
       await glpiConsole!("config:set", "allow_search_global", "1");
       // Always: a failure may leave her on either layout.

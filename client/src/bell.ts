@@ -147,6 +147,8 @@ const CSS = `
 .glpi-rt-bell.is-docked .glpi-rt-bell-button { width:2.25rem; height:2.25rem; font-size:1.25rem; box-shadow:none;
   background:transparent; color:inherit; border:1px solid var(--tblr-border-color, #e6e7e9); }
 .glpi-rt-bell.is-docked .glpi-rt-bell-button:hover { background:var(--tblr-bg-surface-secondary, rgba(0,0,0,.05)); }
+.navbar-dark .glpi-rt-bell.is-docked .glpi-rt-bell-button { border-color:rgba(255,255,255,.25); }
+.navbar-dark .glpi-rt-bell.is-docked .glpi-rt-bell-button:hover { background:rgba(255,255,255,.12); }
 .glpi-rt-bell.is-docked .glpi-rt-bell-panel { bottom:auto; top:calc(100% + .5rem); z-index:1045; }
 .glpi-rt-bell.is-docked .glpi-rt-minimize { display:none; }
 .glpi-rt-overlay { position:fixed; inset:0; z-index:1060; background:rgba(0,0,0,.4); display:flex; align-items:center; justify-content:center; padding:1rem; }
@@ -441,9 +443,13 @@ export function dock(doc: Document, bell: HTMLElement): boolean {
   }
   // No search form (global search off, the simplified interface): left of the user menu,
   // in the header with either layout. GLPI keeps the search's empty wrapper; its push to
-  // the right goes to the bell, or the space would be split between the two.
+  // the right goes to the bell, or the space would be split between the two. The
+  // horizontal layout has two user menus, for small screens (before the menu) and large
+  // ones (at the end): the one shown when the page loads.
   const bar = doc.querySelector("body > div.page > header > div");
-  const user = bar && Array.from(bar.children).filter((c) => c.querySelector(".user-menu")).pop();
+  const users = bar ? Array.from(bar.children).filter((c) => c.querySelector(".user-menu")) : [];
+  const style = doc.defaultView?.getComputedStyle?.bind(doc.defaultView);
+  const user = users.filter((c) => !style || style(c).display !== "none").pop() ?? users.pop();
   if (!bar || !user) return false;
   bell.classList.add("is-docked", "ms-auto");
   for (const c of Array.from(bar.children)) {
