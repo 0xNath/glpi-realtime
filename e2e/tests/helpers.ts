@@ -49,13 +49,29 @@ export const items = {
  * aborts navigations in flight with ERR_NETWORK_CHANGED. Any other failure is not retried.
  */
 export async function goto(page: Page, url: string) {
-  try {
-    return await page.goto(url);
-  } catch (e) {
-    if (!String(e).includes("ERR_NETWORK_CHANGED")) throw e;
-    await page.waitForTimeout(500);
-    return page.goto(url);
-  }
+  return retrying(() => page.goto(url), (e) => String(e).includes("ERR_NETWORK_CHANGED"), { timeout: 15_000 });
+}
+
+/**
+ * Runs `attempt` again, after growing pauses (expect.toPass's intervals), while it throws
+ * an error `again` accepts, until `options.timeout`; any other error is thrown at once.
+ */
+export async function retrying<T>(
+  attempt: () => Promise<T>,
+  again: (e: unknown) => boolean,
+  options: { timeout: number; intervals?: number[] },
+): Promise<T> {
+  let out: { value: T } | { error: unknown } | undefined;
+  await expect(async () => {
+    try {
+      out = { value: await attempt() };
+    } catch (error) {
+      if (again(error)) throw error;
+      out = { error };
+    }
+  }).toPass(options);
+  if (!out || "error" in out) throw out?.error;
+  return out.value;
 }
 
 /** Opens an item's form; returns the HTTP status. */
@@ -70,6 +86,8 @@ export interface Session {
   page: Page;
   /** JSON frames received on /ws, in order. */
   frames: Array<Record<string, any>>;
+  /** JSON frames sent on /ws, in order. */
+  sent: Array<Record<string, any>>;
 }
 
 function password(who: Who): string {
@@ -85,40 +103,45 @@ export async function login(browser: Browser, who: Who, options: BrowserContextO
   context.on("close", () => open.delete(context));
   const page = await focusedPage(context);
   const frames: Session["frames"] = [];
+  const sent: Session["sent"] = [];
   page.on("websocket", (ws) => {
     if (!ws.url().endsWith("/ws")) return;
-    ws.on("framereceived", (f) => {
+    const keep = (into: Session["frames"]) => (f: { payload: string | Buffer }) => {
       if (typeof f.payload === "string") {
         try {
-          frames.push(JSON.parse(f.payload));
+          into.push(JSON.parse(f.payload));
         } catch {
           /* not JSON */
         }
       }
-    });
+    };
+    ws.on("framereceived", keep(frames));
+    ws.on("framesent", keep(sent));
   });
   // The web server may rate-limit logins (HTTP 429, e.g. nginx limit_req on login.php):
-  // several tests log in quickly one after the other, so wait and try again.
-  for (let attempt = 1; ; attempt++) {
-    await goto(page, "/");
-    await page.fill("#login_name", `rt-${who}`);
-    await page.fill("#login_password", password(who));
-    const [resp] = await Promise.all([
-      page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/login.php")),
-      page.click("button[name=submit]"),
-    ]);
-    if (resp.status() === 429 && attempt < 8) {
-      await page.waitForTimeout(1_000 * attempt);
-      continue;
-    }
-    expect(resp.status(), `rt-${who}: login answered HTTP ${resp.status()}`).toBeLessThan(400);
-    break;
-  }
+  // several tests log in quickly one after the other, so try again after a pause.
+  const rateLimited = new Error("login rate-limited (HTTP 429)");
+  const resp = await retrying(
+    async () => {
+      await goto(page, "/");
+      await page.fill("#login_name", `rt-${who}`);
+      await page.fill("#login_password", password(who));
+      const [resp] = await Promise.all([
+        page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/login.php")),
+        page.click("button[name=submit]"),
+      ]);
+      if (resp.status() === 429) throw rateLimited;
+      return resp;
+    },
+    (e) => e === rateLimited,
+    { intervals: [1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 7_000], timeout: 40_000 },
+  );
+  expect(resp.status(), `rt-${who}: login answered HTTP ${resp.status()}`).toBeLessThan(400);
   await page.waitForLoadState();
   // Logged in: GLPI's user menu is there, not the login form.
   await expect(page.locator("#login_name")).toHaveCount(0);
   await expect(page.locator("header .avatar").first()).toBeVisible();
-  return { who, context, page, frames };
+  return { who, context, page, frames, sent };
 }
 
 /**
@@ -167,6 +190,31 @@ export async function clientState(page: Page): Promise<string | undefined> {
 export async function waitForFrame(s: Session, pred: (f: Record<string, any>) => boolean, label: string) {
   await expect.poll(() => s.frames.some(pred), { message: `${s.who}: waiting for ${label}` }).toBe(true);
   return s.frames.find(pred)!;
+}
+
+/**
+ * Waits until `s` has received every presence change the server made so far in `r`: its tab
+ * goes to the background and back, and the lists the server sends it for that are read
+ * after any earlier change (a member's own activity change refreshes the room for all its
+ * members, in order). The last `presence` frame of `s` for `r` is then up to date; returns it.
+ */
+export async function presenceSettled(s: Session, r: string = room): Promise<Record<string, any>> {
+  const me = (await waitForFrame(s, (f) => f.t === "hello", "hello")).user.id;
+  let last: Record<string, any> | undefined;
+  for (const active of [false, true]) {
+    const from = s.frames.length;
+    await setTabVisible(s.page, active);
+    await expect
+      .poll(
+        () => {
+          last = s.frames.slice(from).findLast((f) => f.t === "presence" && f.room === r && f.users.some((u: any) => u.id === me && u.active === active));
+          return !!last;
+        },
+        { message: `${s.who}: waiting for its own activity (${active}) in the presence of ${r}` },
+      )
+      .toBe(true);
+  }
+  return last!;
 }
 
 /** Opens one of GLPI's answer forms (followup, solution...) and waits for its editor. */

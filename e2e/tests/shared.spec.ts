@@ -49,7 +49,8 @@ test("shared reading set on the entity: what Carol reads is read for Alice; per 
     await answer(bob, id);
     await expect.poll(() => unread(alice.page, id)).toBeGreaterThan(0);
     await openItem(carol, "Ticket", id);
-    await alice.page.waitForTimeout(1_000);
+    // The item's form is there: GLPI ran the plugin's hook that reads its notifications.
+    await expect(carol.page.locator(`[data-glpi-realtime-room="Ticket:${id}"]`)).toBeAttached();
     expect(await unread(alice.page, id), "per user: still unread for Alice").toBeGreaterThan(0);
     await openItem(alice, "Ticket", id);
   } finally {

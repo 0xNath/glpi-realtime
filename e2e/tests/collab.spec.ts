@@ -1,5 +1,5 @@
 
-import { closeAnswer, expect, items, login, openAnswer, openItem, openTicketAsAllowed, room, test, ticketId, typeAnswer, waitForFrame } from "./helpers.ts";
+import { closeAnswer, expect, items, login, openAnswer, openItem, openTicketAsAllowed, presenceSettled, room, test, ticketId, typeAnswer, waitForFrame } from "./helpers.ts";
 
 test("while one technician edits the fields, the other's are read-only", async ({ browser }) => {
   const alice = await login(browser, "alice");
@@ -67,16 +67,15 @@ test("the ticket list shows who is on each ticket", async ({ browser }) => {
   await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === room, "subscribed");
 
   // Real people may be on the test ticket too (an rt-alice tab left open...): compare.
-  await bob.page.waitForTimeout(1000);
-  const before = [...bob.frames].reverse().find((f) => f.t === "presence" && f.room === room)?.users.length ?? 0;
+  const before = (await presenceSettled(bob)).users.length;
   await alice.page.goto("/front/ticket.php");
   await waitForFrame(alice, (f) => f.t === "watching", "watching");
   const watching = alice.frames.find((f) => f.t === "watching")!;
   test.skip(!watching.rooms.includes(room), `ticket ${ticketId} is not on the first page of rt-alice's list`);
   await expect(alice.page.locator(".glpi-rt-row-presence .glpi-rt-mini[title*='bob' i]")).toBeVisible();
-  // Looking at the list does not put Alice on the ticket.
-  await bob.page.waitForTimeout(1000);
-  const last = [...bob.frames].reverse().find((f) => f.t === "presence" && f.room === room);
+  // Looking at the list does not put Alice on the ticket (the list Bob gets once every
+  // change made so far reached him).
+  const last = await presenceSettled(bob);
   expect(last.users.length, "nobody added by looking at the list").toBe(before);
   await alice.context.close();
   await bob.context.close();
@@ -93,7 +92,12 @@ test("a draft left by a closed tab can be taken over, with its text", async ({ b
   const draft = `reprise e2e ${Date.now()}`;
   await typeAnswer(alice.page, "ITILFollowup", draft);
   await expect(bob.page.locator(".itil-timeline > .glpi-rt-composing:not(.glpi-rt-draft-left)")).toContainText(/alice/i);
-  await alice.page.waitForTimeout(1500); // the draft is shared as she types (debounced)
+  // The draft is shared as she types (debounced): its last version is sent before her tab goes.
+  await expect
+    .poll(() => alice.sent.some((f) => f.t === "draft" && f.room === room && f.kind === "followup" && String(f.html).includes(draft)), {
+      message: "alice: the draft with its text sent",
+    })
+    .toBe(true);
 
   // Alice's tab goes: Bob may take the draft over, into his own followup form.
   await alice.context.close();
