@@ -83,7 +83,10 @@ final class SeedCommand extends AbstractCommand
         $this->user('rt-bob', 'Bob', 'Durand', $passwords['bob'], ['Super-Admin', 'Technician']);
         $carol = $this->user('rt-carol', 'Carol', 'Petit', $passwords['carol'], ['Technician', 'Self-Service']);
         // Data of the plugin, which upgrades must keep: rt-carol's notification preferences.
-        if (class_exists(\GlpiPlugin\Realtime\Inbox::class)) {
+        // (Upgrade tests seed an older plugin, where Inbox kept the preferences.)
+        if (class_exists(\GlpiPlugin\Realtime\InboxPreferences::class)) {
+            \GlpiPlugin\Realtime\InboxPreferences::save($carol, ['sound_ended' => true]);
+        } elseif (class_exists(\GlpiPlugin\Realtime\Inbox::class)) {
             \GlpiPlugin\Realtime\Inbox::savePreferences($carol, ['sound_ended' => true]);
         }
 

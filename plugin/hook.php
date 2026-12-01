@@ -76,11 +76,11 @@ function plugin_realtime_install(): bool
         ) ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation} ROW_FORMAT=DYNAMIC");
     }
 
-    // Preferences: a missing row means the defaults (Inbox::DEFAULT_PREFERENCES).
+    // Preferences: a missing row means the defaults (InboxPreferences::DEFAULTS).
     if (!$DB->tableExists(Inbox::PREFS_TABLE)) {
         $DB->doQuery("CREATE TABLE `" . Inbox::PREFS_TABLE . "` (
             `users_id`    INT {$sign} NOT NULL,
-            `preferences` TEXT NOT NULL COMMENT 'JSON, see Inbox::DEFAULT_PREFERENCES',
+            `preferences` TEXT NOT NULL COMMENT 'JSON, see InboxPreferences::DEFAULTS',
             `date_mod`    TIMESTAMP NULL DEFAULT NULL,
             PRIMARY KEY (`users_id`)
         ) ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation} ROW_FORMAT=DYNAMIC");

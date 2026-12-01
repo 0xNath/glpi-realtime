@@ -11,7 +11,10 @@ require __DIR__ . '/bootstrap.php';
 
 use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\Inbox;
+use GlpiPlugin\Realtime\InboxBuffer;
 use GlpiPlugin\Realtime\InboxMerge;
+use GlpiPlugin\Realtime\InboxPreferences;
+use GlpiPlugin\Realtime\InboxRecorder;
 use GlpiPlugin\Realtime\InboxView;
 use GlpiPlugin\Realtime\SharedRead as SR;
 
@@ -20,7 +23,7 @@ Session::$uid = 7; // the author of every change below
 $dir = new FakeDirectory();
 Inbox::$directory = $dir;
 $written = [];
-Inbox::$writer = static function (array $rows, array $cleanups) use (&$written): void {
+InboxBuffer::$writer = static function (array $rows, array $cleanups) use (&$written): void {
     $written = ['rows' => $rows, 'cleanups' => $cleanups];
 };
 
@@ -45,7 +48,7 @@ function request(callable $hooks): array
     global $written;
     $written = ['rows' => [], 'cleanups' => []];
     $hooks();
-    $pushes = Inbox::flush();
+    $pushes = InboxBuffer::flush();
     return [$written['rows'], $pushes, $written['cleanups']];
 }
 
@@ -246,10 +249,10 @@ check(summary($rows) === ['13:task_deleted:direct', '21:task_deleted:group', '22
 check($rows === [] && $cleanups === ['Ticket:5' => null], 'ticket purged with its followups and tasks: no "deleted" notifications');
 
 $edit = ['itemtype' => 'Ticket', 'channel' => 'direct', 'event' => 'task_updated'];
-check(InboxView::wanted($edit, Inbox::DEFAULT_PREFERENCES), 'edits shown by default (GLPI mails them by default too)');
-check(!InboxView::wanted($edit, ['notify_edits' => false] + Inbox::DEFAULT_PREFERENCES), 'unless the user turned them off');
-check(InboxView::wanted(['event' => 'commented'] + $edit, ['notify_edits' => false] + Inbox::DEFAULT_PREFERENCES), 'new followups are not edits');
-check(!InboxView::wanted($edit, ['notify_edits' => true, 'notify_ticket_direct' => false] + Inbox::DEFAULT_PREFERENCES), 'and the per-type choice still applies');
+check(InboxView::wanted($edit, InboxPreferences::DEFAULTS), 'edits shown by default (GLPI mails them by default too)');
+check(!InboxView::wanted($edit, ['notify_edits' => false] + InboxPreferences::DEFAULTS), 'unless the user turned them off');
+check(InboxView::wanted(['event' => 'commented'] + $edit, ['notify_edits' => false] + InboxPreferences::DEFAULTS), 'new followups are not edits');
+check(!InboxView::wanted($edit, ['notify_edits' => true, 'notify_ticket_direct' => false] + InboxPreferences::DEFAULTS), 'and the per-type choice still applies');
 
 // --- Folding into the unread notification of the same kind (InboxMerge) ---------------------------------------
 $n = static fn(string $event, array $detail = [], int $actor = 7, string $channel = 'direct') => [
@@ -290,7 +293,7 @@ $t = new Ticket(['id' => 5, 'status' => 2], ['status']);
 $t->oldvalues = ['status' => 4];
 Inbox::reset();
 Events::onUpdate($t);
-$pushes = Inbox::flush(static fn(array $rows) => array_keys(array_filter($rows, static fn($r) => $r['users_id'] === 11)));
+$pushes = InboxBuffer::flush(static fn(array $rows) => array_keys(array_filter($rows, static fn($r) => $r['users_id'] === 11)));
 check(in_array(['', 'inbox', [11], true], $pushes, true), 'cancelled for one user: a silent refresh of their bell');
 check(!in_array(11, $pushes[0][2], true) && $pushes[0][1] === 'status_changed' && in_array(13, $pushes[0][2], true), 'no alert for them, the others are told');
 [$rows] = request(fn() => Events::onUpdate($t));
@@ -306,20 +309,20 @@ check(SR::resolve([0 => SR::SHARED, 2 => SR::PERSONAL, 5 => SR::USER], [5, 2, 0]
 check(SR::resolve([5 => SR::INHERIT, 2 => SR::SHARED], [5, 2, 0]) === SR::SHARED, 'explicitly inherited: the parent');
 check(SR::shared(SR::SHARED, false) && SR::shared(SR::USER, true), 'shared when the entity says so, or when it leaves the choice and the user chose it');
 check(!SR::shared(SR::PERSONAL, true) && !SR::shared(SR::USER, false), 'per user when the entity says so, or by default');
-check(Inbox::DEFAULT_PREFERENCES['shared_read'] === false, 'the user\'s choice: per user unless they chose otherwise');
+check(InboxPreferences::DEFAULTS['shared_read'] === false, 'the user\'s choice: per user unless they chose otherwise');
 check(array_intersect(SR::PERSONAL_EVENTS, ['mentioned', 'validation_asked', 'validation_reminder', 'planning_recall']) === SR::PERSONAL_EVENTS && count(SR::PERSONAL_EVENTS) === 4, 'addressed to one person: never shared');
 
 // --- Read state in another tab -------------------------------------------------------------------------------
-Inbox::sync(7);
+InboxBuffer::sync(7);
 [$rows, $pushes] = request(fn() => null);
 check($pushes === [['', 'inbox', [7], true]], 'read elsewhere: silent refresh of the user\'s tabs');
 
 // --- Preferences ------------------------------------------------------------------------------------------------
-$p = Inbox::cleanPreferences(['sound_new' => '0', 'update_message_style' => 'combined', 'resolved_closed_style' => 'nope', 'evil' => 1]);
+$p = InboxPreferences::clean(['sound_new' => '0', 'update_message_style' => 'combined', 'resolved_closed_style' => 'nope', 'evil' => 1]);
 check($p['sound_new'] === false && $p['update_message_style'] === 'combined' && $p['resolved_closed_style'] === 'separate' && !isset($p['evil']), 'preferences: typed, known values only');
-check(Inbox::cleanPreferences([]) === Inbox::DEFAULT_PREFERENCES, 'no row: defaults');
+check(InboxPreferences::clean([]) === InboxPreferences::DEFAULTS, 'no row: defaults');
 
-$prefs = Inbox::DEFAULT_PREFERENCES;
+$prefs = InboxPreferences::DEFAULTS;
 check(InboxView::wanted(['itemtype' => 'Ticket', 'channel' => 'group'], $prefs), 'group notifications on by default');
 check(!InboxView::wanted(['itemtype' => 'Ticket', 'channel' => 'group'], ['notify_ticket_group' => false] + $prefs), 'opted out of group ones');
 check(InboxView::wanted(['itemtype' => 'Ticket', 'channel' => 'direct'], ['notify_ticket_group' => false] + $prefs), 'direct ones still on');
@@ -348,9 +351,9 @@ check(InboxView::inTab('closed', 'ended') && InboxView::inTab('new', 'all') && !
 
 // --- Mentions ("@name", GLPI's rich text) ------------------------------------------------
 $mention = static fn(int $uid, string $name) => sprintf('<span data-user-mention="true" data-user-id="%d">@%s</span>', $uid, $name);
-check(Inbox::mentions('<p>Hello ' . $mention(30, 'Ann') . ' and ' . $mention(41, 'Bob') . $mention(30, 'Ann') . '</p>') === [30, 41], 'mentioned users, once each');
-check(Inbox::mentions(htmlspecialchars('<p>' . $mention(42, 'Cy') . '</p>')) === [42], 'content stored encoded (older GLPI)');
-check(Inbox::mentions('<p>data-user-id="9" in text, no mention</p>') === [], 'only GLPI\'s mention markup counts');
+check(InboxRecorder::mentions('<p>Hello ' . $mention(30, 'Ann') . ' and ' . $mention(41, 'Bob') . $mention(30, 'Ann') . '</p>') === [30, 41], 'mentioned users, once each');
+check(InboxRecorder::mentions(htmlspecialchars('<p>' . $mention(42, 'Cy') . '</p>')) === [42], 'content stored encoded (older GLPI)');
+check(InboxRecorder::mentions('<p>data-user-id="9" in text, no mention</p>') === [], 'only GLPI\'s mention markup counts');
 
 [$rows] = request(fn() => Events::onAdd(new ITILFollowup(['id' => 3, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 0,
     'content' => '<p>' . $mention(40, 'Dee') . ' ' . $mention(7, 'Me') . ' ' . $mention(11, 'Req') . '</p>'])));
@@ -369,7 +372,7 @@ $t = new Ticket(['id' => 5, 'entities_id' => 0, 'priority' => 5, 'content' => '<
 check(!in_array('30:mentioned:direct', summary($rows), true), 'another field changed: mentions already there are not told again');
 
 $row = ['itemtype' => 'Ticket', 'channel' => 'direct', 'event' => 'mentioned'];
-check(InboxView::wanted($row, Inbox::DEFAULT_PREFERENCES) === true, 'mentions shown by default');
-check(InboxView::wanted($row, ['notify_mentions' => false, 'notify_ticket_direct' => true] + Inbox::DEFAULT_PREFERENCES) === false, 'unless the user turned them off');
+check(InboxView::wanted($row, InboxPreferences::DEFAULTS) === true, 'mentions shown by default');
+check(InboxView::wanted($row, ['notify_mentions' => false, 'notify_ticket_direct' => true] + InboxPreferences::DEFAULTS) === false, 'unless the user turned them off');
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

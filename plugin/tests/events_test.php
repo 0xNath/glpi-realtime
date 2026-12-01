@@ -12,6 +12,7 @@ require __DIR__ . '/bootstrap.php';
 use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\Grants;
 use GlpiPlugin\Realtime\Inbox;
+use GlpiPlugin\Realtime\InboxBuffer;
 use GlpiPlugin\Realtime\SessionToken;
 use GlpiPlugin\Realtime\Valkey;
 
@@ -20,7 +21,7 @@ $r->flushDB();
 session_start();
 Events::$autoFlush = false;
 Inbox::$directory = new FakeDirectory();
-Inbox::$writer = static function (): void {};
+InboxBuffer::$writer = static function (): void {};
 SessionToken::$cookieSink = static function (): void {};
 User::$db = [7 => ['name' => 'alice', 'picture' => null]];
 Session::$uid = 7;
@@ -160,8 +161,8 @@ check(
 
 // Notifications that cannot be written do not stop the item's live update.
 Toolbox::$logs = [];
-$writer = Inbox::$writer;
-Inbox::$writer = static function (): void {
+$writer = InboxBuffer::$writer;
+InboxBuffer::$writer = static function (): void {
     throw new RuntimeException('database gone');
 };
 $publishes = static fn(): int => (int) preg_replace('/^calls=(\d+).*/', '$1', (string) ($r->info('commandstats')['cmdstat_publish'] ?? 'calls=0'));
@@ -169,7 +170,7 @@ $before = $publishes();
 Events::onAdd(new ITILFollowup(['id' => 31, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 0, 'users_id' => 7]));
 check(Events::pending() !== [], 'the followup is recorded');
 Events::flush();
-Inbox::$writer = $writer;
+InboxBuffer::$writer = $writer;
 check(
     array_map(static fn($l) => strtok($l[1], ':'), Toolbox::$logs) === ['notifications not written'],
     'the write failure is logged'
