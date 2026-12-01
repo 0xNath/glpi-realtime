@@ -1,0 +1,31 @@
+# Static analysis of the plugin: run through scripts/phpstan.sh, which sets GLPI_SRC to the
+# sources of a GLPI release (once per supported GLPI version).
+parameters:
+    # Level 8: types, dead code, undefined methods and properties, nullability. Levels 9
+    # and 10 (mixed) would ask for checks on every value read from GLPI's arrays (fields,
+    # session, database rows), hundreds of them; scripts/phpstan.sh applies the highest
+    # level to the files declaring strict_types only.
+    level: 8
+    # The PHP versions the plugin runs on (setup.php: 8.2 and later; GLPI 12: up to 8.5).
+    phpVersion:
+        min: 80200
+        max: 80599
+    paths:
+        - ../../plugin/setup.php
+        - ../../plugin/hook.php
+        - ../../plugin/src
+        - ../../plugin/ajax
+        - ../../plugin/front
+    # GLPI's classes and functions, and Symfony's (the console command): read, never run.
+    scanDirectories:
+        - %env.GLPI_SRC%/src
+        - %env.GLPI_SRC%/vendor
+    # GLPI's integer constants (READ, UPDATE, DAY_TIMESTAMP...), extracted by scripts/phpstan.sh.
+    scanFiles:
+        - %env.GLPI_SRC%/constants.php
+    # One result cache per GLPI version.
+    tmpDir: %env.GLPI_SRC%/.phpstan-cache
+    ignoreErrors:
+        # The value types of every array (array<string, mixed>, list<int>...) are documented
+        # where they matter, not everywhere: an array without them is checked as array<mixed>.
+        - identifier: missingType.iterableValue

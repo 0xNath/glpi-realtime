@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs every test suite. Needs valkey-server, php-legacy (or php) with the redis extension, node.
+# Runs every test suite. Needs valkey-server, php-legacy (or php) with the redis extension,
+# composer (PHPStan), node.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -14,8 +15,20 @@ fi
 echo "== Rust (unit + integration + interop)"
 (cd "$ROOT/server" && cargo clippy --all-targets -q -- -D warnings && cargo test -q)
 
+echo "== Rust dependencies: licenses, sources, duplicates (server/deny.toml)"
+# Offline and under a second. Advisories need the RustSec database: the CI's audit job
+# checks them (cargo deny check).
+if command -v cargo-deny >/dev/null; then
+    (cd "$ROOT/server" && cargo deny --log-level error --offline --locked check bans licenses sources)
+else
+    echo "-- cargo-deny not installed: skipped (the CI's audit job runs it)"
+fi
+
 echo "== PHP plugin"
 "$ROOT/scripts/test-php.sh"
+
+echo "== PHP plugin: static analysis (PHPStan, against GLPI 11 and 12)"
+"$ROOT/scripts/phpstan.sh"
 
 echo "== Deployment scripts"
 "$ROOT/scripts/test-deploy.sh"

@@ -138,7 +138,7 @@ final class GlpiDirectory implements Directory
             return [];
         }
         $candidates = $this->centralUsers($entities_id, $right, \Ticket::STEAL);
-        return array_values(array_filter($candidates, static fn(int $uid) => (bool) Inbox::preferences($uid)['notify_others']));
+        return array_values(array_filter($candidates, static fn(int $uid) => (bool) InboxPreferences::get($uid)['notify_others']));
     }
 
     /** @return list<int> */

@@ -1,0 +1,206 @@
+<?php
+
+/**
+ * @license GPL-3.0-or-later
+ */
+
+namespace GlpiPlugin\Realtime;
+
+use Session;
+
+/**
+ * What the request recorded for the bell: rows buffered, de-duplicated, written at the
+ * end of the request (InboxStore), and the live pushes that tell the recipients'
+ * browsers (no content, see Events).
+ */
+final class InboxBuffer
+{
+    /** @internal tests: receives (rows, cleanups) instead of the database. */
+    public static ?\Closure $writer = null;
+
+    /** @var array<string, array{users_id: int, itemtype: string, items_id: int, event: string, channel: string, detail: string}> */
+    private static array $rows = [];
+    /** Live pushes without rows (unassigned items for every technician): key => [item, event, uids]. */
+    private static array $broadcasts = [];
+    /** Items whose rows must go: "Ticket:5" => null (all users) or list of uids. */
+    private static array $cleanups = [];
+    /** Users whose inbox changed without a new notification (read state): uid => true. */
+    private static array $syncs = [];
+
+    /**
+     * One notification for one user, unless they are its author (`system`: GLPI's own
+     * alerts, which have none). `f`: the item's fields (who acted, for the mail collector).
+     */
+    public static function add(int $uid, string $type, int $id, string $event, string $channel, array $detail, array $f, bool $system = false): void
+    {
+        if ($uid <= 0 || $id <= 0 || (!$system && $uid === self::author($f))) {
+            return; // nobody is told about what they did themselves (GLPI's own alerts have no author)
+        }
+        $key = "$uid|$type|$id|$event";
+        // A user reached in several ways keeps the most personal channel.
+        $rank = ['direct' => 3, 'group' => 2, 'other' => 1];
+        if (isset(self::$rows[$key]) && $rank[self::$rows[$key]['channel']] >= $rank[$channel]) {
+            return;
+        }
+        self::$rows[$key] = [
+            'users_id' => $uid,
+            'itemtype' => $type,
+            'items_id' => $id,
+            'event'    => $event,
+            'channel'  => $channel,
+            'detail'   => $detail === [] ? '' : (string) json_encode($detail), // unencodable: no detail
+        ] + ($system ? ['actor_users_id' => 0] : []); // GLPI's own alert: whoever's request ran the task
+        Events::ensureFlush();
+    }
+
+    /** Unassigned items: no row per technician (thousands), they are listed when read. */
+    public static function broadcast(string $type, int $id, string $event, array $uids, array $f): void
+    {
+        $author = self::author($f);
+        $uids = array_values(array_filter($uids, static fn(int $u) => $u > 0 && $u !== $author));
+        if ($uids !== []) {
+            self::$broadcasts["$type:$id:$event"] = ["$type:$id", $event, $uids];
+            Events::ensureFlush();
+        }
+    }
+
+    /**
+     * The item's rows must go: for everyone (`null`: trashed or purged), or for these users
+     * (no longer actors).
+     *
+     * @param list<int>|null $uids
+     */
+    public static function cleanup(string $item, ?array $uids = null): void
+    {
+        if ($uids === null || (array_key_exists($item, self::$cleanups) && self::$cleanups[$item] === null)) {
+            self::$cleanups[$item] = null; // everyone, whatever came before or after
+            return;
+        }
+        self::$cleanups[$item] = array_merge(self::$cleanups[$item] ?? [], $uids);
+    }
+
+    private static function author(array $f = []): int
+    {
+        $uid = Session::getLoginUserID();
+        if (is_numeric($uid) && (int) $uid > 0) {
+            return (int) $uid;
+        }
+        // Mail collector, cron: GLPI records who it acted for.
+        return (int) ($f['users_id_lastupdater'] ?? 0);
+    }
+
+    /** The user's inbox changed without a new notification (read, preferences): other tabs refresh. */
+    public static function sync(int $users_id): void
+    {
+        self::$syncs[$users_id] = true;
+        Events::ensureFlush();
+    }
+
+    /**
+     * Rows to insert, after de-duplication within the request.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function pendingRows(): array
+    {
+        $rows = self::$rows;
+        $byItem = [];
+        foreach ($rows as $key => $r) {
+            // An item trashed or purged in this request (its followups and tasks go with it).
+            if (array_key_exists("{$r['itemtype']}:{$r['items_id']}", self::$cleanups) && self::$cleanups["{$r['itemtype']}:{$r['items_id']}"] === null) {
+                unset($rows[$key]);
+                continue;
+            }
+            $byItem["{$r['users_id']}|{$r['itemtype']}|{$r['items_id']}"][$r['event']] = $key;
+        }
+        $drop = static function (array $events, string $event) use (&$rows): void {
+            if (isset($events[$event])) {
+                unset($rows[$events[$event]]);
+            }
+        };
+        foreach ($byItem as $events) {
+            // "Created" says less than "assigned to you"; a refused solution explains the status change.
+            if (isset($events[Inbox::ASSIGNED])) {
+                $drop($events, Inbox::CREATED);
+            }
+            if (isset($events[Inbox::SOLUTION_REFUSED])) {
+                $drop($events, Inbox::STATUS_CHANGED);
+            }
+            // Made requester or observer while the item was created, assigned or mentioning you.
+            if (isset($events[Inbox::CREATED]) || isset($events[Inbox::ASSIGNED]) || isset($events[Inbox::MENTIONED])) {
+                $drop($events, Inbox::ACTOR_ADDED);
+            }
+            // A pending reason explains the status change; replaced (removed, then added): added.
+            if (isset($events[Inbox::PENDING_ADDED]) || isset($events[Inbox::PENDING_REMOVED])) {
+                $drop($events, Inbox::STATUS_CHANGED);
+            }
+            if (isset($events[Inbox::PENDING_ADDED]) || isset($events[Inbox::SOLUTION])) {
+                $drop($events, Inbox::PENDING_REMOVED);
+            }
+            // Task given to you and edited at once: given to you.
+            if (isset($events[Inbox::TASK_ADDED])) {
+                $drop($events, Inbox::TASK_UPDATED);
+            }
+            // Documents come with what is said about them (creation, followup...).
+            if (count($events) > 1) {
+                $drop($events, Inbox::DOCUMENT_ADDED);
+            }
+        }
+        return array_values($rows);
+    }
+
+    /**
+     * Writes the request's notifications and returns the live pushes to publish:
+     * list of [item, event, uids, sync].
+     *
+     * @return list<array{0: string, 1: string, 2: list<int>, 3: bool}>
+     */
+    public static function flush(?callable $insert = null): array
+    {
+        $rows = self::pendingRows();
+        $broadcasts = self::$broadcasts;
+        $cleanups = self::$cleanups;
+        $syncs = self::$syncs;
+        self::$rows = self::$broadcasts = self::$cleanups = self::$syncs = [];
+
+        $insert ??= self::$writer ?? [InboxStore::class, 'write'];
+        $cancelled = array_flip((array) ($insert($rows, $cleanups) ?? []));
+
+        $pushes = [];
+        $grouped = [];
+        foreach ($rows as $i => $r) {
+            if (isset($cancelled[$i])) {
+                // Back to what the user knew (InboxMerge): their bell refreshes, silently.
+                $syncs[$r['users_id']] = true;
+                continue;
+            }
+            $grouped["{$r['itemtype']}:{$r['items_id']}|{$r['event']}"][] = $r['users_id'];
+            unset($syncs[$r['users_id']]); // told anyway
+        }
+        foreach ($grouped as $key => $uids) {
+            [$item, $event] = explode('|', $key);
+            $pushes[] = [$item, $event, $uids, false];
+        }
+        foreach ($broadcasts as [$item, $event, $uids]) {
+            $pushes[] = [$item, $event, $uids, false];
+        }
+        foreach ($cleanups as $item => $uids) {
+            // Someone's bell may show an item that left it.
+            if (is_array($uids)) {
+                foreach ($uids as $u) {
+                    $syncs[$u] = true;
+                }
+            }
+        }
+        if ($syncs !== []) {
+            $pushes[] = ['', 'inbox', array_keys($syncs), true];
+        }
+        return $pushes;
+    }
+
+    /** @internal tests */
+    public static function reset(): void
+    {
+        self::$rows = self::$broadcasts = self::$cleanups = self::$syncs = [];
+    }
+}

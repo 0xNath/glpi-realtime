@@ -97,7 +97,7 @@ final class InboxStore
     public static function list(int $uid, bool $withRead = false, bool $full = false): array
     {
         global $DB;
-        $prefs = Inbox::preferences($uid);
+        $prefs = InboxPreferences::get($uid);
         $where = ['users_id' => $uid];
         if (!$withRead) {
             $where['is_read'] = 0;
@@ -132,7 +132,7 @@ final class InboxStore
         $objects = array_filter($objects);
         self::addAssignments($objects);
 
-        $myGroups = array_map('intval', (array) ($_SESSION['glpigroups'] ?? []));
+        $myGroups = array_values(array_map('intval', (array) ($_SESSION['glpigroups'] ?? [])));
         $items = [];
         $actors = [];
         foreach ($rows as $r) {
@@ -202,7 +202,7 @@ final class InboxStore
             'status' => (int) ($f['status'] ?? $f['projectstates_id'] ?? 0),
         ];
         if ($item instanceof CommonITILObject) {
-            $o['status_label'] = $type::getStatus($o['status']);
+            $o['status_label'] = $item::getStatus($o['status']);
             $o['priority'] = (int) ($f['priority'] ?? 0);
             $o['can_assign'] = $item->canAssignToMe();
             if ($full) {
@@ -297,7 +297,7 @@ final class InboxStore
         global $DB;
         $res = $DB->update(Inbox::TABLE, ['is_read' => (int) $read, 'date_mod' => date('Y-m-d H:i:s')], ['id' => $id, 'users_id' => $uid, 'is_read' => (int) !$read]);
         $changed = $res && $DB->affectedRows() > 0;
-        Inbox::sync($uid);
+        InboxBuffer::sync($uid);
         // Shared only when it was unread: reading again (another tab, a retry) shares nothing.
         $row = $read && $changed ? $DB->request(['SELECT' => ['itemtype', 'items_id', 'event'], 'FROM' => Inbox::TABLE, 'WHERE' => ['id' => $id, 'users_id' => $uid]])->current() : null;
         if ($row) {
@@ -348,7 +348,7 @@ final class InboxStore
             $changed = $offered = true;
         }
         if ($changed) {
-            Inbox::sync($uid);
+            InboxBuffer::sync($uid);
         }
         self::share($uid, $type, $id, $events, $offered);
     }
@@ -377,7 +377,7 @@ final class InboxStore
             [$type, $id] = explode(':', $i['key']);
             self::markItemRead($uid, $type, (int) $id);
         }
-        Inbox::sync($uid);
+        InboxBuffer::sync($uid);
     }
 
     /** Read notifications older than $days, and those of inactive or deleted users. */

@@ -120,12 +120,12 @@ final class SharedRead
             return [];
         }
         $mode = self::modeOf($entity);
-        if ($mode === self::PERSONAL || !self::shared($mode, (bool) Inbox::preferences($uid)['shared_read'])) {
+        if ($mode === self::PERSONAL || !self::shared($mode, (bool) InboxPreferences::get($uid)['shared_read'])) {
             return [];
         }
         $team = array_values(array_filter(
             $dir->technicians($entity),
-            static fn(int $v) => $v !== $uid && self::shared($mode, (bool) Inbox::preferences($v)['shared_read'])
+            static fn(int $v) => $v !== $uid && self::shared($mode, (bool) InboxPreferences::get($v)['shared_read'])
         ));
         if ($team === []) {
             return [];
@@ -165,7 +165,7 @@ final class SharedRead
         }
         $told = array_values(array_unique($told));
         foreach ($told as $v) {
-            Inbox::sync($v);
+            InboxBuffer::sync($v);
         }
         return $told;
     }

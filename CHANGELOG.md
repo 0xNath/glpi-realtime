@@ -18,6 +18,9 @@ Nothing to edit.
   *Refresh*, and the bell reloads. Protocol: new server message `resync`.
 - Configuration (optional): `[valkey] pubsub_buffer`, messages waiting for the server
   before the oldest are lost (4096; it was fred's default of 32).
+- Bell: a ticket, change or problem put in the trash by an update that also removes
+  actors (one API call, for instance) now leaves every bell; only the removed actors'
+  notifications about it went.
 
 ## 0.9.1
 

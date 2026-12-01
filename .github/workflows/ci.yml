@@ -53,6 +53,13 @@ jobs:
         with:
           php-version: "8.4"
           extensions: redis, igbinary
+          # PHPStan (tools/phpstan, scripts/phpstan.sh).
+          tools: composer:2.11.2
+      # The GLPI release archives the plugin is analysed against (checked by their SHA-256).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/glpi-realtime
+          key: glpi-sources-${{ hashFiles('scripts/phpstan.sh') }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -67,7 +74,7 @@ jobs:
         working-directory: server
       - name: Translations template up to date
         run: python3 scripts/i18n.py --check
-      - name: All suites (Rust, PHP plugin, client)
+      - name: All suites (Rust, PHP plugin and PHPStan, client)
         run: scripts/test-all.sh
       - name: Bundle up to date
         run: |
@@ -311,15 +318,17 @@ jobs:
           path: server/fuzz/artifacts/
           retention-days: 7
 
+  # Rust: cargo-deny (server/deny.toml) checks RustSec advisories (the database cargo
+  # audit read), licenses, sources and duplicate versions in one pass.
   audit:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
-          tool: cargo-audit
-      - name: Rust dependencies
-        run: cargo audit
+          tool: cargo-deny@0.20.2
+      - name: Rust dependencies (advisories, licenses, sources, duplicates)
+        run: cargo deny --locked check
         working-directory: server
       - name: npm dependencies (build tools only)
         run: npm audit --audit-level=high

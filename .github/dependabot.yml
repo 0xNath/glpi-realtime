@@ -39,3 +39,10 @@ updates:
     cooldown: { default-days: 14 }
     groups:
       examples-images: { patterns: ["*"] }
+  # PHPStan, the plugin's static analysis (development only, not in the plugin archive).
+  - package-ecosystem: composer
+    directory: /tools/phpstan
+    schedule: { interval: weekly }
+    cooldown: { default-days: 14 }
+    groups:
+      phpstan: { patterns: ["*"] }

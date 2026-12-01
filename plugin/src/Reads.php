@@ -82,9 +82,10 @@ final class Reads
         };
         $byItem = ['itemtype' => $type, 'items_id' => $id];
         $limit = ['LIMIT' => self::MAX];
-        // Private entries only for who may see them: even their ids say something.
+        // Private entries only for who may see them: even their ids say something. (GLPI 11's
+        // Session::haveRight() returns the profile's bits, an int: hence the casts.)
         $private = static fn(bool $canSee) => $canSee ? [] : ['is_private' => 0];
-        $add('ITILFollowup', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilfollowups', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others] + $private(Session::haveRight('followup', \ITILFollowup::SEEPRIVATE))] + $limit));
+        $add('ITILFollowup', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilfollowups', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others] + $private((bool) Session::haveRight('followup', \ITILFollowup::SEEPRIVATE))] + $limit));
         $add('ITILSolution', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilsolutions', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others]] + $limit));
         // Documents are private only from GLPI 12 on.
         $docPrivate = $DB->fieldExists('glpi_documents_items', 'is_private')
@@ -92,7 +93,7 @@ final class Reads
             : [];
         $add('Document_Item', $DB->request(['SELECT' => ['documents_id'], 'FROM' => 'glpi_documents_items', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others] + $docPrivate] + $limit), 'documents_id');
         $task = "{$type}Task";
-        $add($task, $DB->request(['SELECT' => ['id'], 'FROM' => $task::getTable(), 'WHERE' => [$fk => $id, 'date_creation' => $after, 'users_id' => $others] + $private(Session::haveRight('task', \CommonITILTask::SEEPRIVATE))] + $limit));
+        $add($task, $DB->request(['SELECT' => ['id'], 'FROM' => $task::getTable(), 'WHERE' => [$fk => $id, 'date_creation' => $after, 'users_id' => $others] + $private((bool) Session::haveRight('task', \CommonITILTask::SEEPRIVATE))] + $limit));
         $validation = "{$type}Validation";
         // Approvals: technicians' business (the self-service timeline does not list them).
         if (class_exists($validation) && Session::getCurrentInterface() === 'central') {

@@ -22,8 +22,9 @@ use Throwable;
  *   checks it against each session's grant flags.
  * - When rights on the item may have shrunk (actor removed or changed, entity moved),
  *   every grant on it is deleted and the batch is marked `regrant`.
- * - Personal notifications are recorded by Inbox; this class publishes the live push
- *   telling their recipients' browsers to refresh their bell (user ids only).
+ * - Personal notifications are recorded by InboxRecorder into InboxBuffer; this class
+ *   publishes the live push telling their recipients' browsers to refresh their bell
+ *   (user ids only).
  *
  * Like every Valkey access of the plugin, publishing fails open.
  */
@@ -126,7 +127,7 @@ final class Events
             \Toolbox::logInFile('realtime', 'event not recorded: ' . $e->getMessage() . "\n");
         }
         try {
-            Inbox::record($item, $action);
+            InboxRecorder::record($item, $action);
         } catch (Throwable $e) {
             \Toolbox::logInFile('realtime', 'notification not recorded: ' . $e->getMessage() . "\n");
         }
@@ -282,7 +283,7 @@ final class Events
         self::$flushRegistered = false;
         $pushes = [];
         try {
-            $pushes = Inbox::flush();
+            $pushes = InboxBuffer::flush();
         } catch (Throwable $e) {
             \Toolbox::logInFile('realtime', 'notifications not written: ' . $e->getMessage() . "\n");
         }
@@ -315,7 +316,7 @@ final class Events
             // Rights changed: only the sessions concerned get new grants.
             foreach (RightsWatch::flush($r) as $room => $hashes) {
                 foreach (array_chunk(array_values(array_unique($hashes)), self::MAX_RECIPIENTS) as $chunk) {
-                    $r->publish(Valkey::key('ev'), json_encode(['room' => $room, 'by' => $by, 'regrant' => true, 'sessions' => $chunk]));
+                    $r->publish(Valkey::key('ev'), json_encode(['room' => $room, 'by' => $by, 'regrant' => true, 'sessions' => $chunk], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
                 }
             }
         });
