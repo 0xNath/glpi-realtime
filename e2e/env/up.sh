@@ -127,6 +127,13 @@ else
     seed
 fi
 
+# A class that does not compile against this GLPI (a fatal error no try catches) fails
+# here, not only on the page that uses it.
+echo "==> Every class of the plugin, loaded in this GLPI (plugins:rtseed:load)"
+loaded=$(console plugins:rtseed:load 2>&1) \
+    || { echo "$loaded" >&2; die "a class of plugin/src does not load in GLPI $GLPI_VERSION (above: the last 'load' line names it)"; }
+tail -n 1 <<<"$loaded"
+
 # Time stands still from here: the environment gives the same results now and hours later.
 # No cron runs in the container (GLPI_CRONTAB_ENABLED=0, compose.yaml), and GLPI's
 # automatic actions are off, but the two run below on purpose, once (both are "external":

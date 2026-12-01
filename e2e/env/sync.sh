@@ -5,7 +5,8 @@
 #   e2e/env/sync.sh
 # Replaces the files as deploy/install.sh lays them out (files removed here disappear
 # there too), checks every copied file with cmp, resets PHP's opcache through a request
-# (Apache's mod_php: the console's PHP has its own), then runs plugins:rtseed:selftest.
+# (Apache's mod_php: the console's PHP has its own), then runs plugins:rtseed:load and
+# plugins:rtseed:selftest.
 # It does not run the plugin's install/upgrade: after a change of the database schema or
 # of the version, start again with up.sh.
 #
@@ -89,6 +90,10 @@ case "$answer" in
     reset | "no opcache") echo "   opcache: $answer" ;;
     *) die "opcache reset through $URL/$reset answered: ${answer:-nothing}" ;;
 esac
+
+echo "==> Every class of the plugin, loaded in this GLPI (plugins:rtseed:load)"
+loaded=$(console plugins:rtseed:load 2>&1) || { echo "$loaded" >&2; die "a class of plugin/src does not load in this GLPI (the last 'load' line names it)"; }
+tail -n 1 <<<"$loaded"
 
 echo "==> The plugin's database code against this GLPI (plugins:rtseed:selftest)"
 selftest=$(console plugins:rtseed:selftest 2>&1) || { echo "$selftest" >&2; die "selftest failed (above)"; }
