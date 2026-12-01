@@ -1,0 +1,71 @@
+# cargo-deny: what the server's dependencies may be (licenses, sources, duplicates)
+# and whether any has a security advisory. Run from server/: `cargo deny check`.
+# The CI's audit job runs it (.github/workflows/ci.yml); it replaces `cargo audit`,
+# which read the same advisory database (RustSec).
+#
+# The fuzz crate (fuzz/) is not checked: it has no committed lockfile, is built only by
+# `cargo fuzz` with nightly, and is never distributed. Its one extra dependency is
+# libfuzzer-sys.
+
+[graph]
+# The platforms the server is built for and distributed on: release archives and the
+# container image are static musl binaries; developers and the CI build for glibc.
+# Windows and wasm crates that only appear for other targets are left out.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+]
+
+[advisories]
+# Every RustSec advisory fails the check, direct or transitive dependency: vulnerabilities,
+# unsound code, unmaintained crates, and yanked versions (`cargo audit` failed on
+# vulnerabilities only and printed the rest as warnings). Fix by updating the lockfile or
+# the dependency, or ignore one below with the reason it does not affect the server.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+# An advisory that does not affect this server can be ignored here, with the reason:
+#   { id = "RUSTSEC-YYYY-NNNN", reason = "..." },
+ignore = []
+
+[licenses]
+# The server is GPL-3.0-or-later (plugin/setup.php, plugin.xml), distributed as a
+# binary and a container image: every dependency's license must allow being combined
+# into a GPL-3.0 work. Only permissive licenses are allowed. For a dual-licensed crate
+# ("MIT OR Apache-2.0"), one allowed alternative is enough.
+allow = [
+    "Apache-2.0",                    # compatible with GPL-3.0 (not with GPL-2.0)
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "MIT",
+    "Unicode-3.0",                   # ICU data (url → idna)
+    "Unlicense",
+    "Zlib",
+]
+# Below this, cargo-deny does not trust its reading of a license file.
+confidence-threshold = 0.93
+
+# The server itself.
+[[licenses.exceptions]]
+crate = "glpi-realtime"
+allow = ["GPL-3.0-or-later"]
+
+[bans]
+# Two versions of one crate make the binary larger and the build slower, but are often
+# beyond this project's control (a dependency still on the older one): reported, not
+# fatal. `cargo deny check bans` lists them.
+multiple-versions = "warn"
+# A "*" requirement accepts any future version, breaking changes included.
+wildcards = "deny"
+# The fuzz crate's path dependency on the server is not a wildcard.
+allow-wildcard-paths = true
+
+[sources]
+# crates.io only: no other registry, no git dependency.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
