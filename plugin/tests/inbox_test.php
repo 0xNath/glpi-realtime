@@ -155,6 +155,16 @@ check($cleanups === ['Ticket:5' => [90]] && $pushes === [['', 'inbox', [90], tru
 check($cleanups === [], 'still an actor another way: kept');
 [, , $cleanups] = request(fn() => Events::onUpdate(new Ticket(['id' => 5, 'is_deleted' => 1], ['is_deleted'])));
 check($cleanups === ['Ticket:5' => null], 'ticket in the trash: off every bell');
+[, , $cleanups] = request(function () {
+    Events::onUpdate(new Ticket(['id' => 5, 'is_deleted' => 1], ['is_deleted']));
+    Events::onPurge(new Ticket_User(['tickets_id' => 5, 'users_id' => 90, 'type' => A]));
+});
+check($cleanups === ['Ticket:5' => null], 'trashed, then an actor removed: still off every bell');
+[, , $cleanups] = request(function () {
+    Events::onPurge(new Ticket_User(['tickets_id' => 5, 'users_id' => 90, 'type' => A]));
+    Events::onUpdate(new Ticket(['id' => 5, 'is_deleted' => 1], ['is_deleted']));
+});
+check($cleanups === ['Ticket:5' => null], 'an actor removed, then trashed: off every bell');
 
 // --- Project tasks -------------------------------------------------------------------------------------
 $dir->teams[3] = [91 => 'direct', 92 => 'group', 7 => 'direct'];
