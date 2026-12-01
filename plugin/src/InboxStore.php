@@ -63,7 +63,7 @@ final class InboxStore
             ])->current();
             $decision = $old ? InboxMerge::merge(
                 ['event' => (string) $old['event'], 'channel' => (string) $old['channel'], 'detail' => (string) $old['detail'], 'actor_users_id' => (int) $old['actor_users_id']],
-                ['event' => (string) $r['event'], 'channel' => (string) $r['channel'], 'detail' => (string) $r['detail'], 'actor_users_id' => $actor],
+                ['event' => (string) $r['event'], 'channel' => (string) $r['channel'], 'detail' => (string) $r['detail'], 'actor_users_id' => (int) ($r['actor_users_id'] ?? $actor)],
             ) : ['insert'];
             if ($decision[0] === 'update') {
                 $DB->update(Inbox::TABLE, $decision[1] + ['date_creation' => $now, 'date_mod' => $now], ['id' => (int) $old['id']]);
@@ -295,9 +295,11 @@ final class InboxStore
     public static function markRead(int $uid, int $id, bool $read = true): void
     {
         global $DB;
-        $DB->update(Inbox::TABLE, ['is_read' => (int) $read, 'date_mod' => date('Y-m-d H:i:s')], ['id' => $id, 'users_id' => $uid]);
+        $res = $DB->update(Inbox::TABLE, ['is_read' => (int) $read, 'date_mod' => date('Y-m-d H:i:s')], ['id' => $id, 'users_id' => $uid, 'is_read' => (int) !$read]);
+        $changed = $res && $DB->affectedRows() > 0;
         Inbox::sync($uid);
-        $row = $read ? $DB->request(['SELECT' => ['itemtype', 'items_id', 'event'], 'FROM' => Inbox::TABLE, 'WHERE' => ['id' => $id, 'users_id' => $uid]])->current() : null;
+        // Shared only when it was unread: reading again (another tab, a retry) shares nothing.
+        $row = $read && $changed ? $DB->request(['SELECT' => ['itemtype', 'items_id', 'event'], 'FROM' => Inbox::TABLE, 'WHERE' => ['id' => $id, 'users_id' => $uid]])->current() : null;
         if ($row) {
             self::share($uid, (string) $row['itemtype'], (int) $row['items_id'], [(string) $row['event']]);
         }

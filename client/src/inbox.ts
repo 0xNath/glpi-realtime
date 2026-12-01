@@ -402,8 +402,11 @@ export function groups(list: InboxList, tab: Tab, withRead = false): Group[] {
 /** Unread items that were not unread before: they make the bell ring. */
 export function arrivals(prev: InboxList | null, next: InboxList): InboxItem[] {
   if (!prev) return [];
-  const known = new Set(prev.items.filter((i) => !i.is_read).map((i) => `${i.key}|${i.id}|${i.event}`));
-  return next.items.filter((i) => !i.is_read && !known.has(`${i.key}|${i.id}|${i.event}`) && next.objects[i.key]);
+  // The date too: a notification folded into an unread one keeps its row and event, and
+  // only its date (and count) say something new came (InboxMerge).
+  const id = (i: InboxItem) => `${i.key}|${i.id}|${i.event}|${i.ts}`;
+  const known = new Set(prev.items.filter((i) => !i.is_read).map(id));
+  return next.items.filter((i) => !i.is_read && !known.has(id(i)) && next.objects[i.key]);
 }
 
 /** Whether new arrivals should play the sound, per queue preferences. */

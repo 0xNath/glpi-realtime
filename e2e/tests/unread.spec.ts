@@ -40,3 +40,22 @@ test("what others added since my last visit: the list's row in bold, the timelin
   await alice.page.goto("/front/ticket.php");
   await expect(alice.page.locator(`table.search-results tbody tr:has(input[name="item[Ticket][${id}]"])`)).not.toHaveClass(/glpi-rt-row-unread/);
 });
+
+test("what I saw arrive live is not new at my next visit", async ({ browser }) => {
+  test.skip(!items.slaTicket, "RT_SLA_TICKET_ID is not set (a ticket assigned to rt-alice)");
+  const id = items.slaTicket;
+  const alice = await login(browser, "alice");
+  const bob = await login(browser, "bob");
+  await openItem(alice, "Ticket", id);
+  // Bob answers while Alice has the ticket open: it appears in her timeline, live.
+  const text = `live e2e ${Date.now()}`;
+  await openItem(bob, "Ticket", id);
+  await openAnswer(bob.page, "ITILFollowup");
+  await typeAnswer(bob.page, "ITILFollowup", text);
+  await bob.page.locator("#new-ITILFollowup-block button[type=submit][name=add]").click();
+  await expect(alice.page.locator(".itil-timeline")).toContainText(text, { timeout: 15_000 });
+  // Her next visit: nothing to mark (she saw it).
+  await openItem(alice, "Ticket", id);
+  await expect(alice.page.locator(".itil-timeline")).toContainText(text);
+  await expect(alice.page.locator(".glpi-rt-unread, .glpi-rt-unread-line")).toHaveCount(0);
+});
