@@ -1,7 +1,7 @@
 <?php
 
 /**
- * Alerts of tickets nearing or past their time to resolve (Inbox::slaAlerts, the
+ * Alerts of tickets nearing or past their time to resolve (InboxAlerts::slaAlerts, the
  * "slaalert" cron task): who, when, once.
  * php -d extension=igbinary -d extension=redis plugin/tests/sla_test.php
  */
@@ -12,6 +12,9 @@ require __DIR__ . '/bootstrap.php';
 
 use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\Inbox;
+use GlpiPlugin\Realtime\InboxAlerts;
+use GlpiPlugin\Realtime\InboxBuffer;
+use GlpiPlugin\Realtime\InboxPreferences;
 
 if (!defined('DAY_TIMESTAMP')) {
     define('DAY_TIMESTAMP', 86400);
@@ -21,7 +24,7 @@ Session::$uid = 7; // a cron run inside someone's web request: they are warned t
 $dir = new FakeDirectory();
 Inbox::$directory = $dir;
 $prefs = [];
-Inbox::$preferencesReader = static function (int $uid) use (&$prefs): array {
+InboxPreferences::$reader = static function (int $uid) use (&$prefs): array {
     return $prefs[$uid] ?? [];
 };
 const A = CommonITILActor::ASSIGN;
@@ -31,9 +34,9 @@ $now = 1_800_000_000;
 /** One cron run: the notifications it adds, as "uid ticket event channel". */
 $run = static function () use ($now, &$prefs): array {
     Inbox::reset();
-    Inbox::slaAlerts($now);
+    InboxAlerts::slaAlerts($now);
     $out = [];
-    foreach (Inbox::pendingRows() as $r) {
+    foreach (InboxBuffer::pendingRows() as $r) {
         $out[] = "{$r['users_id']} {$r['itemtype']}:{$r['items_id']} {$r['event']} {$r['channel']}";
     }
     sort($out);
@@ -82,8 +85,8 @@ $dir->notifiedRows = [];
 
 // The rows carry the time to resolve; nothing is announced for tickets not due.
 Inbox::reset();
-Inbox::slaAlerts($now);
-$rows = Inbox::pendingRows();
+InboxAlerts::slaAlerts($now);
+$rows = InboxBuffer::pendingRows();
 check(json_decode((string) $rows[0]['detail'], true) === ['ttr' => $dir->due[(int) $rows[0]['items_id']]], 'detail: the time to resolve');
 Inbox::reset();
 $dir->due = [];
@@ -113,7 +116,7 @@ $rows = static function (callable $fn): array {
     Inbox::reset();
     $fn();
     $out = [];
-    foreach (Inbox::pendingRows() as $r) {
+    foreach (InboxBuffer::pendingRows() as $r) {
         $out[] = "{$r['users_id']} {$r['itemtype']}:{$r['items_id']} {$r['event']} {$r['channel']} {$r['detail']}";
     }
     sort($out);
@@ -127,17 +130,17 @@ $dir->recalls = [
     ['users_id' => 13, 'itemtype' => 'Ticket', 'items_id' => 2, 'when' => $now - 2 * DAY_TIMESTAMP, 'task' => 'TicketTask:6'], // long gone
 ];
 $r1 = '{"when":' . ($now - 120) . ',"task":"TicketTask:3"}';
-check($rows(fn() => Inbox::planningRecalls($now)) === [
+check($rows(fn() => InboxAlerts::planningRecalls($now)) === [
     "13 ProjectTask:4 planning_recall direct {\"when\":" . ($now - 60) . ",\"task\":\"ProjectTask:4\"}",
     "7 Ticket:1 planning_recall direct $r1",
 ], 'reminders whose time came, to whoever set them (even the session\'s user), on the ticket or the project task; not the future, not the old backlog');
 $dir->notifiedRows = [['Ticket', 1, 'planning_recall', $r1, 7]];
-check(count($rows(fn() => Inbox::planningRecalls($now))) === 1, 'once per reminder');
+check(count($rows(fn() => InboxAlerts::planningRecalls($now))) === 1, 'once per reminder');
 // GLPI's own alerts: no author, whoever's request ran the task (GLPI's internal mode).
 Inbox::reset();
-Inbox::planningRecalls($now);
-$actors = array_column(Inbox::pendingRows(), 'actor_users_id');
-check($actors !== [] && array_unique($actors) === [0] && count($actors) === count(Inbox::pendingRows()), 'reminders have no author: stored as GLPI\'s (0), not the session\'s user');
+InboxAlerts::planningRecalls($now);
+$actors = array_column(InboxBuffer::pendingRows(), 'actor_users_id');
+check($actors !== [] && array_unique($actors) === [0] && count($actors) === count(InboxBuffer::pendingRows()), 'reminders have no author: stored as GLPI\'s (0), not the session\'s user');
 Inbox::reset();
 $dir->notifiedRows = [];
 $dir->recalls = [];
@@ -150,18 +153,18 @@ $dir->validations = [
     ['id' => 3, 'itemtype' => 'Ticket', 'items_id' => 2, 'submitted' => $now - 3600, 'interval' => 7200, 'target_type' => 'User', 'target_id' => 73],   // not yet
     ['id' => 4, 'itemtype' => 'Ticket', 'items_id' => 2, 'submitted' => $now - 50 * 3600, 'interval' => 7 * 86400, 'target_type' => 'User', 'target_id' => 74], // not yet either
 ];
-check($rows(fn() => Inbox::validationReminders($now)) === [
+check($rows(fn() => InboxAlerts::validationReminders($now)) === [
     '70 Change:3 validation_reminder group {"validation":2,"n":1}',
     '71 Change:3 validation_reminder group {"validation":2,"n":1}',
     '72 Ticket:1 validation_reminder direct {"validation":1,"n":1}',
 ], 'approvers of approvals waiting longer than the interval (user, or the group\'s members); not before');
 $dir->notifiedRows = [['Ticket', 1, 'validation_reminder', '{"validation":1,"n":1}', 72]];
-check(!in_array('72 Ticket:1 validation_reminder direct {"validation":1,"n":1}', $rows(fn() => Inbox::validationReminders($now)), true), 'once per interval');
-check(in_array('72 Ticket:1 validation_reminder direct {"validation":1,"n":2}', $rows(fn() => Inbox::validationReminders($now + 3600)), true), 'again after another interval');
+check(!in_array('72 Ticket:1 validation_reminder direct {"validation":1,"n":1}', $rows(fn() => InboxAlerts::validationReminders($now)), true), 'once per interval');
+check(in_array('72 Ticket:1 validation_reminder direct {"validation":1,"n":2}', $rows(fn() => InboxAlerts::validationReminders($now + 3600)), true), 'again after another interval');
 $dir->validations = [['id' => 5, 'itemtype' => 'Ticket', 'items_id' => 1, 'submitted' => $now - 30 * 86400, 'interval' => 7 * 86400 + 3600, 'target_type' => 'User', 'target_id' => 72]];
-check($rows(fn() => Inbox::validationReminders($now)) === [], 'the last interval ended days ago: the backlog is not announced at once');
+check($rows(fn() => InboxAlerts::validationReminders($now)) === [], 'the last interval ended days ago: the backlog is not announced at once');
 $dir->validations = [['id' => 6, 'itemtype' => 'Ticket', 'items_id' => 1, 'submitted' => $now - 3 * 3600, 'interval' => 0, 'target_type' => 'User', 'target_id' => 72]];
-check($rows(fn() => Inbox::validationReminders($now)) === [], 'no interval: never');
+check($rows(fn() => InboxAlerts::validationReminders($now)) === [], 'no interval: never');
 $dir->validations = [];
 $dir->notifiedRows = [];
 

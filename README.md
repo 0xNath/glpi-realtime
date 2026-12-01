@@ -264,7 +264,8 @@ by an upgrade; [CHANGELOG.md](CHANGELOG.md) says when you have to edit it, e.g.:
 
 Requirements: Rust ≥ 1.85, Node ≥ 22.6, `valkey-server` (integration tests),
 `php-legacy` with the `redis` extension (plugin and interop tests), `composer` (PHPStan,
-the plugin's static analysis against GLPI 11's and 12's sources, downloaded once).
+the plugin's static analysis against GLPI 11's and 12's sources, downloaded once; skipped
+without composer, run by the CI).
 
 ```bash
 ./scripts/test-all.sh          # Rust unit + integration, PHP plugin (tests, PHPStan), client

@@ -27,8 +27,13 @@ if [[ -n "$COMPOSER_BIN" ]]; then
     # shellcheck disable=SC2086 # $COMPOSER_BIN may be "php composer.phar"
     (cd "$TOOLS" && $COMPOSER_BIN install --no-interaction --no-progress --quiet)
 elif [[ ! -x "$TOOLS/vendor/bin/phpstan" ]]; then
-    echo "!! composer is needed for PHPStan (tools/phpstan): install it, or set COMPOSER_BIN=\"php /path/to/composer.phar\"" >&2
-    exit 1
+    # Like cargo-deny in test-all.sh: optional on a workstation, required in the CI.
+    if [[ -n "${CI:-}" ]]; then
+        echo "!! composer is needed for PHPStan (tools/phpstan)" >&2
+        exit 1
+    fi
+    echo "-- composer not installed: skipped (the CI's test job runs it; or set COMPOSER_BIN=\"php /path/to/composer.phar\")"
+    exit 0
 fi
 
 mapfile -t strict < <(grep -rlE --include='*.php' '^declare\(strict_types=1\);' \
