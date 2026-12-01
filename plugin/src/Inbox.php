@@ -235,7 +235,7 @@ final class Inbox
         } elseif ($class === 'Document_Item') {
             self::onDocument($f, $action);
         } elseif ($class === 'PendingReason_Item') {
-            self::onPendingReason($f, $action);
+            self::onPendingReason($f, $action, $updates);
         }
     }
 
@@ -480,15 +480,18 @@ final class Inbox
         self::toActors($type, (int) ($f['items_id'] ?? 0), self::DOCUMENT_ADDED, [], $f, assigneesOnly: $private, others: !$private);
     }
 
-    /** A pending reason set on the item, or lifted (GLPI replaces one by deleting it first). */
-    private static function onPendingReason(array $f, string $action): void
+    /**
+     * A pending reason set on the item (added, or changed in place: GLPI updates it when a
+     * followup changes the reason), or lifted.
+     */
+    private static function onPendingReason(array $f, string $action, array $updates): void
     {
         $type = (string) ($f['itemtype'] ?? '');
         $id = (int) ($f['items_id'] ?? 0);
         if (!in_array($type, self::ITIL, true)) {
             return;
         }
-        if ($action === 'add') {
+        if ($action === 'add' || ($action === 'update' && in_array('pendingreasons_id', $updates, true))) {
             $reason = self::dir()->pendingReasonName((int) ($f['pendingreasons_id'] ?? 0));
             self::toActors($type, $id, self::PENDING_ADDED, $reason === '' ? [] : ['reason' => $reason], $f);
         } elseif ($action === 'purge') {
@@ -585,7 +588,7 @@ final class Inbox
             'event'    => $event,
             'channel'  => $channel,
             'detail'   => $detail === [] ? '' : json_encode($detail),
-        ];
+        ] + ($system ? ['actor_users_id' => 0] : []); // GLPI's own alert: whoever's request ran the task
         Events::ensureFlush();
     }
 

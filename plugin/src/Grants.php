@@ -34,13 +34,19 @@ final class Grants
         // Opening an item reads its notifications (the user's other tabs refresh).
         $uid = Session::getLoginUserID();
         if (in_array($item::class, ['Ticket', 'Change', 'Problem', 'ProjectTask'], true) && is_numeric($uid)) {
+            // Each on its own, never breaking the form (tables missing: plugin not updated
+            // yet), and said in the plugin's log.
             try {
                 // What others added since the user's last visit (before the visit is recorded
                 // and the notifications are read: a first visit starts at the oldest unread).
                 echo Reads::onForm((int) $uid, $item::class, $item->getID());
+            } catch (\Throwable $e) {
+                \Toolbox::logInFile('realtime', 'unread markers skipped: ' . $e->getMessage() . "\n");
+            }
+            try {
                 InboxStore::markItemRead((int) $uid, $item::class, $item->getID());
-            } catch (\Throwable) {
-                // Inbox tables missing (plugin not updated yet): never break the form.
+            } catch (\Throwable $e) {
+                \Toolbox::logInFile('realtime', 'notifications not marked read: ' . $e->getMessage() . "\n");
             }
         }
         // Inside the fields form: GLPI refuses to save it if the item changed meanwhile.

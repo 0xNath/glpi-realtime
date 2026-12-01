@@ -133,6 +133,12 @@ check($rows(fn() => Inbox::planningRecalls($now)) === [
 ], 'reminders whose time came, to whoever set them (even the session\'s user), on the ticket or the project task; not the future, not the old backlog');
 $dir->notifiedRows = [['Ticket', 1, 'planning_recall', $r1, 7]];
 check(count($rows(fn() => Inbox::planningRecalls($now))) === 1, 'once per reminder');
+// GLPI's own alerts: no author, whoever's request ran the task (GLPI's internal mode).
+Inbox::reset();
+Inbox::planningRecalls($now);
+$actors = array_column(Inbox::pendingRows(), 'actor_users_id');
+check($actors !== [] && array_unique($actors) === [0] && count($actors) === count(Inbox::pendingRows()), 'reminders have no author: stored as GLPI\'s (0), not the session\'s user');
+Inbox::reset();
 $dir->notifiedRows = [];
 $dir->recalls = [];
 

@@ -127,6 +127,9 @@ else
     seed
 fi
 
+echo "==> The plugin's database code against this GLPI (plugins:rtseed:selftest)"
+console plugins:rtseed:selftest || die "selftest failed (above)"
+
 echo "==> What the bell announces besides followups and assignments, on a new ticket"
 nout=$(console plugins:rtseed:notify)
 echo "$nout"

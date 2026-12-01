@@ -141,6 +141,13 @@ test("time ago and periods", () => {
   assert.ok(inPeriod(0, "", now));
 });
 
+test("a notification folded into an unread one (same row, later date) is an arrival: it rings", () => {
+  const first = item({ id: 9, event: "commented", date: "2026-11-24 10:00:00", ts: 1_000 });
+  const folded = item({ id: 9, event: "commented", detail: { count: 2 }, date: "2026-11-24 11:00:00", ts: 4_600 });
+  assert.equal(arrivals(list([first]), list([folded])).length, 1, "the second followup rings");
+  assert.equal(arrivals(list([folded]), list([folded])).length, 0, "the same state again: nothing new");
+});
+
 test("controller: one request per burst, rings only on alert with arrivals", async () => {
   let calls = 0;
   let items = [item({ id: 1 })];

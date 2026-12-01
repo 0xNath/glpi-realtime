@@ -265,7 +265,8 @@ jobs:
         working-directory: server
 
   # What browsers and Valkey send the server (frames, rooms, event batches, handshake
-  # headers), fuzzed for a minute each.
+  # headers), fuzzed for 20 s each on pull requests, a minute on master, tags and by
+  # hand, 5 minutes on the Monday run.
   fuzz:
     runs-on: ubuntu-24.04
     steps:
@@ -280,10 +281,12 @@ jobs:
         working-directory: server
         # The host's target: cargo-fuzz defaults to the one it was built for, and the
         # prebuilt binary is a static (musl) one, which sanitizers refuse.
+        env:
+          SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '20' || github.event_name == 'schedule' && '300' || '60' }}
         run: |
           host=$(rustc +nightly -vV | sed -n 's/^host: //p')
           for t in message room batch handshake; do
-            cargo +nightly fuzz run "$t" --fuzz-dir fuzz --target "$host" -- -max_total_time=60
+            cargo +nightly fuzz run "$t" --fuzz-dir fuzz --target "$host" -- -max_total_time="$SECONDS_PER_TARGET"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
