@@ -71,8 +71,9 @@ function startInbox(client: RealtimeClient, rootDoc: string): void {
     client.on("notification", (msg) => {
       if (msg.t === "notification") ctl.refresh(msg.alert);
     });
-    // Reconnected: notifications may have been missed meanwhile.
+    // Reconnected, or the server may have missed some: notifications may have been missed.
     client.on("hello", () => ctl.refresh());
+    client.on("resync", () => ctl.refresh());
     setInterval(() => {
       if (client.state !== "open") ctl.refresh();
     }, 60_000);
@@ -174,6 +175,13 @@ function boot(): void {
     // Followups, tasks, solutions... are added to the timeline live: no "refresh" banner.
     if (document.querySelector(".itil-timeline") && TIMELINE_EVENTS.test(msg.kind)) return;
     banner.add(msg.room, msg, client.user?.id);
+  });
+  // The server may have missed changes (its link to Valkey was cut): the items shown may
+  // be out of date, timeline included. Presence, locks and drafts are sent again.
+  client.on("resync", () => {
+    for (const room of client.followed()) {
+      if (client.isJoined(room)) banner.stale(room);
+    }
   });
   client.on("unsubscribed", (msg) => {
     if (msg.t !== "unsubscribed" || msg.reason !== "forbidden") return;

@@ -75,7 +75,16 @@ pub async fn keyspace(
         tokio::select! {
             _ = stop.changed() => break,
             ev = rx.recv() => {
-                let Ok(ev) = ev else { continue };
+                let ev = match ev {
+                    Ok(ev) => ev,
+                    // Revocations missed here are caught by the periodic sweep.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        metrics::counter!("rt_pubsub_lagged_total", "listener" => "keyspace").increment(n);
+                        warn!(lost = n, "keyspace listener lagged behind: the sweep will catch up");
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
                 if ev.db == cfg.valkey.db
                     && matches!(ev.operation.as_str(), "del" | "expired" | "unlink" | "evicted")
                     && let Some(hash) = ev.key.as_str().and_then(|k| k.strip_prefix(key_prefix.as_str()))

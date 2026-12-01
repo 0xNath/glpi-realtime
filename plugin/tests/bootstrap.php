@@ -52,9 +52,14 @@ final class Session
 final class Config
 {
     public static array $values = [];
+    /** GLPI not installed yet, or its database gone. */
+    public static bool $fail = false;
 
     public static function getConfigurationValues($context, array $names = []): array
     {
+        if (self::$fail) {
+            throw new RuntimeException('no database');
+        }
         return self::$values;
     }
 }
@@ -101,9 +106,13 @@ final class Entity
     public const ANONYMIZE_USE_NICKNAME = 2;
     public static int $anonymize = self::ANONYMIZE_DISABLED;
     public static bool $initials = true;
+    public static bool $fail = false;
 
     public static function getAnonymizeConfig(?int $entities_id = null): int
     {
+        if (self::$fail) {
+            throw new RuntimeException('entity gone');
+        }
         return self::$anonymize;
     }
 
@@ -117,10 +126,15 @@ final class User extends CommonDBTM
 {
     /** @var array<int, array{name: string, picture: ?string}> */
     public static array $db = [];
+    /** Every lookup throws (database gone). */
+    public static bool $fail = false;
     public array $fields = [];
 
     public function getFromDB($id): bool
     {
+        if (self::$fail) {
+            throw new RuntimeException('database gone');
+        }
         if (!isset(self::$db[$id])) {
             return false;
         }
@@ -145,6 +159,9 @@ final class User extends CommonDBTM
 
     public static function getAnonymizedNameForUser(int $users_id, ?int $entities_id = null): ?string
     {
+        if (self::$fail) {
+            throw new RuntimeException('database gone');
+        }
         return match (Entity::$anonymize) {
             Entity::ANONYMIZE_DISABLED => null,
             Entity::ANONYMIZE_USE_NICKNAME => self::$db[$users_id]['nickname'] ?? '',

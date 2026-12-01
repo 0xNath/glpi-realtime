@@ -80,3 +80,17 @@ tests:
             exp_annotations:
               summary: "glpi-realtime on rt1 rejects events from Valkey"
               description: "Check that the plugin and the server are the same version (deploy/install.sh installs both)."
+
+  - name: pub/sub messages lost
+    interval: 1m
+    input_series:
+      - { series: 'rt_pubsub_lagged_total{instance="rt1",listener="events"}', values: "0x20 40 40 40" }
+    alert_rule_test:
+      - { eval_time: 15m, alertname: GlpiRealtimePubsubLagged, exp_alerts: [] }
+      - eval_time: 22m
+        alertname: GlpiRealtimePubsubLagged
+        exp_alerts:
+          - exp_labels: { severity: info, instance: rt1 }
+            exp_annotations:
+              summary: "glpi-realtime on rt1 lost messages from Valkey"
+              description: "It fell behind a burst; browsers were told to refresh. If this recurs, raise [valkey] pubsub_buffer in config.toml."

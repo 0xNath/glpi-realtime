@@ -136,6 +136,7 @@ const TEXT = register("updates.text", {
     refresh: "Actualiser",
     dismiss: "Masquer",
     lost: (n: string) => `Vous n'avez plus accès à ${n}.`,
+    stale: (n: string) => `Le temps réel a été interrompu : ${n} a peut-être changé.`,
   },
   en: {
     you: "You",
@@ -146,6 +147,7 @@ const TEXT = register("updates.text", {
     refresh: "Refresh",
     dismiss: "Dismiss",
     lost: (n: string) => `You no longer have access to ${n}.`,
+    stale: (n: string) => `Live updates were interrupted: ${n} may have changed.`,
   },
 });
 
@@ -230,6 +232,21 @@ export class UpdatesBanner {
     const bar = this.bar(room);
     if (!bar || bar.classList.contains("is-lost")) return;
     bar.querySelector<HTMLElement>(".glpi-rt-updates-text")!.textContent = summary(list, selfId, this.l(), itemtypeOf(room));
+    bar.hidden = false;
+  }
+
+  /**
+   * Changes may have been missed (the server's `resync`): the page may be out of date.
+   * Events already listed say it better; an empty banner says so.
+   */
+  stale(room: string): void {
+    const bar = this.bar(room);
+    if (!bar || bar.classList.contains("is-lost")) return;
+    if (!this.events.get(room)?.length) {
+      const l = this.l();
+      const what = noun(itemtypeOf(room), l).this;
+      bar.querySelector<HTMLElement>(".glpi-rt-updates-text")!.textContent = TEXT[l].stale(what);
+    }
     bar.hidden = false;
   }
 

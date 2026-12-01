@@ -29,7 +29,7 @@ use crate::config::Config;
 use crate::events::{Delivery, Hub};
 use crate::presence::{Entry, now};
 use crate::protocol::{self, Room, ServerMsg};
-use crate::store::Store;
+use crate::store::{Listener, Received, Store};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
@@ -336,19 +336,27 @@ impl Locks {
 
     /// Reacts to lock changes made through other instances.
     pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
-        let Some(sub) = crate::store::subscriber(&cfg.valkey, "locks", &mut stop).await else {
+        let Some(mut sub) = Listener::open(&cfg.valkey, "locks", self.channel(), &mut stop).await
+        else {
             return;
         };
-        let mut rx = sub.message_rx();
-        if let Err(e) = sub.subscribe(self.channel()).await {
-            return warn!(error = %e, "locks: subscriber disabled");
-        }
         loop {
             tokio::select! {
                 _ = stop.changed() => break,
-                m = rx.recv() => {
-                    let Ok(m) = m else { continue };
-                    let Ok(text) = m.value.convert::<String>() else { continue };
+                m = sub.recv() => {
+                    let text = match m {
+                        Received::Message(text) => text,
+                        // Changes may have been missed: every local room is read again.
+                        Received::Gap => {
+                            for room in self.hub.rooms() {
+                                for scope in Scope::ALL {
+                                    self.refresh(&room, scope).await;
+                                }
+                            }
+                            continue;
+                        }
+                        Received::Closed => break,
+                    };
                     let Ok(c) = serde_json::from_str::<Changed>(&text) else { continue };
                     if c.from == self.instance {
                         continue;
@@ -361,7 +369,7 @@ impl Locks {
                 }
             }
         }
-        let _ = sub.quit().await;
+        sub.quit().await;
     }
 }
 
