@@ -4,14 +4,14 @@
 # constants come from its release archive (downloaded once, checked against its SHA-256,
 # kept in the cache directory), not from hand-written stubs that could drift from GLPI.
 # PHPStan itself is a development dependency (tools/phpstan, composer): nothing of this is
-# part of the plugin archive. Needs composer (COMPOSER=... to point at another one).
+# part of the plugin archive. Needs composer (COMPOSER_BIN=... to point at another one).
 #
 # Environment: PHP (default php-legacy or php), GLPI_CACHE (default
 # ${XDG_CACHE_HOME:-~/.cache}/glpi-realtime), PHPSTAN_MEMORY (default 1G).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PHP=${PHP:-$(command -v php-legacy || command -v php)}
-COMPOSER=${COMPOSER:-$(command -v composer || true)}
+COMPOSER_BIN=${COMPOSER_BIN:-$(command -v composer || true)}
 CACHE=${GLPI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/glpi-realtime}
 TOOLS="$ROOT/tools/phpstan"
 
@@ -22,11 +22,13 @@ GLPI_RELEASES=(
     "12.0.2 028d9d275cf747600bbbefe072fd0724c1d4e7eee18378e696fea60a73d50359"
 )
 
-if [[ ! -x "$TOOLS/vendor/bin/phpstan" ]] || [[ "$TOOLS/composer.lock" -nt "$TOOLS/vendor/composer/installed.json" ]]; then
-    [[ -n "$COMPOSER" ]] || { echo "!! composer is needed for PHPStan (tools/phpstan): install it, or set COMPOSER=/path/to/composer.phar" >&2; exit 1; }
-    echo "-- installing PHPStan (tools/phpstan, composer.lock)"
-    # shellcheck disable=SC2086 # $COMPOSER may be "php composer.phar"
-    (cd "$TOOLS" && $COMPOSER install --no-interaction --no-progress --quiet)
+# The version composer.lock names (a no-op when already installed; composer is offline then).
+if [[ -n "$COMPOSER_BIN" ]]; then
+    # shellcheck disable=SC2086 # $COMPOSER_BIN may be "php composer.phar"
+    (cd "$TOOLS" && $COMPOSER_BIN install --no-interaction --no-progress --quiet)
+elif [[ ! -x "$TOOLS/vendor/bin/phpstan" ]]; then
+    echo "!! composer is needed for PHPStan (tools/phpstan): install it, or set COMPOSER_BIN=\"php /path/to/composer.phar\"" >&2
+    exit 1
 fi
 
 mapfile -t strict < <(grep -rlE --include='*.php' '^declare\(strict_types=1\);' \
