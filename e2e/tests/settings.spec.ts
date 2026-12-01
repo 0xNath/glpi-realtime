@@ -1,5 +1,8 @@
 import { expect, login, test } from "./helpers.ts";
 
+// The plugin's settings, for every page: no other test runs meanwhile.
+test.use({ exclusive: true });
+
 test("the plugin's settings are changed from GLPI, checked before saving", async ({ browser }) => {
   const bob = await login(browser, "bob");
   await bob.page.goto("/plugins/realtime/front/config.php");

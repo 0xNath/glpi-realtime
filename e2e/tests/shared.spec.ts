@@ -1,6 +1,9 @@
 import type { Page } from "@playwright/test";
 
-import { expect, items, login, openAnswer, openItem, test, typeAnswer } from "./helpers.ts";
+import { expect, login, openAnswer, openItem, test, typeAnswer } from "./helpers.ts";
+
+// The root entity's reading mode, for every user: no other test runs meanwhile.
+test.use({ exclusive: true });
 
 /** Administration > Entities > root entity > Realtime: sets the shared reading mode; returns the previous one. */
 async function setMode(page: Page, value: string): Promise<string> {
@@ -32,9 +35,9 @@ async function answer(bob: Awaited<ReturnType<typeof login>>, id: number): Promi
   await expect(bob.page.locator(".itil-timeline")).toContainText(text);
 }
 
-test("shared reading set on the entity: what Carol reads is read for Alice; per user otherwise", async ({ browser }) => {
-  test.skip(!items.sharedTicket, "RT_SHARED_TICKET_ID is not set (e2e/env/up.sh: plugins:rtseed:notify)");
-  const id = items.sharedTicket;
+test("shared reading set on the entity: what Carol reads is read for Alice; per user otherwise", async ({ browser, item }) => {
+  const { id } = await item("sharedTicket");
+  test.skip(!id, "RT_SHARED_TICKET_ID is not set (a ticket rt-alice and rt-carol observe)");
   const [alice, bob, carol] = [await login(browser, "alice"), await login(browser, "bob"), await login(browser, "carol")];
   let before: string | null = null;
   try {

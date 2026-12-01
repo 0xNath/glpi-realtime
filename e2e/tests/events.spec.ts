@@ -1,13 +1,11 @@
 
-import { login, openAnswer, openTicketAsAllowed, room, ticketId, waitForFrame, expect, test } from "./helpers.ts";
-
-const banner = `.glpi-rt-updates[data-room="${room}"]`; // field changes only
+import { login, openAnswer, openTicketAsAllowed, waitForFrame, expect, test } from "./helpers.ts";
 
 /**
  * Posts a public followup with GLPI's own timeline form (same fields, same CSRF token),
- * without going through the rich-text editor. Leaves a followup on the test ticket.
+ * without going through the rich-text editor.
  */
-async function addFollowup(page: import("@playwright/test").Page, text: string): Promise<number> {
+async function addFollowup(page: import("@playwright/test").Page, ticketId: number, text: string): Promise<number> {
   // GLPI 12 loads the followup form when its block opens.
   await openAnswer(page, "ITILFollowup");
   await expect(page.locator("#new-ITILFollowup-block form[action*='itilfollowup.form.php']")).toBeAttached();
@@ -28,17 +26,17 @@ async function addFollowup(page: import("@playwright/test").Page, text: string):
   );
 }
 
-test("a followup added by one technician appears in the other's timeline, without content in transit", async ({ browser }) => {
+test("a followup added by one technician appears in the other's timeline, without content in transit", async ({ browser, ticket }) => {
   const alice = await login(browser, "alice");
   const bob = await login(browser, "bob");
-  await openTicketAsAllowed(alice);
-  await openTicketAsAllowed(bob);
-  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === room, "subscribed");
+  await openTicketAsAllowed(alice, ticket);
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "subscribed");
 
   const secret = `e2e followup ${Date.now()}`;
-  expect(await addFollowup(alice.page, secret)).toBeLessThan(400);
+  expect(await addFollowup(alice.page, ticket.id, secret)).toBeLessThan(400);
 
-  const ev = await waitForFrame(bob, (f) => f.t === "event" && f.kind === "followup.add", "followup.add");
+  const ev = await waitForFrame(bob, (f) => f.t === "event" && f.room === ticket.room && f.kind === "followup.add", "followup.add");
   expect(ev.by.name).toMatch(/alice/i);
   expect(ev.item.type).toBe("ITILFollowup");
   expect(JSON.stringify(bob.frames)).not.toContain(secret); // no content on the WebSocket
@@ -48,6 +46,7 @@ test("a followup added by one technician appears in the other's timeline, withou
   await expect(item).toContainText(secret);
   // No "refresh" banner for the followup itself (GLPI may also change the status, which
   // is announced: the first followup of a new ticket moves it to "processing").
+  const banner = `.glpi-rt-updates[data-room="${ticket.room}"]`; // field changes only
   if (await bob.page.locator(banner).isVisible()) {
     await expect(bob.page.locator(banner)).not.toContainText(/suivi|followup/i);
   }

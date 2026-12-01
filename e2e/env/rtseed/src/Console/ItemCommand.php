@@ -1,0 +1,133 @@
+<?php
+
+/**
+ * @license GPL-3.0-or-later
+ */
+
+namespace GlpiPlugin\Rtseed\Console;
+
+use Change;
+use CommonITILObject;
+use Computer;
+use Glpi\Console\AbstractCommand;
+use ITILFollowup;
+use Problem;
+use Project;
+use ProjectTask;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\OutputInterface;
+use Ticket;
+use User;
+
+/**
+ * Creates one item of an end-to-end test (tests only), so that each test owns its items
+ * and tests can run in parallel: a ticket, change or problem requested by "glpi" (which
+ * Self-Service users do not see), with the given users assigned or observing and,
+ * optionally, a followup by nobody (as the mail collector adds one); or a computer,
+ * project or project task. Prints "id=<id>". With --purge, purges items of a test instead
+ * (a project task with its project): nothing piles up in the bells run after run.
+ */
+final class ItemCommand extends AbstractCommand
+{
+    private const TYPES = [
+        'Ticket' => Ticket::class, 'Change' => Change::class, 'Problem' => Problem::class,
+        'Computer' => Computer::class, 'Project' => Project::class, 'ProjectTask' => ProjectTask::class,
+    ];
+
+    protected function configure()
+    {
+        parent::configure();
+        $this->setName('plugins:rtseed:item');
+        $this->setDescription('Creates an item of an end-to-end test (tests only)');
+        $this->addOption('type', null, InputOption::VALUE_REQUIRED, implode(', ', array_keys(self::TYPES)));
+        $this->addOption('name', null, InputOption::VALUE_REQUIRED);
+        $this->addOption('assign', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'login of a user to assign');
+        $this->addOption('observer', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'login of an observer');
+        $this->addOption('followup', null, InputOption::VALUE_REQUIRED, 'a public followup to add');
+        $this->addOption('purge', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, '<type>:<id> of an item to purge');
+    }
+
+    private function purge(array $items, OutputInterface $output): int
+    {
+        foreach ($items as $spec) {
+            [$type, $id] = explode(':', (string) $spec, 2) + [1 => '0'];
+            if (!isset(self::TYPES[$type]) || (int) $id <= 0) {
+                throw new \InvalidArgumentException("--purge $spec: <type>:<id> expected");
+            }
+            $item = new (self::TYPES[$type])();
+            if (!$item->getFromDB((int) $id)) {
+                continue; // already gone
+            }
+            $project = $type === 'ProjectTask' ? (int) $item->fields['projects_id'] : 0;
+            if (!$item->delete(['id' => (int) $id], true)) {
+                throw new \RuntimeException("Cannot purge $spec");
+            }
+            if ($project > 0) {
+                (new Project())->delete(['id' => $project], true);
+            }
+        }
+        if (class_exists(\GlpiPlugin\Realtime\Events::class)) {
+            \GlpiPlugin\Realtime\Events::flush();
+        }
+        $output->writeln('purged=' . count($items));
+        return 0;
+    }
+
+    private function userId(string $login): int
+    {
+        $user = new User();
+        if (!$user->getFromDBbyName($login)) {
+            throw new \InvalidArgumentException("No user $login (run plugins:rtseed:seed first)");
+        }
+        return (int) $user->getID();
+    }
+
+    protected function execute(InputInterface $input, OutputInterface $output): int
+    {
+        $purge = (array) $input->getOption('purge');
+        if ($purge !== []) {
+            return $this->purge($purge, $output);
+        }
+        $type = (string) $input->getOption('type');
+        $name = (string) $input->getOption('name');
+        if (!isset(self::TYPES[$type]) || $name === '') {
+            throw new \InvalidArgumentException('--type (' . implode(', ', array_keys(self::TYPES)) . ') and --name are required');
+        }
+        $class = self::TYPES[$type];
+        $fields = ['name' => $name, 'entities_id' => 0];
+        if (is_a($class, CommonITILObject::class, true)) {
+            $fields += ['content' => 'Item of the end-to-end tests.', '_users_id_requester' => $this->userId('glpi')];
+            foreach (['assign', 'observer'] as $role) {
+                $logins = (array) $input->getOption($role);
+                if ($logins !== []) {
+                    $fields["_users_id_$role"] = array_map($this->userId(...), $logins);
+                }
+            }
+        } elseif ($class === Project::class) {
+            $fields['content'] = 'Project of the end-to-end tests.';
+        } elseif ($class === ProjectTask::class) {
+            $fields['projects_id'] = (int) (new Project())->add($fields + ['content' => 'Project of the end-to-end tests.']);
+            if ($fields['projects_id'] <= 0) {
+                throw new \RuntimeException("Cannot create the project of $name");
+            }
+        }
+        $id = (int) (new $class())->add($fields);
+        if ($id <= 0) {
+            throw new \RuntimeException("Cannot create the $type: " . json_encode($_SESSION['MESSAGE_AFTER_REDIRECT'] ?? []));
+        }
+        $followup = (string) $input->getOption('followup');
+        if ($followup !== '') {
+            $fid = (int) (new ITILFollowup())->add(['itemtype' => $class, 'items_id' => $id, 'content' => $followup, 'is_private' => 0]);
+            if ($fid <= 0) {
+                throw new \RuntimeException("Cannot add the followup to $type $id");
+            }
+        }
+        // What the plugin recorded (notifications), written before the test goes on.
+        if (class_exists(\GlpiPlugin\Realtime\Events::class)) {
+            \GlpiPlugin\Realtime\Events::flush();
+        }
+        $output->writeln("id=$id");
+        return 0;
+    }
+}

@@ -18,6 +18,14 @@ in the container (`GLPI_CRONTAB_ENABLED=0`) and GLPI's automatic actions are dis
 (`plugins:rtseed:freeze`), but the plugin's `slaalert` and rtseed's `rttouch`, which
 `up.sh` runs once itself; the environment gives the same results hours later.
 
+Each test creates the items it works on (`item(...)` and `ticket` in `tests/helpers.ts`,
+through `plugins:rtseed:item`, `E2E_SEED` in the settings; purged once the test passed),
+so tests do not depend on each other or on earlier runs, and run 3 at a time
+(`playwright.config.ts`). The few that
+change what every page sees (the plugin's settings, the entity's reading mode, a menu
+layout, Valkey restarted) declare `test.use({ exclusive: true })` and run alone. On your
+GLPI (no `E2E_SEED`), tests share the items below and run one at a time.
+
 ```bash
 env/up.sh                                    # GLPI_VERSION=11.0 env/up.sh
 npm ci && E2E_ENV_FILE=../.e2e.local.env npx playwright test
