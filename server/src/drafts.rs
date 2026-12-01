@@ -26,7 +26,7 @@ use crate::events::{Delivery, Hub};
 use crate::locks::Holder;
 use crate::presence::{Entry, now};
 use crate::protocol::{self, Room, ServerMsg};
-use crate::store::{Grant, Store};
+use crate::store::{Grant, Listener, Received, Store};
 
 /// Largest draft accepted (HTML, after the client removed pasted images).
 pub const MAX_HTML: usize = 48 * 1024;
@@ -390,19 +390,28 @@ impl Drafts {
     }
 
     pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
-        let Some(sub) = crate::store::subscriber(&cfg.valkey, "drafts", &mut stop).await else {
+        let Some(mut sub) = Listener::open(&cfg.valkey, "drafts", self.channel(), &mut stop).await
+        else {
             return;
         };
-        let mut rx = sub.message_rx();
-        if let Err(e) = sub.subscribe(self.channel()).await {
-            return warn!(error = %e, "drafts: subscriber disabled");
-        }
         loop {
             tokio::select! {
                 _ = stop.changed() => break,
-                m = rx.recv() => {
-                    let Ok(m) = m else { continue };
-                    let Ok(text) = m.value.convert::<String>() else { continue };
+                m = sub.recv() => {
+                    let text = match m {
+                        Received::Message(text) => text,
+                        // Changes may have been missed: every draft of the local rooms is
+                        // read again and pushed (an ended one as `null`).
+                        Received::Gap => {
+                            for room in self.hub.rooms() {
+                                for kind in Kind::ALL {
+                                    self.push(&room, kind).await;
+                                }
+                            }
+                            continue;
+                        }
+                        Received::Closed => break,
+                    };
                     let Ok(c) = serde_json::from_str::<Changed>(&text) else { continue };
                     if c.from == self.instance {
                         continue;
@@ -415,7 +424,7 @@ impl Drafts {
                 }
             }
         }
-        let _ = sub.quit().await;
+        sub.quit().await;
     }
 }
 

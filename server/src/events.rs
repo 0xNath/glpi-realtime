@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fred::prelude::*;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
@@ -24,7 +23,7 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::protocol::{self, ByeReason, Room, ServerMsg};
 use crate::registry::Registry;
-use crate::store::{Grant, Store};
+use crate::store::{Grant, Listener, Received, Store};
 
 pub const MAX_EVENTS_PER_BATCH: usize = 64;
 pub const MAX_FIELDS: usize = 64;
@@ -209,6 +208,8 @@ pub enum Delivery {
     /// Encoded `draft_info` (who writes, no content): the connection checks it may join
     /// that kind of draft, private or not.
     DraftInfo(Room, Arc<String>, crate::drafts::Kind, bool),
+    /// Messages from GLPI may have been lost: tell the browser, re-read the grants.
+    Resync,
 }
 
 struct UserConn {
@@ -439,20 +440,25 @@ impl Hub {
         store: Store,
         mut stop: watch::Receiver<bool>,
     ) {
-        let Some(sub) = crate::store::subscriber(&cfg.valkey, "events", &mut stop).await else {
+        let Some(mut sub) =
+            Listener::open(&cfg.valkey, "events", store.events_channel(), &mut stop).await
+        else {
             return;
         };
-        let mut rx = sub.message_rx();
-        if let Err(e) = sub.subscribe(store.events_channel()).await {
-            return warn!(error = %e, "events: subscriber disabled");
-        }
         info!("listening to item events");
         loop {
             tokio::select! {
                 _ = stop.changed() => break,
-                m = rx.recv() => {
-                    let Ok(m) = m else { continue };
-                    let Ok(text) = m.value.convert::<String>() else { continue };
+                m = sub.recv() => {
+                    let text = match m {
+                        Received::Message(text) => text,
+                        // Events nobody can replay: every tab re-reads from GLPI.
+                        Received::Gap => {
+                            self.resync();
+                            continue;
+                        }
+                        Received::Closed => break,
+                    };
                     match Batch::parse(&text, &cfg.security.allowed_itemtypes) {
                         Some((room, batch)) => {
                             metrics::counter!("rt_events_total").increment(batch.events.len() as u64);
@@ -467,7 +473,32 @@ impl Hub {
                 }
             }
         }
-        let _ = sub.quit().await;
+        sub.quit().await;
+    }
+
+    /// Events, list changes or notifications may have been lost: every local connection
+    /// is told to `resync` (see ws.rs: it also re-reads its grants).
+    pub fn resync(&self) {
+        let targets: Vec<(Uuid, mpsc::Sender<Delivery>)> = self
+            .users
+            .lock()
+            .expect("hub poisoned")
+            .values()
+            .flat_map(|conns| conns.iter().map(|(id, c)| (*id, c.tx.clone())))
+            .collect();
+        for (id, tx) in targets {
+            self.deliver(id, &tx, Delivery::Resync);
+        }
+    }
+
+    /// Rooms with local members.
+    pub fn rooms(&self) -> Vec<Room> {
+        self.rooms
+            .lock()
+            .expect("hub poisoned")
+            .keys()
+            .cloned()
+            .collect()
     }
 }
 
