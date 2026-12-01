@@ -1,46 +1,185 @@
-import { test as base, type Browser, type BrowserContext, type BrowserContextOptions, expect, type Page } from "@playwright/test";
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+import { test as base, type Browser, type BrowserContext, type BrowserContextOptions, expect, type Page, type TestInfo } from "@playwright/test";
 
 export { expect };
 
 /** Browser contexts opened by login(), closed after each test whatever its outcome. */
 const open = new Set<BrowserContext>();
 
+export type Who = "alice" | "bob" | "carol";
+
 /**
- * Playwright's test, closing the sessions a test opened even when it fails or is skipped
- * half-way: a tab left open on the test ticket would show up in the next tests' presence.
+ * The command creating an item of a test (plugins:rtseed:item), in the disposable
+ * environment only (E2E_SEED, written by e2e/env/up.sh): each test then has its own items
+ * and tests run in parallel (playwright.config.ts). On your GLPI, tests share the items
+ * of ../.e2e.env and run one at a time.
  */
-export const test = base.extend<{ closeSessions: void }>({
+const seeder = process.env.E2E_SEED;
+export const ownItems = !!seeder;
+
+/** The items a test may ask for; `env`: the shared one, on your GLPI (0: none, skipped). */
+const kinds = {
+  ticket: { type: "Ticket", env: "RT_TICKET_ID" },
+  /** Unassigned: rt-alice may assign herself (the test does). */
+  assignTicket: { type: "Ticket", env: "RT_ASSIGN_TICKET_ID" },
+  /** Assigned to rt-alice, so that she may solve it (the test does). */
+  solutionTicket: { type: "Ticket", env: "RT_SOLUTION_TICKET_ID", assign: ["rt-alice"] },
+  /** Assigned to rt-alice: what others add to it is new for her. */
+  aliceTicket: { type: "Ticket", env: "RT_SLA_TICKET_ID", assign: ["rt-alice"] },
+  /** Observed by rt-alice and rt-carol. */
+  sharedTicket: { type: "Ticket", env: "RT_SHARED_TICKET_ID", observer: ["rt-alice", "rt-carol"] },
+  /** Observed by rt-alice, with a followup: a notification in her bell. */
+  notifiedTicket: { type: "Ticket", env: "", observer: ["rt-alice"], followup: "A followup of the end-to-end tests." },
+  change: { type: "Change", env: "RT_CHANGE_ID" },
+  problem: { type: "Problem", env: "RT_PROBLEM_ID" },
+  computer: { type: "Computer", env: "RT_COMPUTER_ID" },
+  project: { type: "Project", env: "RT_PROJECT_ID" },
+  projectTask: { type: "ProjectTask", env: "RT_PROJECT_TASK_ID" },
+} satisfies Record<string, { type: string; env: string; assign?: string[]; observer?: string[]; followup?: string }>;
+export type Kind = keyof typeof kinds;
+
+export interface Item {
+  itemtype: string;
+  /** 0 when the shared item is not set (on your GLPI): the test skips itself. */
+  id: number;
+  room: string;
+  /** In its name, unique: what a list is filtered on (only for an item of the test). */
+  token?: string;
+}
+
+const run = promisify(execFile);
+
+/** Items the running test created ("<type>:<id>"), purged once it passed. */
+const created: string[] = [];
+
+/** Runs plugins:rtseed:item (E2E_SEED is a command line, as E2E_VALKEY_RESTART: arguments passed apart). */
+async function seed(args: string[]): Promise<string> {
+  const { stdout } = await run("sh", ["-c", `${seeder} "$@"`, "sh", ...args], { timeout: 30_000 });
+  return stdout;
+}
+
+async function createItem(kind: Kind, testInfo: TestInfo): Promise<Item> {
+  const k: { type: string; env: string; assign?: string[]; observer?: string[]; followup?: string } = kinds[kind];
+  if (!seeder) {
+    const id = Number(process.env[k.env] ?? 0) || 0;
+    return { itemtype: k.type, id, room: `${k.type}:${id}` };
+  }
+  const token = `e2e${randomBytes(5).toString("hex")}`;
+  const args = ["--type", k.type, "--name", `glpi-realtime ${kind} ${token}`];
+  for (const login of k.assign ?? []) args.push("--assign", login);
+  for (const login of k.observer ?? []) args.push("--observer", login);
+  if (k.followup) args.push("--followup", k.followup);
+  const stdout = await seed(args);
+  const id = Number(/^id=(\d+)$/m.exec(stdout)?.[1] ?? 0);
+  if (!id) throw new Error(`plugins:rtseed:item ${args.join(" ")}: ${stdout}`);
+  created.push(`${k.type}:${id}`);
+  testInfo.annotations.push({ type: "item", description: `${k.type}:${id} (${kind})` });
+  return { itemtype: k.type, id, room: `${k.type}:${id}`, token };
+}
+
+/**
+ * A list of GLPI's (tickets, computers...) showing the item on its first page: filtered on
+ * its name when it is the test's own (other tests create items meanwhile).
+ */
+export function listUrl(item: Item): string {
+  const base = `/front/${item.itemtype.toLowerCase()}.php`;
+  if (!item.token) return base;
+  const q = new URLSearchParams({ "criteria[0][field]": "1", "criteria[0][searchtype]": "contains", "criteria[0][value]": item.token });
+  return `${base}?${q}`;
+}
+
+/**
+ * Tests changing what all others see (settings of GLPI or the plugin, the menu layout of
+ * a test account, Valkey restarted) run alone: `test.use({ exclusive: true })`. A lock
+ * shared by the workers (E2E_LOCK_DIR, e2e/global-setup.ts): an exclusive test waits for
+ * the tests running to end, and no test starts while it runs.
+ */
+async function lock(exclusive: boolean, id: string): Promise<() => void> {
+  const dir = process.env.E2E_LOCK_DIR;
+  if (!dir) return () => {};
+  const excl = join(dir, "exclusive");
+  const readers = join(dir, "running");
+  const until = async (ok: () => boolean) => {
+    while (!ok()) await new Promise((r) => setTimeout(r, 100));
+  };
+  if (exclusive) {
+    await until(() => {
+      try {
+        mkdirSync(excl); // atomic: one exclusive test at a time
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    await until(() => readdirSync(readers).length === 0);
+    return () => rmSync(excl, { recursive: true, force: true });
+  }
+  for (;;) {
+    await until(() => !existsSync(excl));
+    const mine = join(readers, id);
+    writeFileSync(mine, "");
+    // An exclusive test that took the lock meanwhile waits for this file: leave it first.
+    if (!existsSync(excl)) return () => rmSync(mine, { force: true });
+    rmSync(mine, { force: true });
+  }
+}
+
+/**
+ * Playwright's test, with:
+ * - `item(kind)` and `ticket`: an item of the test's own (its shared one on your GLPI);
+ * - the sessions a test opened closed even when it fails or is skipped half-way (a tab left
+ *   open on an item would show up in the next tests' presence); then its own items purged
+ *   if it passed (nothing piles up in the bells run after run; a failed test's stay);
+ * - exclusive tests run alone (see lock()).
+ */
+export const test = base.extend<{ exclusive: boolean; lock: void; closeSessions: void; item: (kind: Kind) => Promise<Item>; ticket: Item }>({
+  exclusive: [false, { option: true }],
+  lock: [
+    async ({ exclusive }, use, testInfo) => {
+      const release = await lock(exclusive, `${testInfo.workerIndex}-${testInfo.testId}-${testInfo.repeatEachIndex}-${testInfo.retry}`);
+      try {
+        await use();
+      } finally {
+        release();
+      }
+    },
+    // Waiting for the lock does not count in the test's time.
+    { auto: true, timeout: 600_000 },
+  ],
   closeSessions: [
-    async ({}, use) => {
+    async ({ lock: _ }, use, testInfo) => {
       await use();
       for (const c of open) await c.close().catch(() => {});
       open.clear();
+      const mine = created.splice(0);
+      if (mine.length > 0 && (testInfo.status === "passed" || testInfo.status === "skipped")) {
+        await seed(mine.flatMap((i) => ["--purge", i]));
+      }
     },
     { auto: true },
   ],
+  item: async ({}, use, testInfo) => {
+    await use((kind) => createItem(kind, testInfo));
+  },
+  ticket: async ({ item }, use) => {
+    const t = await item("ticket");
+    expect(t.id, "RT_TICKET_ID is not set").toBeGreaterThan(0);
+    await use(t);
+  },
 });
 
-export type Who = "alice" | "bob" | "carol";
-
-export const ticketId = Number(process.env.RT_TICKET_ID);
-export const room = `Ticket:${ticketId}`;
-
 /**
- * Items of the tests that change them for good (assignment, solution), and changes and
- * problems: created by e2e/env/up.sh; on your GLPI, the tests using one that is not set
- * are skipped.
+ * Shared items of e2e/env/up.sh that tests only read (alerts of automatic actions run
+ * once, at setup); on your GLPI, the tests using one that is not set are skipped.
  */
 export const items = {
-  assignTicket: Number(process.env.RT_ASSIGN_TICKET_ID ?? 0),
-  solutionTicket: Number(process.env.RT_SOLUTION_TICKET_ID ?? 0),
   slaTicket: Number(process.env.RT_SLA_TICKET_ID ?? 0),
   notifyTicket: Number(process.env.RT_NOTIFY_TICKET_ID ?? 0),
-  sharedTicket: Number(process.env.RT_SHARED_TICKET_ID ?? 0),
-  change: Number(process.env.RT_CHANGE_ID ?? 0),
-  problem: Number(process.env.RT_PROBLEM_ID ?? 0),
-  computer: Number(process.env.RT_COMPUTER_ID ?? 0),
-  project: Number(process.env.RT_PROJECT_ID ?? 0),
-  projectTask: Number(process.env.RT_PROJECT_TASK_ID ?? 0),
 };
 
 /**
@@ -171,16 +310,15 @@ export async function useProfile(s: Session, name: string): Promise<void> {
   await expect(s.page.locator("body")).toContainText(name);
 }
 
-/** Opens the test ticket; returns the HTTP status of the page. */
-export async function openTicket(s: Session): Promise<number> {
-  const resp = await goto(s.page, `/front/ticket.form.php?id=${ticketId}`);
-  return resp?.status() ?? 0;
+/** Opens a ticket; returns the HTTP status of the page. */
+export async function openTicket(s: Session, t: Item): Promise<number> {
+  return openItem(s, "Ticket", t.id);
 }
 
 /** Test accounts must be set up as documented in e2e/README.md. */
-export async function openTicketAsAllowed(s: Session): Promise<void> {
-  const status = await openTicket(s);
-  expect(status, `rt-${s.who} must be able to open ticket ${ticketId} (default profile Technician?)`).toBe(200);
+export async function openTicketAsAllowed(s: Session, t: Item): Promise<void> {
+  const status = await openTicket(s, t);
+  expect(status, `rt-${s.who} must be able to open ticket ${t.id} (default profile Technician?)`).toBe(200);
 }
 
 export async function clientState(page: Page): Promise<string | undefined> {
@@ -198,7 +336,7 @@ export async function waitForFrame(s: Session, pred: (f: Record<string, any>) =>
  * after any earlier change (a member's own activity change refreshes the room for all its
  * members, in order). The last `presence` frame of `s` for `r` is then up to date; returns it.
  */
-export async function presenceSettled(s: Session, r: string = room): Promise<Record<string, any>> {
+export async function presenceSettled(s: Session, r: string): Promise<Record<string, any>> {
   const me = (await waitForFrame(s, (f) => f.t === "hello", "hello")).user.id;
   let last: Record<string, any> | undefined;
   for (const active of [false, true]) {

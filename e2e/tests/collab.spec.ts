@@ -1,12 +1,12 @@
 
-import { closeAnswer, expect, items, login, openAnswer, openItem, openTicketAsAllowed, presenceSettled, room, test, ticketId, typeAnswer, waitForFrame } from "./helpers.ts";
+import { closeAnswer, expect, listUrl, login, openAnswer, openItem, openTicketAsAllowed, ownItems, presenceSettled, test, typeAnswer, waitForFrame } from "./helpers.ts";
 
-test("while one technician edits the fields, the other's are read-only", async ({ browser }) => {
+test("while one technician edits the fields, the other's are read-only", async ({ browser, ticket }) => {
   const alice = await login(browser, "alice");
   const bob = await login(browser, "bob");
-  await openTicketAsAllowed(alice);
-  await openTicketAsAllowed(bob);
-  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === room, "subscribed");
+  await openTicketAsAllowed(alice, ticket);
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "subscribed");
 
   // Alice starts editing a field of the fields panel.
   await alice.page.locator("#itil-form select, #itil-form input:not([type=hidden])").first().focus();
@@ -20,12 +20,12 @@ test("while one technician edits the fields, the other's are read-only", async (
   await bob.context.close();
 });
 
-test("who is writing shows in the timeline, and the draft can be followed live", async ({ browser }) => {
+test("who is writing shows in the timeline, and the draft can be followed live", async ({ browser, ticket }) => {
   const alice = await login(browser, "alice");
   const bob = await login(browser, "bob");
-  await openTicketAsAllowed(alice);
-  await openTicketAsAllowed(bob);
-  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === room, "subscribed");
+  await openTicketAsAllowed(alice, ticket);
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "subscribed");
 
   await openAnswer(alice.page, "ITILFollowup");
   const placeholder = bob.page.locator(".itil-timeline > .glpi-rt-composing:not(.glpi-rt-draft-left)");
@@ -44,12 +44,12 @@ test("who is writing shows in the timeline, and the draft can be followed live",
   await bob.context.close();
 });
 
-test("a solution cannot be written while someone edits the fields", async ({ browser }) => {
+test("a solution cannot be written while someone edits the fields", async ({ browser, ticket }) => {
   const alice = await login(browser, "alice");
   const bob = await login(browser, "bob");
-  await openTicketAsAllowed(alice);
-  await openTicketAsAllowed(bob);
-  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === room, "subscribed");
+  await openTicketAsAllowed(alice, ticket);
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "subscribed");
 
   await alice.page.locator("#itil-form select, #itil-form input:not([type=hidden])").first().focus();
   await waitForFrame(bob, (f) => f.t === "lock" && f.scope === "fields" && !!f.holder, "fields lock");
@@ -60,33 +60,33 @@ test("a solution cannot be written while someone edits the fields", async ({ bro
   await bob.context.close();
 });
 
-test("the ticket list shows who is on each ticket", async ({ browser }) => {
+test("the ticket list shows who is on each ticket", async ({ browser, ticket }) => {
   const alice = await login(browser, "alice");
   const bob = await login(browser, "bob");
-  await openTicketAsAllowed(bob);
-  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === room, "subscribed");
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "subscribed");
 
-  // Real people may be on the test ticket too (an rt-alice tab left open...): compare.
-  const before = (await presenceSettled(bob)).users.length;
-  await alice.page.goto("/front/ticket.php");
+  // Real people may be on your GLPI's test ticket too (an rt-alice tab left open...): compare.
+  const before = (await presenceSettled(bob, ticket.room)).users.length;
+  await alice.page.goto(listUrl(ticket));
   await waitForFrame(alice, (f) => f.t === "watching", "watching");
   const watching = alice.frames.find((f) => f.t === "watching")!;
-  test.skip(!watching.rooms.includes(room), `ticket ${ticketId} is not on the first page of rt-alice's list`);
+  test.skip(!watching.rooms.includes(ticket.room), `ticket ${ticket.id} is not on the first page of rt-alice's list`);
   await expect(alice.page.locator(".glpi-rt-row-presence .glpi-rt-mini[title*='bob' i]")).toBeVisible();
   // Looking at the list does not put Alice on the ticket (the list Bob gets once every
   // change made so far reached him).
-  const last = await presenceSettled(bob);
+  const last = await presenceSettled(bob, ticket.room);
   expect(last.users.length, "nobody added by looking at the list").toBe(before);
   await alice.context.close();
   await bob.context.close();
 });
 
-test("a draft left by a closed tab can be taken over, with its text", async ({ browser }) => {
+test("a draft left by a closed tab can be taken over, with its text", async ({ browser, ticket }) => {
   const alice = await login(browser, "alice");
   const bob = await login(browser, "bob");
-  await openTicketAsAllowed(alice);
-  await openTicketAsAllowed(bob);
-  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === room, "subscribed");
+  await openTicketAsAllowed(alice, ticket);
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "subscribed");
 
   await openAnswer(alice.page, "ITILFollowup");
   const draft = `reprise e2e ${Date.now()}`;
@@ -94,7 +94,7 @@ test("a draft left by a closed tab can be taken over, with its text", async ({ b
   await expect(bob.page.locator(".itil-timeline > .glpi-rt-composing:not(.glpi-rt-draft-left)")).toContainText(/alice/i);
   // The draft is shared as she types (debounced): its last version is sent before her tab goes.
   await expect
-    .poll(() => alice.sent.some((f) => f.t === "draft" && f.room === room && f.kind === "followup" && String(f.html).includes(draft)), {
+    .poll(() => alice.sent.some((f) => f.t === "draft" && f.room === ticket.room && f.kind === "followup" && String(f.html).includes(draft)), {
       message: "alice: the draft with its text sent",
     })
     .toBe(true);
@@ -116,16 +116,16 @@ test("a draft left by a closed tab can be taken over, with its text", async ({ b
   await closeAnswer(bob.page, "ITILFollowup");
 });
 
-test("GLPI refuses a second solution, whatever the browser does", async ({ browser }) => {
-  test.skip(!items.solutionTicket, "RT_SOLUTION_TICKET_ID is not set (a ticket rt-alice and rt-bob may solve, which the test solves)");
+test("GLPI refuses a second solution, whatever the browser does", async ({ browser, item }) => {
+  const ticket = await item("solutionTicket");
+  test.skip(!ticket.id, "RT_SOLUTION_TICKET_ID is not set (a ticket rt-alice and rt-bob may solve, which the test solves)");
   const alice = await login(browser, "alice");
   const bob = await login(browser, "bob");
-  expect(await openItem(alice, "Ticket", items.solutionTicket)).toBe(200);
-  // The test solves the ticket for good: on an environment where it already ran, there is
-  // nothing left to test (a fresh one, as in the CI, always runs it).
+  expect(await openItem(alice, "Ticket", ticket.id)).toBe(200);
   await expect(alice.page.locator(".itil-timeline")).toBeVisible();
-  test.skip(await alice.page.locator(".itil-timeline").getByText("solution e2e").count() > 0, "already solved by an earlier run in this environment");
-  expect(await openItem(bob, "Ticket", items.solutionTicket)).toBe(200);
+  // Your GLPI's ticket is solved for good: once the test ran, there is nothing left to test.
+  test.skip(!ownItems && await alice.page.locator(".itil-timeline").getByText("solution e2e").count() > 0, "already solved by an earlier run");
+  expect(await openItem(bob, "Ticket", ticket.id)).toBe(200);
   // Bob's page is loaded before Alice's solution exists. (Had he opened his solution form
   // first, Alice's would be locked: one solution is written at a time.)
   await openAnswer(alice.page, "ITILSolution");

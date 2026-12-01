@@ -2,7 +2,12 @@ import { fileURLToPath } from "node:url";
 
 import type { Locator, Page } from "@playwright/test";
 
-import { closeAnswer, expect, items, login, openAnswer, openTicketAsAllowed, room, test, typeAnswer, waitForFrame } from "../tests/helpers.ts";
+import { closeAnswer, expect, type Item, login, openAnswer, openTicketAsAllowed, test, typeAnswer, waitForFrame } from "../tests/helpers.ts";
+
+// The items of e2e/env/up.sh, named for the pictures (not the tests' own items).
+const ticket: Item = { itemtype: "Ticket", id: Number(process.env.RT_TICKET_ID), room: `Ticket:${process.env.RT_TICKET_ID}` };
+const room = ticket.room;
+const items = { computer: Number(process.env.RT_COMPUTER_ID ?? 0) };
 
 const out = (name: string) => fileURLToPath(new URL(`../../docs/img/${name}.png`, import.meta.url));
 
@@ -38,7 +43,7 @@ test("presence, user card, fields lock, writing", async ({ browser }) => {
   const alice = await login(browser, "alice");
   const bob = await login(browser, "bob");
   const carol = await login(browser, "carol");
-  for (const s of [alice, carol, bob]) await openTicketAsAllowed(s);
+  for (const s of [alice, carol, bob]) await openTicketAsAllowed(s, ticket);
   await waitForFrame(bob, (f) => f.t === "presence" && f.room === room && f.users.length >= 3, "three people");
   const bar = bob.page.locator(`.glpi-rt-presence[data-room="${room}"]`);
   await expect(bar.locator(".glpi-rt-avatar")).toHaveCount(2);
@@ -74,7 +79,7 @@ test("bell, with a mention", async ({ browser }) => {
   const bob = await login(browser, "bob");
   const aliceId = (await waitForFrame(alice, (f) => f.t === "hello", "hello")).user.id;
   // Bob mentions Alice in a followup.
-  await openTicketAsAllowed(bob);
+  await openTicketAsAllowed(bob, ticket);
   await openAnswer(bob.page, "ITILFollowup");
   await expect.poll(() => bob.page.evaluate(() => {
     const area = document.querySelector<HTMLTextAreaElement>("#new-ITILFollowup-block textarea[name='content']");
@@ -108,7 +113,7 @@ test("asset: presence and the single editor", async ({ browser }) => {
 test("list", async ({ browser }) => {
   const alice = await login(browser, "alice");
   const bob = await login(browser, "bob");
-  await openTicketAsAllowed(bob);
+  await openTicketAsAllowed(bob, ticket);
   await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === room, "subscribed");
   await alice.page.goto("/front/ticket.php");
   const mini = alice.page.locator(".glpi-rt-row-presence .glpi-rt-mini").first();

@@ -1,13 +1,13 @@
-import { expect, login, openAnswer, openTicketAsAllowed, room, test, ticketId, waitForFrame } from "./helpers.ts";
+import { expect, login, openAnswer, openTicketAsAllowed, test, waitForFrame } from "./helpers.ts";
 
-test("a mention in a followup notifies the mentioned user at once", async ({ browser }) => {
+test("a mention in a followup notifies the mentioned user at once", async ({ browser, ticket }) => {
   // Alice's browser is in UTC+14, far from GLPI's timezone (UTC here, Europe/Paris on the
   // maintainer's instance): the notification's age must not depend on it (issue #6).
   const alice = await login(browser, "alice", { timezoneId: "Pacific/Kiritimati" });
   const bob = await login(browser, "bob");
   const aliceId = (await waitForFrame(alice, (f) => f.t === "hello", "hello")).user.id;
-  await openTicketAsAllowed(bob);
-  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === room, "subscribed");
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "subscribed");
 
   // Bob writes "@rt-alice" (GLPI's mention markup, as its editor inserts it) and adds it.
   await openAnswer(bob.page, "ITILFollowup");
@@ -24,9 +24,9 @@ test("a mention in a followup notifies the mentioned user at once", async ({ bro
   await expect(bob.page.locator(".itil-timeline")).toContainText(text, { timeout: 20_000 });
 
   // Alice, elsewhere in GLPI, is told live: her bell rings, the notification says why.
-  await waitForFrame(alice, (f) => f.t === "notification" && JSON.stringify(f).includes("mentioned"), "notification");
+  await waitForFrame(alice, (f) => f.t === "notification" && f.room === ticket.room && JSON.stringify(f).includes("mentioned"), "notification");
   await alice.page.locator(".glpi-rt-bell-button").click();
-  const row = alice.page.locator(`.glpi-rt-bell-panel .glpi-rt-n[data-key="Ticket:${ticketId}"]`);
+  const row = alice.page.locator(`.glpi-rt-bell-panel .glpi-rt-n[data-key="${ticket.room}"]`);
   await expect(row).toContainText(/mentioned in a followup|mentionné dans un suivi/i);
   await expect(row).toContainText(/just now|à l'instant/i);
 });

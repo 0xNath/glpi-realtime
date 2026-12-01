@@ -1,11 +1,9 @@
-import { expect, items, login, openItem, test, waitForFrame } from "./helpers.ts";
+import { expect, login, openItem, test, waitForFrame } from "./helpers.ts";
 
 // Changes and problems have the features of tickets.
 for (const itemtype of ["Change", "Problem"] as const) {
-  const id = itemtype === "Change" ? items.change : items.problem;
-  const room = `${itemtype}:${id}`;
-
-  test(`${itemtype}: presence and the fields lock`, async ({ browser }) => {
+  test(`${itemtype}: presence and the fields lock`, async ({ browser, item }) => {
+    const { id, room } = await item(itemtype === "Change" ? "change" : "problem");
     test.skip(!id, `RT_${itemtype.toUpperCase()}_ID is not set`);
     const alice = await login(browser, "alice");
     const bob = await login(browser, "bob");

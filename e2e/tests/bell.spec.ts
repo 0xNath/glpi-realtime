@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { expect, goto, items, login, test, waitForFrame } from "./helpers.ts";
+import { expect, goto, items, login, ownItems, test, waitForFrame } from "./helpers.ts";
 
 /** Opens the bell, with read notifications shown too (they stay listed once read). */
 async function openBell(page: Page) {
@@ -22,13 +22,18 @@ async function posted(page: Page, endpoint: string, click: () => Promise<void>) 
   return resp.json();
 }
 
-test("a notification can be marked read and unread", async ({ browser }) => {
+test("a notification can be marked read and unread", async ({ browser, item }) => {
+  // Hers on a ticket of the test; on your GLPI, any (opening an item reads its
+  // notifications: other tests do).
+  const ticket = await item("notifiedTicket");
   const alice = await login(browser, "alice");
   const panel = await openBell(alice.page);
-  // Any notification (opening an item reads its notifications: other tests do).
-  await expect(panel.locator(".glpi-rt-n, .glpi-rt-empty").first()).toBeVisible();
-  if ((await panel.locator(".glpi-rt-n").count()) === 0) test.skip(true, "rt-alice has no notification");
-  const key = await panel.locator(".glpi-rt-n").first().getAttribute("data-key");
+  let key = ticket.room;
+  if (!ticket.id) {
+    await expect(panel.locator(".glpi-rt-n, .glpi-rt-empty").first()).toBeVisible();
+    if ((await panel.locator(".glpi-rt-n").count()) === 0) test.skip(true, "rt-alice has no notification");
+    key = (await panel.locator(".glpi-rt-n").first().getAttribute("data-key"))!;
+  }
   const row = panel.locator(`.glpi-rt-n[data-key="${key}"]`);
   const read = row.getByRole("button", { name: /^(mark as read|marquer comme lu)$/i });
   const unread = row.getByRole("button", { name: /^(mark as unread|marquer comme non lu)$/i });
@@ -42,22 +47,27 @@ test("a notification can be marked read and unread", async ({ browser }) => {
   await expect(row).toHaveClass(wasUnread ? /is-unread/ : /^(?!.*is-unread)/);
 });
 
-test("notification preferences are saved", async ({ browser }) => {
-  const alice = await login(browser, "alice");
-  const toggle = async (expected?: boolean) => {
-    const panel = await openBell(alice.page);
-    await panel.getByRole("button", { name: /^(preferences|préférences)$/i }).click();
-    const form = alice.page.locator(".glpi-rt-prefs");
-    const box = form.locator("input[name='sound_ended']");
-    const before = await box.isChecked();
-    if (expected !== undefined) expect(before, "the saved value is shown").toBe(expected);
-    await box.setChecked(!before);
-    await posted(alice.page, "preferences.php", () => form.getByRole("button", { name: /^(save|enregistrer)$/i }).click());
-    return !before;
-  };
-  const saved = await toggle();
-  await alice.page.reload();
-  await toggle(saved); // and back to how it was
+test.describe(() => {
+  // rt-alice's preferences: the same test repeated elsewhere would change them meanwhile.
+  test.use({ exclusive: true });
+
+  test("notification preferences are saved", async ({ browser }) => {
+    const alice = await login(browser, "alice");
+    const toggle = async (expected?: boolean) => {
+      const panel = await openBell(alice.page);
+      await panel.getByRole("button", { name: /^(preferences|préférences)$/i }).click();
+      const form = alice.page.locator(".glpi-rt-prefs");
+      const box = form.locator("input[name='sound_ended']");
+      const before = await box.isChecked();
+      if (expected !== undefined) expect(before, "the saved value is shown").toBe(expected);
+      await box.setChecked(!before);
+      await posted(alice.page, "preferences.php", () => form.getByRole("button", { name: /^(save|enregistrer)$/i }).click());
+      return !before;
+    };
+    const saved = await toggle();
+    await alice.page.reload();
+    await toggle(saved); // and back to how it was
+  });
 });
 
 test("the preferences open even when asked for before the list arrived", async ({ browser }) => {
@@ -74,22 +84,24 @@ test("the preferences open even when asked for before the list arrived", async (
   await expect(alice.page.locator(".glpi-rt-prefs")).toBeVisible({ timeout: 10_000 });
 });
 
-test("assume: a technician assigns themselves an unassigned ticket from the bell", async ({ browser }) => {
-  test.skip(!items.assignTicket, "RT_ASSIGN_TICKET_ID is not set (an unassigned ticket rt-alice may take)");
+test("assume: a technician assigns themselves an unassigned ticket from the bell", async ({ browser, item }) => {
+  const ticket = await item("assignTicket");
+  test.skip(!ticket.id, "RT_ASSIGN_TICKET_ID is not set (an unassigned ticket rt-alice may take)");
   const alice = await login(browser, "alice");
-  // The test assigns the ticket for good: on an environment where it already ran, there is
-  // nothing left to test (a fresh one, as in the CI, always runs it).
-  const aliceId = (await waitForFrame(alice, (f) => f.t === "hello", "hello")).user.id;
-  await alice.page.goto(`/front/ticket.form.php?id=${items.assignTicket}`);
-  const assigned = alice.page.locator("select[data-actor-type='assign']");
-  await expect(assigned).toBeAttached();
-  test.skip(await assigned.locator(`option[value='User_${aliceId}']`).count() > 0, "already assigned to rt-alice by an earlier run in this environment");
+  if (!ownItems) {
+    // Your GLPI's ticket is assigned for good: once the test ran, there is nothing left to test.
+    const aliceId = (await waitForFrame(alice, (f) => f.t === "hello", "hello")).user.id;
+    await alice.page.goto(`/front/ticket.form.php?id=${ticket.id}`);
+    const assigned = alice.page.locator("select[data-actor-type='assign']");
+    await expect(assigned).toBeAttached();
+    test.skip(await assigned.locator(`option[value='User_${aliceId}']`).count() > 0, "already assigned to rt-alice by an earlier run");
+  }
   const panel = await openBell(alice.page);
-  const row = panel.locator(`.glpi-rt-n[data-key="Ticket:${items.assignTicket}"]`);
+  const row = panel.locator(`.glpi-rt-n[data-key="${ticket.room}"]`);
   await expect(row).toBeVisible();
   const res = await posted(alice.page, "assign.php", () => row.getByRole("button", { name: /^(assume|prendre en charge)$/i }).click());
   expect(res.ok, res.message).toBe(true);
-  await alice.page.goto(`/front/ticket.form.php?id=${items.assignTicket}`);
+  await alice.page.goto(`/front/ticket.form.php?id=${ticket.id}`);
   await expect(alice.page.locator("#itil-form")).toContainText(/alice/i); // her login or her name
 });
 
@@ -142,29 +154,34 @@ async function setLayout(page: Page, layout: "vertical" | "horizontal"): Promise
   return before;
 }
 
-test("the bell sits left of the search, at the top, with either menu layout", async ({ browser }) => {
-  const alice = await login(browser, "alice");
-  let before: string | undefined;
-  try {
-    for (const layout of ["horizontal", "vertical"] as const) {
-      const previous = await setLayout(alice.page, layout);
-      before ??= previous;
-      await goto(alice.page, "/front/central.php");
-      const bell = alice.page.locator(".glpi-rt-bell");
-      await expect(bell).toHaveClass(/is-docked/);
-      // Its container: GLPI's header (vertical menu) or the bar under it (horizontal menu).
-      const container = await bell.evaluate((el) => (el.parentElement!.parentElement!.matches("header") ? "header" : el.parentElement!.parentElement!.classList.contains("secondary-bar") ? "secondary-bar" : "other"));
-      expect(container, layout).toBe(layout === "vertical" ? "header" : "secondary-bar");
-      expect(await bell.evaluate((el) => el.nextElementSibling?.querySelector("form[role=search]") !== null), `${layout}: just before the search`).toBe(true);
-      const bellBox = (await bell.locator(".glpi-rt-bell-button").boundingBox())!;
-      const searchBox = (await alice.page.locator("form[role=search]").boundingBox())!;
-      expect(bellBox.x + bellBox.width, `${layout}: left of the search`).toBeLessThanOrEqual(searchBox.x);
-      expect(Math.abs(bellBox.y + bellBox.height / 2 - (searchBox.y + searchBox.height / 2)), `${layout}: on the search's line`).toBeLessThan(searchBox.height);
-      await bell.locator(".glpi-rt-bell-button").click();
-      await expect(alice.page.locator(".glpi-rt-bell-panel")).toBeInViewport();
-      await alice.page.keyboard.press("Escape");
+test.describe(() => {
+  // rt-alice's menu layout, in every page she opens meanwhile: no other test runs.
+  test.use({ exclusive: true });
+
+  test("the bell sits left of the search, at the top, with either menu layout", async ({ browser }) => {
+    const alice = await login(browser, "alice");
+    let before: string | undefined;
+    try {
+      for (const layout of ["horizontal", "vertical"] as const) {
+        const previous = await setLayout(alice.page, layout);
+        before ??= previous;
+        await goto(alice.page, "/front/central.php");
+        const bell = alice.page.locator(".glpi-rt-bell");
+        await expect(bell).toHaveClass(/is-docked/);
+        // Its container: GLPI's header (vertical menu) or the bar under it (horizontal menu).
+        const container = await bell.evaluate((el) => (el.parentElement!.parentElement!.matches("header") ? "header" : el.parentElement!.parentElement!.classList.contains("secondary-bar") ? "secondary-bar" : "other"));
+        expect(container, layout).toBe(layout === "vertical" ? "header" : "secondary-bar");
+        expect(await bell.evaluate((el) => el.nextElementSibling?.querySelector("form[role=search]") !== null), `${layout}: just before the search`).toBe(true);
+        const bellBox = (await bell.locator(".glpi-rt-bell-button").boundingBox())!;
+        const searchBox = (await alice.page.locator("form[role=search]").boundingBox())!;
+        expect(bellBox.x + bellBox.width, `${layout}: left of the search`).toBeLessThanOrEqual(searchBox.x);
+        expect(Math.abs(bellBox.y + bellBox.height / 2 - (searchBox.y + searchBox.height / 2)), `${layout}: on the search's line`).toBeLessThan(searchBox.height);
+        await bell.locator(".glpi-rt-bell-button").click();
+        await expect(alice.page.locator(".glpi-rt-bell-panel")).toBeInViewport();
+        await alice.page.keyboard.press("Escape");
+      }
+    } finally {
+      if (before && before !== "vertical") await setLayout(alice.page, before as "horizontal");
     }
-  } finally {
-    if (before && before !== "vertical") await setLayout(alice.page, before as "horizontal");
-  }
+  });
 });
