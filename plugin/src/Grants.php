@@ -4,6 +4,8 @@
  * @license GPL-3.0-or-later
  */
 
+declare(strict_types=1);
+
 namespace GlpiPlugin\Realtime;
 
 use CommonDBTM;
@@ -121,7 +123,7 @@ final class Grants
             $pipe->del(Valkey::key('g:' . $hash . ':' . $room))->sRem(Valkey::key('gi:' . $room), $hash);
         }
         $pipe->del($mine)->exec();
-        return array_values($rooms);
+        return $rooms;
     }
 
     /**
@@ -152,17 +154,23 @@ final class Grants
         }
         $flags += [
             'update'                  => $item->canUpdateItem(),
-            'see_public_followup'     => Session::haveRight(ITILFollowup::$rightname, ITILFollowup::SEEPUBLIC),
-            'see_public_task'         => Session::haveRight(CommonITILTask::$rightname, CommonITILTask::SEEPUBLIC),
+            'see_public_followup'     => self::haveRight(ITILFollowup::$rightname, ITILFollowup::SEEPUBLIC),
+            'see_public_task'         => self::haveRight(CommonITILTask::$rightname, CommonITILTask::SEEPUBLIC),
             'add_followup'            => $item->canAddFollowups(),
             'add_task'                => $item->canAddTasks(),
             'solve'                   => $item->canSolve(),
-            'see_private_followup'    => Session::haveRight(ITILFollowup::$rightname, ITILFollowup::SEEPRIVATE),
-            'see_private_followup_groups' => Session::haveRight(ITILFollowup::$rightname, ITILFollowup::SEEPRIVATEGROUPS),
-            'see_private_task'        => Session::haveRight(CommonITILTask::$rightname, CommonITILTask::SEEPRIVATE),
-            'see_private_task_groups' => Session::haveRight(CommonITILTask::$rightname, CommonITILTask::SEEPRIVATEGROUPS),
+            'see_private_followup'    => self::haveRight(ITILFollowup::$rightname, ITILFollowup::SEEPRIVATE),
+            'see_private_followup_groups' => self::haveRight(ITILFollowup::$rightname, ITILFollowup::SEEPRIVATEGROUPS),
+            'see_private_task'        => self::haveRight(CommonITILTask::$rightname, CommonITILTask::SEEPRIVATE),
+            'see_private_task_groups' => self::haveRight(CommonITILTask::$rightname, CommonITILTask::SEEPRIVATEGROUPS),
         ];
         return $flags;
+    }
+
+    // GLPI 11 returns the profile's bits for the right (int), GLPI 12 a bool: grants hold booleans.
+    private static function haveRight(string $module, int $right): bool
+    {
+        return (bool) Session::haveRight($module, $right);
     }
 
     public static function room(CommonDBTM $item): string

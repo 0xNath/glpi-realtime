@@ -180,7 +180,7 @@ final class SessionToken
     {
         $ids = array_map('intval', (array) ($_SESSION['glpigroups'] ?? []));
         sort($ids);
-        return json_encode(array_values(array_unique(array_filter($ids, static fn(int $g) => $g > 0))));
+        return json_encode(array_values(array_unique(array_filter($ids, static fn(int $g) => $g > 0))), JSON_THROW_ON_ERROR);
     }
 
     /** @internal tests: receives (name, value, options) instead of setcookie(). */

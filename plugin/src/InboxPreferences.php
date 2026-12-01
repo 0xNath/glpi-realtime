@@ -97,7 +97,7 @@ final class InboxPreferences
             }
             if (is_bool($default)) {
                 $out[$key] = filter_var($input[$key], FILTER_VALIDATE_BOOLEAN);
-            } elseif (in_array($input[$key], self::CHOICES[$key], true)) {
+            } elseif (in_array($input[$key], self::CHOICES[$key] ?? [], true)) {
                 $out[$key] = $input[$key];
             }
         }

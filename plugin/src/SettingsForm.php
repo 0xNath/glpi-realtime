@@ -37,7 +37,7 @@ final class SettingsForm
         ];
         $out = [];
         foreach (array_unique($classes) as $class) {
-            if (is_string($class) && is_a($class, \CommonDBTM::class, true)) {
+            if (is_a($class, \CommonDBTM::class, true)) {
                 $out[$class] = self::label($class);
             }
         }
@@ -89,7 +89,7 @@ final class SettingsForm
         if ($unknown !== []) {
             $errors[] = sprintf(__('Unknown item types: %s.', 'realtime'), implode(', ', $unknown));
         }
-        $values['enabled_itemtypes'] = json_encode(array_values(array_intersect($candidates, $types)), JSON_UNESCAPED_SLASHES);
+        $values['enabled_itemtypes'] = json_encode(array_values(array_intersect($candidates, $types)), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
         $socket = trim((string) ($post['valkey_socket'] ?? ''));
         if (!preg_match('#^(/[^\s]+|[A-Za-z0-9.\-]+(:\d{1,5})?|\[[0-9A-Fa-f:.]+\](:\d{1,5})?)$#', $socket)) {
