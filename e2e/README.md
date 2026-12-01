@@ -18,6 +18,7 @@ and the test items with random passwords (test-only plugin `env/rtseed`), runs
 ```bash
 env/up.sh                                    # GLPI_VERSION=11.0 env/up.sh
 npm ci && E2E_ENV_FILE=../.e2e.local.env npx playwright test
+env/sync.sh                                  # after a plugin/, env/rtseed or client bundle change: copies them in, cmp, resets opcache, selftest (seconds; schema or version changes need up.sh)
 env/php-errors.sh                            # fails if GLPI's php-errors.log mentions the plugin
 env/down.sh
 ```
