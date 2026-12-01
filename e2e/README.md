@@ -11,8 +11,9 @@ image (`GLPI_VERSION`, any `docker.io/glpi/glpi` tag, default `12.0`) with HTTPS
 `deploy/examples/apache-glpi.conf`, glpi-realtime on a unix socket, Valkey on a unix
 socket and MariaDB. It installs the plugin with `deploy/install.sh` from a release
 layout, as users do, creates the accounts below (Alice Martin, Bob Durand, Carol Petit)
-and the test items with random passwords (test-only plugin `env/rtseed`), runs
-`plugins:realtime:check` (fails on errors) and writes the settings to
+and the test items with random passwords (test-only plugin `env/rtseed`), loads every
+class of `plugin/src` in that GLPI (`plugins:rtseed:load`: one that does not compile
+against this GLPI version fails here), runs `plugins:realtime:check` (fails on errors) and writes the settings to
 `../.e2e.local.env`. Every run starts from scratch. Time then stands still: no cron runs
 in the container (`GLPI_CRONTAB_ENABLED=0`) and GLPI's automatic actions are disabled
 (`plugins:rtseed:freeze`), but the plugin's `slaalert` and rtseed's `rttouch`, which
@@ -21,7 +22,7 @@ in the container (`GLPI_CRONTAB_ENABLED=0`) and GLPI's automatic actions are dis
 ```bash
 env/up.sh                                    # GLPI_VERSION=11.0 env/up.sh
 npm ci && E2E_ENV_FILE=../.e2e.local.env npx playwright test
-env/sync.sh                                  # after a plugin/, env/rtseed or client bundle change: copies them in, cmp, resets opcache, selftest (seconds; schema or version changes need up.sh)
+env/sync.sh                                  # after a plugin/, env/rtseed or client bundle change: copies them in, cmp, resets opcache, load, selftest (seconds; schema or version changes need up.sh)
 env/php-errors.sh                            # fails if GLPI's php-errors.log mentions the plugin
 env/down.sh
 ```
