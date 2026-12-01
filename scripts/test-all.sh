@@ -34,6 +34,6 @@ echo "== Deployment scripts"
 "$ROOT/scripts/test-deploy.sh"
 
 echo "== Client"
-(cd "$ROOT/client" && npm run -s typecheck && npm test --silent)
+(cd "$ROOT/client" && npm run -s typecheck && npm run -s lint && npm test --silent)
 
 echo "All suites passed."

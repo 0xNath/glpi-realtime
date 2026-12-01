@@ -41,7 +41,7 @@ function setup(opts: { alive?: boolean; regrant?: (room: string) => Promise<unkn
     clearTimeout: () => {},
     random: () => 0.5,
     now: () => clock,
-    regrant: opts.regrant,
+    ...(opts.regrant ? { regrant: opts.regrant } : {}),
     refreshSession: async () => {
       refreshes.push(clock);
       return opts.alive ?? true;

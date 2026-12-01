@@ -15,7 +15,7 @@ function fakeWindow(withAudio = true) {
     destination = {};
     resume() {}
     createOscillator() {
-      return { type: "", frequency: { value: 0 }, connect: (g: any) => g, start() {}, stop() {}, set freq(v: number) {} } as any;
+      return { type: "", frequency: { value: 0 }, connect: (g: any) => g, start() {}, stop() {} } as any;
     }
     createGain() {
       return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: () => ({}) } as any;

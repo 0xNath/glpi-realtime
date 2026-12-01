@@ -76,7 +76,7 @@ test("a quick Alt+Tab is not reported", () => {
 });
 
 test("focus inside an iframe (rich-text editor) keeps the tab active", () => {
-  const { doc, win, changes, advance } = setup();
+  const { win, changes, advance } = setup();
   // window blurs, but document.hasFocus() stays true: focus is in a child iframe
   win.dispatchEvent(new Event("blur"));
   advance(2_000);

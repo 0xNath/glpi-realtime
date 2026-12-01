@@ -41,7 +41,7 @@ async function boot(t: TestContext, html: string, endpoints: Record<string, unkn
   delete (window as any).glpiRealtime;
   Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
   FakeWs.all = [];
-  const fetched: { url: string; method: string; body?: string }[] = [];
+  const fetched: { url: string; method: string; body: string | undefined }[] = [];
   const store = new Map<string, string>();
   Object.assign(window, { WebSocket: FakeWs, CFG_GLPI: { root_doc: "/glpi" } });
   Object.assign(globalThis, {

@@ -15,6 +15,15 @@ type Table = Record<string, unknown>;
 
 const tables = new Map<string, { en: Table }>();
 
+/**
+ * `table[key]` for a key that comes from data (an event kind, a field name, a room):
+ * own entries only, so `constructor` or `toString` find nothing rather than
+ * Object.prototype's functions.
+ */
+export function own<V>(table: { readonly [k: string]: V }, key: string): V | undefined {
+  return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+}
+
 export function register<T>(ns: string, t: T): T {
   tables.set(ns, t as unknown as { en: Table });
   return t;
@@ -22,13 +31,18 @@ export function register<T>(ns: string, t: T): T {
 
 /** `"{0} a modifié {1}"` → `(a, b) => …`, for texts that are functions in English. */
 function templated(s: string): (...args: unknown[]) => string {
-  return (...args) => s.replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)] ?? ""));
+  return (...args) =>
+    s.replace(/\{(\d+)\}/g, (_, i) => {
+      const v = args[Number(i)];
+      return typeof v === "string" || typeof v === "number" ? String(v) : "";
+    });
 }
 
 function overlay(base: Table, extra: unknown): void {
   if (!extra || typeof extra !== "object") return;
   for (const [k, v] of Object.entries(extra as Table)) {
-    const cur = base[k];
+    // Own texts only: `__proto__` or `toString` in a catalog must not reach Object.prototype.
+    const cur = own(base, k);
     if (typeof cur === "function" && typeof v === "string") base[k] = templated(v);
     else if (typeof cur === "string" && typeof v === "string") base[k] = v;
     else if (Array.isArray(cur) && Array.isArray(v)) base[k] = v.map(String);

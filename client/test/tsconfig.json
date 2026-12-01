@@ -1,0 +1,9 @@
+{
+  // The tests index fixtures and messages they have just built: an undefined there fails
+  // the test anyway, so they do without noUncheckedIndexedAccess.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": false
+  },
+  "include": ["."]
+}

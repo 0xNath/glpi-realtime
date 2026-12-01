@@ -1,4 +1,4 @@
-import { register } from "./i18n.ts";
+import { own, register } from "./i18n.ts";
 import { glpiHeaders } from "./http.ts";
 /**
  * The notification inbox ("bell"): data from GLPI (ajax/inbox.php), grouping and texts.
@@ -52,7 +52,8 @@ export interface InboxList {
   items: InboxItem[];
   objects: Record<string, InboxObject>;
   users: Record<string, string>;
-  counts: Record<Tab, number>;
+  /** Per tab; a tab GLPI did not count has none. */
+  counts: Partial<Record<Tab, number>>;
   preferences: Preferences;
   can_see_others: boolean;
   /** "helpdesk" for self-service users: one "All" tab. */
@@ -63,14 +64,13 @@ export interface Group {
   key: string;
   object: InboxObject;
   /** Newest first. */
-  events: InboxItem[];
+  events: [InboxItem, ...InboxItem[]];
   unread: boolean;
   queue: Queue;
   date: string;
   ts: number;
 }
 
-type Lang = "fr" | "en";
 
 export const LABELS = register("inbox", {
   fr: {
@@ -132,14 +132,14 @@ export const LABELS = register("inbox", {
       task_deleted: "Tâche supprimée",
       planning_recall: "Rappel de planning",
       validation_reminder: "Validation toujours en attente",
-    } as Record<string, string>,
+    },
     mentionIn: {
       description: "dans la description",
       followup: "dans un suivi",
       task: "dans une tâche",
       solution: "dans une solution",
       validation: "dans une validation",
-    } as Record<string, string>,
+    },
     fields: {
       itilcategories_id: "Catégorie modifiée",
       priority: "Priorité modifiée",
@@ -149,7 +149,7 @@ export const LABELS = register("inbox", {
       time_to_resolve: "Échéance modifiée",
       plan_start_date: "Planning modifié",
       multiple: "Modifications multiples",
-    } as Record<string, string>,
+    },
     columns: ["Élément", "N°", "Date", "Statut", "Priorité", "Entité", "Demandeur", "Type", "Utilisateur", "Événement", "Détail", "Actions"],
     allStatuses: "Tous les statuts",
     statusFilter: "Filtrer par statut",
@@ -238,14 +238,14 @@ export const LABELS = register("inbox", {
       task_deleted: "Task deleted",
       planning_recall: "Planning reminder",
       validation_reminder: "Approval still waiting",
-    } as Record<string, string>,
+    },
     mentionIn: {
       description: "in the description",
       followup: "in a followup",
       task: "in a task",
       solution: "in a solution",
       validation: "in an approval",
-    } as Record<string, string>,
+    },
     fields: {
       itilcategories_id: "Category changed",
       priority: "Priority changed",
@@ -255,7 +255,7 @@ export const LABELS = register("inbox", {
       time_to_resolve: "Due date changed",
       plan_start_date: "Planning changed",
       multiple: "Multiple changes",
-    } as Record<string, string>,
+    },
     columns: ["Item", "No.", "Date", "Status", "Priority", "Entity", "Requester", "Type", "User", "Event", "Detail", "Actions"],
     allStatuses: "All statuses",
     statusFilter: "Filter by status",
@@ -290,7 +290,7 @@ export const LABELS = register("inbox", {
 export type Labels = (typeof LABELS)["en"];
 
 export function labelsFor(lang: string): Labels {
-  return (lang.slice(0, 2).toLowerCase() === "fr" ? LABELS.fr : LABELS.en) as Labels;
+  return lang.slice(0, 2).toLowerCase() === "fr" ? LABELS.fr : LABELS.en;
 }
 
 /** Tabs shown, per preferences and rights. Self-service users have one. */
@@ -326,7 +326,7 @@ const FIELD_ORDER = ["itilcategories_id", "priority", "urgency", "impact", "cont
 function fieldText(field: string, t: Labels): string {
   if (field === "urgency" || field === "impact") return t.fields.priority;
   if (field === "plan_end_date") return t.fields.plan_start_date;
-  return t.fields[field] ?? t.events.updated;
+  return own(t.fields, field) ?? t.events.updated;
 }
 
 /** One event as a sentence: "Priority changed", "Approval refused". */
@@ -340,28 +340,30 @@ export function eventText(it: InboxItem, style: Preferences["update_message_styl
       return it.detail?.status === 4 ? t.events.validation_refused : t.events.validation_accepted;
     case "actor_added": {
       const role = it.detail?.role === "requester" ? "requester" : "observer";
-      return t.events[`actor_added_${role}${it.channel === "group" ? "_group" : ""}`];
+      if (it.channel === "group") return role === "requester" ? t.events.actor_added_requester_group : t.events.actor_added_observer_group;
+      return role === "requester" ? t.events.actor_added_requester : t.events.actor_added_observer;
     }
     case "pending_added": {
       const reason = typeof it.detail?.reason === "string" ? it.detail.reason : "";
       return reason ? `${t.events.pending_added}${t.colon}${reason}` : t.events.pending_added;
     }
     case "mentioned": {
-      const where = t.mentionIn[String(it.detail?.in ?? "")];
+      const where = own(t.mentionIn, String(it.detail?.in ?? ""));
       return where ? `${t.events.mentioned} ${where}` : t.events.mentioned;
     }
     case "updated": {
       const fields = it.detail?.fields ?? [];
       const texts = [...new Set([...fields].sort((a, b) => rank(FIELD_ORDER, a) - rank(FIELD_ORDER, b)).map((f) => fieldText(f, t)))];
-      if (texts.length === 0) return t.events.updated;
-      if (texts.length === 1 || style === "priority") return texts[0];
+      const [first] = texts;
+      if (first === undefined) return t.events.updated;
+      if (texts.length === 1 || style === "priority") return first;
       return style === "combined" ? texts.join(" + ") : t.fields.multiple;
     }
     default: {
       const n = Number(it.detail?.count ?? 1);
-      const plural = t.plural[it.event];
+      const plural = own(t.plural, it.event);
       if (n > 1 && plural) return plural(n);
-      return t.events[it.event] ?? t.events.updated;
+      return own(t.events, it.event) ?? t.events.updated;
     }
   }
 }
@@ -375,11 +377,12 @@ function rank(order: string[], v: string): number {
 export function groupText(g: Group, style: Preferences["update_message_style"], t: Labels): string {
   const unread = g.events.filter((e) => !e.is_read);
   const events = unread.length ? unread : g.events;
-  if (events.length === 1) return eventText(events[0], style, t);
+  const [only] = events;
+  if (only && events.length === 1) return eventText(only, style, t);
   if (style === "multiple") return t.updates(events.length);
   const sorted = [...events].sort((a, b) => rank(IMPORTANCE, a.event) - rank(IMPORTANCE, b.event));
   const texts = [...new Set(sorted.map((e) => eventText(e, style, t)))];
-  return style === "combined" ? texts.join(" + ") : texts[0];
+  return style === "combined" ? texts.join(" + ") : (texts[0] ?? t.events.updated);
 }
 
 /** Items of the list, grouped per object, newest first. */
@@ -388,8 +391,11 @@ export function groups(list: InboxList, tab: Tab, withRead = false): Group[] {
   for (const it of list.items) {
     const object = list.objects[it.key];
     if (!object || !inTab(it.queue, tab) || (!withRead && it.is_read)) continue;
-    let g = by.get(it.key);
-    if (!g) by.set(it.key, (g = { key: it.key, object, events: [], unread: false, queue: it.queue, date: it.date, ts: it.ts }));
+    const g = by.get(it.key);
+    if (!g) {
+      by.set(it.key, { key: it.key, object, events: [it], unread: !it.is_read, queue: it.queue, date: it.date, ts: it.ts });
+      continue;
+    }
     g.events.push(it);
     g.unread ||= !it.is_read;
     if (it.ts > g.ts) Object.assign(g, { date: it.date, ts: it.ts });
@@ -434,6 +440,98 @@ export function actorName(list: InboxList, uid: number, t: Labels): string {
   return uid > 0 ? (list.users[String(uid)] ?? `#${uid}`) : t.glpi;
 }
 
+const QUEUES: readonly Queue[] = ["new", "mine", "team", "other", "resolved", "closed"];
+const isQueue = (v: unknown): v is Queue => QUEUES.some((q) => q === v);
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** A PHP associative array (an object, or `[]` when empty), its values parsed; invalid ones left out. */
+function phpMap<V>(v: unknown, parse: (x: unknown) => V | null): Record<string, V> | null {
+  if (Array.isArray(v)) return v.length === 0 ? {} : null;
+  if (!isObject(v)) return null;
+  const out: Array<[string, V]> = [];
+  for (const [k, x] of Object.entries(v)) {
+    const parsed = parse(x);
+    if (parsed !== null) out.push([k, parsed]);
+  }
+  return Object.fromEntries(out);
+}
+
+const isString = (v: unknown): v is string => typeof v === "string";
+const isNumber = (v: unknown): v is number => typeof v === "number";
+
+function parseDetail(v: unknown): InboxItem["detail"] {
+  if (!isObject(v)) return null;
+  const d: NonNullable<InboxItem["detail"]> = {};
+  if (Array.isArray(v.fields)) d.fields = v.fields.filter(isString);
+  if (Array.isArray(v.actors)) d.actors = v.actors.filter(isNumber);
+  if (isNumber(v.status)) d.status = v.status;
+  if (isNumber(v.count)) d.count = v.count;
+  if (isString(v.in)) d.in = v.in;
+  if (isString(v.role)) d.role = v.role;
+  if (isString(v.reason)) d.reason = v.reason;
+  return d;
+}
+
+function parseItem(v: unknown): InboxItem | null {
+  if (!isObject(v)) return null;
+  const { id, key, event, channel, is_read, actor, date, ts, queue } = v;
+  if (!isNumber(id) || !isString(key) || !isString(event) || !isString(channel) || typeof is_read !== "boolean") return null;
+  if (!isNumber(actor) || !isString(date) || !isNumber(ts) || !isQueue(queue)) return null;
+  return { id, key, event, channel, is_read, actor, date, ts, queue, detail: parseDetail(v.detail) };
+}
+
+function parseObject(v: unknown): InboxObject | null {
+  if (!isObject(v)) return null;
+  const { type, id, title, url, status } = v;
+  if (!isString(type) || !isNumber(id) || !isString(title) || !isString(url) || !isNumber(status)) return null;
+  const o: InboxObject = { type, id, title, url, status };
+  if (isString(v.status_label)) o.status_label = v.status_label;
+  if (isNumber(v.priority)) o.priority = v.priority;
+  if (typeof v.can_assign === "boolean") o.can_assign = v.can_assign;
+  if (isString(v.priority_label)) o.priority_label = v.priority_label;
+  if (isString(v.entity)) o.entity = v.entity;
+  if (isString(v.type_label)) o.type_label = v.type_label;
+  if (Array.isArray(v.requesters)) o.requesters = v.requesters.filter(isString);
+  return o;
+}
+
+function parsePreferences(v: unknown): Preferences | null {
+  if (!isObject(v)) return null;
+  const { update_message_style: style, resolved_closed_style: ended } = v;
+  if (style !== "priority" && style !== "combined" && style !== "multiple") return null;
+  if (ended !== "separate" && ended !== "ended") return null;
+  const prefs: Preferences = { update_message_style: style, resolved_closed_style: ended };
+  for (const [k, x] of Object.entries(v)) if (typeof x === "boolean" || typeof x === "string") prefs[k] ??= x;
+  return prefs;
+}
+
+/**
+ * What ajax/inbox.php answered, checked: null when the bell is off or the answer is not
+ * a list; items and objects that are not what the bell draws are left out.
+ */
+export function parseList(data: unknown): InboxList | null {
+  if (!isObject(data) || data.enabled !== true || !Array.isArray(data.items)) return null;
+  const objects = phpMap(data.objects, parseObject);
+  const users = phpMap(data.users, (x) => (isString(x) ? x : null));
+  const counts = phpMap(data.counts, (x) => (isNumber(x) ? x : null));
+  const preferences = parsePreferences(data.preferences);
+  if (!objects || !users || !counts || !preferences) return null;
+  const list: InboxList = {
+    enabled: true,
+    items: data.items.map(parseItem).filter((i): i is InboxItem => i !== null),
+    objects,
+    users,
+    counts,
+    preferences,
+    can_see_others: data.can_see_others === true,
+  };
+  if (data.interface === "central" || data.interface === "helpdesk") list.interface = data.interface;
+  return list;
+}
+
 /** Talks to the plugin endpoints (same origin, GLPI session cookie). */
 export class InboxApi {
   private readonly root: string;
@@ -446,31 +544,29 @@ export class InboxApi {
 
   async list(opts: { read?: boolean; full?: boolean } = {}): Promise<InboxList | null> {
     const q = new URLSearchParams({ read: opts.read ? "1" : "0", full: opts.full ? "1" : "0" });
-    const data = await this.json(`${this.root}/inbox.php?${q}`);
-    return data?.enabled ? (data as InboxList) : null;
+    return parseList(await this.json(`${this.root}/inbox.php?${q}`));
   }
 
   async act(body: Record<string, unknown>, opts: { read?: boolean; full?: boolean } = {}): Promise<InboxList | null> {
     const q = new URLSearchParams({ read: opts.read ? "1" : "0", full: opts.full ? "1" : "0" });
-    const data = await this.json(`${this.root}/inbox.php?${q}`, body);
-    return data?.enabled ? (data as InboxList) : null;
+    return parseList(await this.json(`${this.root}/inbox.php?${q}`, body));
   }
 
-  savePreferences(prefs: Partial<Preferences>): Promise<{ preferences: Preferences } | null> {
-    return this.json(`${this.root}/preferences.php`, prefs);
+  async savePreferences(prefs: Partial<Preferences>): Promise<{ preferences: Preferences } | null> {
+    const data = await this.json(`${this.root}/preferences.php`, prefs);
+    const preferences = isObject(data) ? parsePreferences(data.preferences) : null;
+    return preferences ? { preferences } : null;
   }
 
-  assign(item: string): Promise<{ ok: boolean; message: string } | null> {
-    return this.json(`${this.root}/assign.php`, { item });
+  async assign(item: string): Promise<{ ok: boolean; message: string } | null> {
+    const data = await this.json(`${this.root}/assign.php`, { item });
+    return isObject(data) && typeof data.ok === "boolean" ? { ok: data.ok, message: typeof data.message === "string" ? data.message : "" } : null;
   }
 
-  private async json(url: string, body?: unknown): Promise<any> {
-    const resp = await this.fetchFn(url, {
-      method: body === undefined ? "GET" : "POST",
-      credentials: "same-origin",
-      headers: glpiHeaders(globalThis.document, body !== undefined),
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+  private async json(url: string, body?: unknown): Promise<unknown> {
+    const init: RequestInit = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: glpiHeaders(globalThis.document, body !== undefined) };
+    if (body !== undefined) init.body = JSON.stringify(body);
+    const resp = await this.fetchFn(url, init);
     if (!resp.ok && resp.status !== 403) return null;
     try {
       return await resp.json();

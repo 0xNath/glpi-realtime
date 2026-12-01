@@ -13,6 +13,7 @@ import { Chime } from "./sound.ts";
 import { liveStatus, render, setStatus } from "./presence.ts";
 import { markRows, markTimeline } from "./unread.ts";
 import { UpdatesBanner } from "./updates.ts";
+import { roomParts } from "./room.ts";
 
 declare global {
   interface Window {
@@ -96,11 +97,10 @@ function boot(): void {
   const rootDoc: string = (window as any).CFG_GLPI?.root_doc ?? "";
   const client = new RealtimeClient({
     url: `${scheme}//${location.host}/ws`,
-    debug,
+    ...(debug ? { debug } : {}),
     // Rights on the item may have changed: GLPI recomputes our grant (or removes it).
     regrant: (room) => {
-      const [itemtype, id] = room.split(":");
-      const q = new URLSearchParams({ itemtype, id });
+      const q = new URLSearchParams(roomParts(room));
       return fetch(`${rootDoc}/plugins/realtime/ajax/grant.php?${q}`, {
         credentials: "same-origin",
         headers: { "X-Requested-With": "XMLHttpRequest" },
@@ -157,8 +157,9 @@ function boot(): void {
           headers: glpiHeaders(document, true),
           body: JSON.stringify({ items }),
         });
-        const data = resp.ok ? await resp.json() : null;
-        return Array.isArray(data?.rooms) ? data.rooms : [];
+        const data: unknown = resp.ok ? await resp.json() : null;
+        const rooms = data && typeof data === "object" && "rooms" in data ? data.rooms : null;
+        return Array.isArray(rooms) ? rooms.filter((r): r is string => typeof r === "string") : [];
       },
       document.documentElement.lang || navigator.language || "en",
     );

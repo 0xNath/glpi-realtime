@@ -3,6 +3,17 @@
 Server and plugin share one version number. Upgrades never change your configuration:
 "Configuration" lists what to edit yourself.
 
+## Unreleased
+
+Nothing to edit.
+
+- Avatars: the initials of names that start with a letter outside Unicode's basic plane
+  (𠮷, used in Japanese and Chinese names) showed half a character.
+- Translations: a client catalog (`plugin/locales/client/*.json`) can only replace the
+  client's own texts; a `__proto__` key reached every object of the page.
+- Bell: GLPI's answers are checked before the bell draws them; malformed rows are left
+  out instead of breaking the list.
+
 ## 0.9.1
 
 Nothing to edit.
