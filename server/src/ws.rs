@@ -717,6 +717,12 @@ impl Connection {
         if let Some(end) = reply(tx, &ServerMsg::Resync {}, None) {
             return Some(end);
         }
+        // Valkey lost the session with its grants (a restart without persistence): the
+        // revocation closes the connection (4001) and GLPI issues a new token. A regrant
+        // with the old one would only get the room refused.
+        if !matches!(self.app.store.session(&self.hash).await, Ok(Some(_))) {
+            return None;
+        }
         let rooms: Vec<Room> = self
             .rooms
             .iter()

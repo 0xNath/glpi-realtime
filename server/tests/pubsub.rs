@@ -178,3 +178,31 @@ async fn a_regrant_missed_while_the_subscriber_was_away_is_applied_after_it_reco
     assert_eq!(m["room"], "Ticket:5");
     srv.stop().await.unwrap();
 }
+
+/// Valkey restarted without persistence: the session is gone with the grants. The tab
+/// must be told its session ended (4001, then GLPI issues a new token), not to ask GLPI
+/// for a grant with a token Valkey no longer knows (the room would be refused, then
+/// given up by the client).
+#[tokio::test]
+async fn a_lost_session_is_revoked_not_regranted() {
+    let mut vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.revocation.sweep_interval_secs = 1;
+    let (srv, addr) = start(cfg).await;
+    let tok = session(&vk, 10, "Alice").await;
+    grant(&vk, &tok, "Ticket:5", &[("read", "1")]).await;
+    let mut ws = connect(addr, Some(ORIGIN), Some(&tok)).await.unwrap();
+    recv(&mut ws).await; // hello
+    send(&mut ws, json!({"v":1,"t":"sub","room":"Ticket:5"})).await;
+    assert_eq!(recv(&mut ws).await["t"], "subscribed");
+    listening(&vk).await;
+
+    vk.restart().await;
+    let mut seen = vec![];
+    while let Some(m) = recv_matching(&mut ws, Duration::from_secs(10), |_| true).await {
+        seen.push(m["t"].as_str().unwrap_or_default().to_string());
+    }
+    assert!(seen.contains(&"bye".to_string()), "{seen:?}");
+    assert!(!seen.contains(&"regrant".to_string()), "{seen:?}");
+    srv.stop().await.unwrap();
+}
