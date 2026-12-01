@@ -1,0 +1,160 @@
+<?php
+
+/**
+ * @license GPL-3.0-or-later
+ */
+
+namespace GlpiPlugin\Rtseed\Console;
+
+use Glpi\Console\AbstractCommand;
+use GlpiPlugin\Realtime\GlpiDirectory;
+use GlpiPlugin\Realtime\Inbox;
+use GlpiPlugin\Realtime\InboxStore;
+use GlpiPlugin\Realtime\Reads;
+use GlpiPlugin\Realtime\SharedRead;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\OutputInterface;
+use Ticket;
+use User;
+
+/**
+ * The plugin's database code against GLPI's real schema, in seconds (tests only): what the
+ * unit tests cannot reach (they have no database) and Playwright reaches slowly. Each case
+ * works on rows it creates, and removes them. Prints "ok ..." / "FAIL ..."; fails if any
+ * case fails. Run by e2e/env/up.sh.
+ */
+final class SelftestCommand extends AbstractCommand
+{
+    private int $failures = 0;
+    private OutputInterface $out;
+
+    protected function configure()
+    {
+        parent::configure();
+        $this->setName('plugins:rtseed:selftest');
+        $this->setDescription("Checks the realtime plugin's database code (tests only)");
+    }
+
+    private function check(bool $ok, string $label): void
+    {
+        $this->out->writeln(($ok ? 'ok   ' : 'FAIL ') . $label);
+        $this->failures += $ok ? 0 : 1;
+    }
+
+    private function uid(string $login): int
+    {
+        $u = new User();
+        if (!$u->getFromDBbyName($login)) {
+            throw new \RuntimeException("Run plugins:rtseed:seed first ($login)");
+        }
+        return (int) $u->getID();
+    }
+
+    private function ticket(string $name): int
+    {
+        global $DB;
+        $DB->insert('glpi_tickets', ['name' => "selftest: $name", 'content' => 'selftest', 'entities_id' => 0, 'status' => Ticket::INCOMING, 'date' => date('Y-m-d H:i:s'), 'date_creation' => date('Y-m-d H:i:s')]);
+        return (int) $DB->insertId();
+    }
+
+    /** @param array<string, mixed> $f */
+    private function notification(int $uid, int $ticket, string $event, string $channel = 'direct'): int
+    {
+        global $DB;
+        $now = date('Y-m-d H:i:s');
+        $DB->insert(Inbox::TABLE, ['users_id' => $uid, 'actor_users_id' => 0, 'itemtype' => 'Ticket', 'items_id' => $ticket, 'event' => $event, 'channel' => $channel, 'detail' => '', 'is_read' => 0, 'date_creation' => $now, 'date_mod' => $now]);
+        return (int) $DB->insertId();
+    }
+
+    private function isRead(int $id): bool
+    {
+        global $DB;
+        return (int) ($DB->request(['SELECT' => ['is_read'], 'FROM' => Inbox::TABLE, 'WHERE' => ['id' => $id]])->current()['is_read'] ?? 0) === 1;
+    }
+
+    protected function execute(InputInterface $input, OutputInterface $output): int
+    {
+        global $DB;
+        $this->out = $output;
+        $alice = $this->uid('rt-alice');
+        $carol = $this->uid('rt-carol');
+        $glpi = $this->uid('glpi');
+        $tickets = [];
+        $savedMode = SharedRead::stored(0);
+        $savedInterval = $DB->request(['SELECT' => ['approval_reminder_repeat_interval'], 'FROM' => 'glpi_entities', 'WHERE' => ['id' => 0]])->current()['approval_reminder_repeat_interval'] ?? 0;
+        $session = $_SESSION;
+        try {
+            // --- Reminders read every row, paged (none starved behind a fixed LIMIT) ----------
+            $t = $tickets[] = $this->ticket('reminders');
+            $n = 1005; // more than one page of the former LIMIT (1000)
+            $now = date('Y-m-d H:i:s');
+            for ($i = 0; $i < $n; $i++) {
+                $DB->insert('glpi_tickettasks', ['tickets_id' => $t, 'content' => 'selftest', 'users_id' => $glpi, 'date' => $now, 'date_creation' => $now]);
+                $DB->insert('glpi_planningrecalls', ['itemtype' => 'TicketTask', 'items_id' => (int) $DB->insertId(), 'users_id' => $alice, 'before_time' => 0, 'when' => date('Y-m-d H:i:s', time() - 60)]);
+                $DB->insert('glpi_ticketvalidations', ['tickets_id' => $t, 'entities_id' => 0, 'users_id' => $glpi, 'itemtype_target' => 'User', 'items_id_target' => $alice, 'users_id_validate' => $alice, 'status' => \CommonITILValidation::WAITING, 'submission_date' => date('Y-m-d H:i:s', time() - 7200)]);
+            }
+            $DB->update('glpi_entities', ['approval_reminder_repeat_interval' => HOUR_TIMESTAMP], ['id' => 0]);
+            $dir = new GlpiDirectory();
+            $recalls = count(array_filter($dir->dueRecalls(time() - DAY_TIMESTAMP, time()), static fn($r) => $r['itemtype'] === 'Ticket' && $r['items_id'] === $t));
+            $this->check($recalls === $n, "planning reminders: all $n due ones read (got $recalls)");
+            $waiting = count(array_filter($dir->waitingValidations(), static fn($v) => $v['itemtype'] === 'Ticket' && $v['items_id'] === $t));
+            $this->check($waiting === $n, "approval reminders: all $n waiting approvals read (got $waiting)");
+
+            // --- Timeline: what is new since the last visit ------------------------------------
+            $t = $tickets[] = $this->ticket('reads');
+            $at = date('Y-m-d H:i:s', time() - 30);
+            $DB->insert('glpi_itilfollowups', ['itemtype' => 'Ticket', 'items_id' => $t, 'users_id' => $glpi, 'content' => 'public', 'is_private' => 0, 'date' => $at, 'date_creation' => $at]);
+            $public = (int) $DB->insertId();
+            $DB->insert('glpi_itilfollowups', ['itemtype' => 'Ticket', 'items_id' => $t, 'users_id' => $glpi, 'content' => 'private', 'is_private' => 1, 'date' => $at, 'date_creation' => $at]);
+            $private = (int) $DB->insertId();
+            $DB->insert('glpi_ticketvalidations', ['tickets_id' => $t, 'entities_id' => 0, 'users_id' => $glpi, 'itemtype_target' => 'User', 'items_id_target' => $alice, 'users_id_validate' => $alice, 'status' => \CommonITILValidation::WAITING, 'submission_date' => $at]);
+            $validation = (int) $DB->insertId();
+            // Without rights (self-service): neither private entries nor approvals.
+            $_SESSION['glpiactiveprofile'] = ['interface' => 'helpdesk', 'followup' => 0, 'task' => 0];
+            $keys = Reads::newEntries($alice, 'Ticket', $t, date('Y-m-d H:i:s', time() - 3600));
+            $this->check($keys === ["ITILFollowup:$public"], 'self-service: only the public followup, not the ids of private ones nor approvals (' . json_encode($keys) . ')');
+            // A technician who may see private followups: both, and the approval.
+            $_SESSION['glpiactiveprofile'] = ['interface' => 'central', 'followup' => \ITILFollowup::SEEPRIVATE | \ITILFollowup::SEEPUBLIC, 'task' => 0];
+            $keys = Reads::newEntries($alice, 'Ticket', $t, date('Y-m-d H:i:s', time() - 3600));
+            $this->check(in_array("ITILFollowup:$private", $keys, true) && in_array("TicketValidation:$validation:validation-request", $keys, true), 'technician with the right: private followups and approvals too');
+            // An entry written in the very second of the last visit is not missed.
+            $keys = Reads::newEntries($alice, 'Ticket', $t, $at);
+            $this->check(in_array("ITILFollowup:$public", $keys, true), 'an entry from the second of the last visit is new');
+
+            // --- Shared reading ------------------------------------------------------------------
+            SharedRead::store(0, SharedRead::SHARED);
+            $_SESSION['glpiactiveprofile'] = ['interface' => 'central'];
+            $t = $tickets[] = $this->ticket('shared');
+            $mine = $this->notification($alice, $t, Inbox::COMMENTED);
+            $hers = $this->notification($carol, $t, Inbox::COMMENTED);
+            $assigned = $this->notification($carol, $t, Inbox::ASSIGNED, 'direct');
+            InboxStore::markRead($alice, $mine);
+            $this->check($this->isRead($hers), 'shared: Alice reads a followup notification, Carol\'s is read too');
+            $later = $this->notification($carol, $t, Inbox::COMMENTED);
+            InboxStore::markRead($alice, $mine); // already read: another tab, a retry
+            $this->check(!$this->isRead($later), 'shared: reading an already read notification again shares nothing');
+            // Both assigned to it: Alice opens the item, Carol's "assigned to you" stays hers.
+            $this->notification($alice, $t, Inbox::ASSIGNED, 'direct');
+            $this->notification($alice, $t, Inbox::COMMENTED); // the same followup as Carol's $later
+            InboxStore::markItemRead($alice, 'Ticket', $t);
+            $this->check(!$this->isRead($assigned), 'shared: Alice opens an item both are assigned to, Carol\'s "assigned to you" stays hers');
+            $this->check($this->isRead($later), 'shared: and the followup notification Alice had too is read for Carol');
+        } finally {
+            $_SESSION = $session;
+            SharedRead::store(0, $savedMode === SharedRead::INHERIT ? SharedRead::USER : $savedMode);
+            $DB->update('glpi_entities', ['approval_reminder_repeat_interval' => $savedInterval], ['id' => 0]);
+            foreach ($tickets as $t) {
+                foreach ($DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_tickettasks', 'WHERE' => ['tickets_id' => $t]]) as $task) {
+                    $DB->delete('glpi_planningrecalls', ['itemtype' => 'TicketTask', 'items_id' => (int) $task['id']]);
+                }
+                $DB->delete('glpi_tickettasks', ['tickets_id' => $t]);
+                $DB->delete('glpi_ticketvalidations', ['tickets_id' => $t]);
+                $DB->delete('glpi_itilfollowups', ['itemtype' => 'Ticket', 'items_id' => $t]);
+                $DB->delete(Inbox::TABLE, ['itemtype' => 'Ticket', 'items_id' => $t]);
+                $DB->delete('glpi_tickets', ['id' => $t]);
+            }
+        }
+        $output->writeln($this->failures === 0 ? 'selftest: all passed' : "selftest: {$this->failures} failed");
+        return $this->failures === 0 ? 0 : 1;
+    }
+}

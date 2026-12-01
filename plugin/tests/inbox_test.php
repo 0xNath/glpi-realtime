@@ -214,6 +214,13 @@ check(array_unique(array_column($rows, 'event')) === ['pending_removed'], 'back 
 });
 check(!in_array('pending_removed', array_column($rows, 'event'), true), 'solved while on hold (GLPI\'s automatic resolution): the solution says it');
 
+[$rows] = request(fn() => Events::onUpdate(new PendingReason_Item(['pendingreasons_id' => 3, 'itemtype' => 'Ticket', 'items_id' => 5], ['pendingreasons_id'])));
+$dir->pendingReasons[3] = 'Waiting for the customer';
+[$rows] = request(fn() => Events::onUpdate(new PendingReason_Item(['pendingreasons_id' => 3, 'itemtype' => 'Ticket', 'items_id' => 5], ['pendingreasons_id'])));
+check(array_unique(array_column($rows, 'event')) === ['pending_added'] && $rows[0]['detail'] === '{"reason":"Waiting for the customer"}', 'reason changed in place (GLPI updates it): "on hold", with the new reason');
+[$rows] = request(fn() => Events::onUpdate(new PendingReason_Item(['pendingreasons_id' => 3, 'itemtype' => 'Ticket', 'items_id' => 5], ['bump_count', 'last_bump_date'])));
+check($rows === [], 'its automatic followups counted: nothing');
+
 // --- Followups and tasks edited or deleted ----------------------------------------------------------------------
 [$rows] = request(fn() => Events::onUpdate(new ITILFollowup(['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 0], ['content', 'date_mod'])));
 check(count($rows) === 7 && $rows[0]['event'] === 'followup_updated', 'public followup edited: like a new one');
@@ -269,6 +276,9 @@ check($merged($n('pending_added', ['reason' => 'A']), $n('pending_added', ['reas
 check($merged($n('actor_added', ['role' => 'observer']), $n('actor_added', ['role' => 'requester'])) === ['insert'], 'observer, then requester: two news');
 check($merged($n('commented', [], 11, 'other'), $n('commented', [], 11, 'direct'))[3] === 'direct', 'the most personal channel');
 check($merged($n('commented'), $n('task_added')) === ['insert'], 'different families: separate');
+check($merged($n('commented', ['count' => 5, 'actors' => [2, 3, 4, 5, 6]]), $n('commented', [], 2))[2]['actors'] === [3, 4, 5, 6, 2], 'an author acting again moves last');
+$five = $merged($n('commented', ['count' => 6, 'actors' => [3, 4, 5, 6, 2]]), $n('commented', [], 7))[2]['actors'];
+check($five === [4, 5, 6, 2, 7], 'the latest five authors, the most recent kept');
 foreach (['validation_asked', 'assigned', 'mentioned', 'solution', 'solution_refused', 'ttr_soon', 'planning_recall', 'validation_reminder', 'created', 'transferred'] as $e) {
     check(InboxMerge::family($e) === [], "$e: never folded (each asks for something, or comes once)");
 }

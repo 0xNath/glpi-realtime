@@ -6,6 +6,8 @@
 
 namespace GlpiPlugin\Realtime;
 
+use Session;
+
 /**
  * When each user last displayed each ticket, change or problem, and what others added to
  * its timeline since: the item's form marks them, with a line where the user stopped
@@ -66,7 +68,9 @@ final class Reads
         if ($fk === null) {
             return [];
         }
-        $after = ['>', $since];
+        // From the second of the last visit on: an entry written in that very second after the
+        // page was drawn is not missed (one drawn in it may be marked again: rare, harmless).
+        $after = ['>=', $since];
         $others = ['<>', $uid];
         $out = [];
         $add = static function (string $prefix, iterable $rows, string $idField = 'id', string $suffix = '') use (&$out): void {
@@ -76,13 +80,20 @@ final class Reads
         };
         $byItem = ['itemtype' => $type, 'items_id' => $id];
         $limit = ['LIMIT' => self::MAX];
-        $add('ITILFollowup', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilfollowups', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others]] + $limit));
+        // Private entries only for who may see them: even their ids say something.
+        $private = static fn(bool $canSee) => $canSee ? [] : ['is_private' => 0];
+        $add('ITILFollowup', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilfollowups', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others] + $private(Session::haveRight('followup', \ITILFollowup::SEEPRIVATE))] + $limit));
         $add('ITILSolution', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilsolutions', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others]] + $limit));
-        $add('Document_Item', $DB->request(['SELECT' => ['documents_id'], 'FROM' => 'glpi_documents_items', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others]] + $limit), 'documents_id');
+        // Documents are private only from GLPI 12 on.
+        $docPrivate = $DB->fieldExists('glpi_documents_items', 'is_private')
+            ? $private(defined('Document_Item::SEEPRIVATE') && Session::haveRight('document', constant('Document_Item::SEEPRIVATE')))
+            : [];
+        $add('Document_Item', $DB->request(['SELECT' => ['documents_id'], 'FROM' => 'glpi_documents_items', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others] + $docPrivate] + $limit), 'documents_id');
         $task = "{$type}Task";
-        $add($task, $DB->request(['SELECT' => ['id'], 'FROM' => $task::getTable(), 'WHERE' => [$fk => $id, 'date_creation' => $after, 'users_id' => $others]] + $limit));
+        $add($task, $DB->request(['SELECT' => ['id'], 'FROM' => $task::getTable(), 'WHERE' => [$fk => $id, 'date_creation' => $after, 'users_id' => $others] + $private(Session::haveRight('task', \CommonITILTask::SEEPRIVATE))] + $limit));
         $validation = "{$type}Validation";
-        if (class_exists($validation)) {
+        // Approvals: technicians' business (the self-service timeline does not list them).
+        if (class_exists($validation) && Session::getCurrentInterface() === 'central') {
             $table = $validation::getTable();
             $add($validation, $DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => [$fk => $id, 'submission_date' => $after, 'users_id' => $others]] + $limit), 'id', ':validation-request');
             $add($validation, $DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => [$fk => $id, 'validation_date' => $after, 'users_id_validate' => $others]] + $limit), 'id', ':validation-answer');

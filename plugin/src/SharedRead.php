@@ -28,7 +28,7 @@ final class SharedRead
     public const SHARED = 1;
     public const PERSONAL = 2;
 
-    /** Events addressed to one person: their reading is theirs alone. */
+    /** Events addressed to one person: their reading is theirs alone (and "assigned" when direct). */
     public const PERSONAL_EVENTS = [Inbox::MENTIONED, Inbox::VALIDATION_ASKED, Inbox::VALIDATION_REMINDER, Inbox::PLANNING_RECALL];
 
     public const ITEMTYPES = ['Ticket', 'Change', 'Problem'];
@@ -133,7 +133,11 @@ final class SharedRead
         $now = date('Y-m-d H:i:s');
         $told = [];
         if ($events !== []) {
-            $where = ['itemtype' => $type, 'items_id' => $id, 'users_id' => $team, 'is_read' => 0, 'event' => $events];
+            $where = [
+                'itemtype' => $type, 'items_id' => $id, 'users_id' => $team, 'is_read' => 0, 'event' => $events,
+                // "Assigned to you" is addressed to one person (a group's assignment is the team's).
+                ['NOT' => ['event' => Inbox::ASSIGNED, 'channel' => 'direct']],
+            ];
             foreach ($DB->request(['SELECT' => ['users_id'], 'DISTINCT' => true, 'FROM' => Inbox::TABLE, 'WHERE' => $where]) as $row) {
                 $told[] = (int) $row['users_id'];
             }

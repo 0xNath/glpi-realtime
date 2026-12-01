@@ -119,9 +119,15 @@ $u->fields['id'] = 3;
 check(!Grants::write($u), 'no grant for item types that are not enabled');
 
 ob_start();
+Toolbox::$logs = [];
 Grants::onPostItemForm(['item' => $t, 'options' => []]);
 $html = ob_get_clean();
 check(str_contains($html, 'data-glpi-realtime-room="Ticket:42"'), 'room marker printed in the form');
+// No database here: the unread markers and the notifications' read state both fail, each on
+// its own (one failing never skips the other), and each says so in the plugin's log.
+$logged = implode("\n", array_map(static fn($l) => $l[1], array_filter(Toolbox::$logs, static fn($l) => $l[0] === 'realtime')));
+check(str_contains($logged, 'unread markers skipped') && str_contains($logged, 'notifications not marked read'), 'form: each step tried and logged on its own');
+Toolbox::$logs = [];
 ob_start();
 Grants::onPostItemForm(['item' => new Ticket(), 'options' => []]);
 check(ob_get_clean() === '', 'nothing printed on the creation form');

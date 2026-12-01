@@ -100,7 +100,12 @@ final class InboxMerge
                 }
         }
 
-        $actors = array_values(array_unique(array_filter([...($o['actors'] ?? [(int) $old['actor_users_id']]), (int) $new['actor_users_id']])));
+        // Authors in the order they last acted: one acting again moves last.
+        $latest = (int) $new['actor_users_id'];
+        $actors = array_values(array_filter(array_unique([...($o['actors'] ?? [(int) $old['actor_users_id']])]), static fn(int $a) => $a > 0 && $a !== $latest));
+        if ($latest > 0) {
+            $actors[] = $latest;
+        }
         if (count($actors) > 1) {
             $detail['actors'] = array_slice($actors, -self::MAX_ACTORS);
         }

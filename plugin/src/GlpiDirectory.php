@@ -223,6 +223,37 @@ final class GlpiDirectory implements Directory
         return $out;
     }
 
+    /** Rows read per query by the reminders (paged by id, so that none is starved). */
+    public static int $page = 500;
+    /** Rows the reminders look at per run at most (logged when reached). */
+    public const MAX_SCAN = 20000;
+
+    /**
+     * Every row of a request, paged by id (ascending): the caller filters what is due or
+     * already told, so a fixed LIMIT would read the same first rows forever.
+     *
+     * @param array<string, mixed> $request without ORDER nor LIMIT; `$id` names its id column
+     * @return \Generator<int, array<string, mixed>>
+     */
+    private function paged(array $request, string $id): \Generator
+    {
+        global $DB;
+        $last = 0;
+        $seen = 0;
+        while ($seen < self::MAX_SCAN) {
+            $rows = iterator_to_array($DB->request(['WHERE' => array_merge($request['WHERE'], [[$id => ['>', $last]]])] + $request + ['ORDER' => [$id], 'LIMIT' => self::$page]), false);
+            foreach ($rows as $row) {
+                yield $row;
+                $last = (int) $row[str_contains($id, '.') ? substr($id, strpos($id, '.') + 1) : $id];
+            }
+            $seen += count($rows);
+            if (count($rows) < self::$page) {
+                return;
+            }
+        }
+        \Toolbox::logInFile('realtime', "reminders: more than " . self::MAX_SCAN . " rows to look at, the rest is left for later\n");
+    }
+
     /** Task type => [table, parent type]. */
     private const TASKS = [
         'TicketTask'  => ['glpi_tickettasks', 'Ticket'],
@@ -234,8 +265,8 @@ final class GlpiDirectory implements Directory
     {
         global $DB;
         $out = [];
-        $rows = $DB->request([
-            'SELECT' => ['itemtype', 'items_id', 'users_id', 'when'],
+        $rows = $this->paged([
+            'SELECT' => ['id', 'itemtype', 'items_id', 'users_id', 'when'],
             'FROM'   => 'glpi_planningrecalls',
             'WHERE'  => [
                 'itemtype' => [...array_keys(self::TASKS), 'ProjectTask'],
@@ -245,8 +276,7 @@ final class GlpiDirectory implements Directory
                     ['when' => ['<=', date('Y-m-d H:i:s', $to)]],
                 ],
             ],
-            'LIMIT'  => self::MAX,
-        ]);
+        ], 'id');
         foreach ($rows as $row) {
             $when = strtotime((string) $row['when']);
             $taskType = (string) $row['itemtype'];
@@ -284,7 +314,7 @@ final class GlpiDirectory implements Directory
         }
         foreach (['TicketValidation' => 'Ticket', 'ChangeValidation' => 'Change'] as $class => $type) {
             $fk = self::LINKS[$type][2];
-            $rows = $DB->request([
+            $rows = $this->paged([
                 'SELECT'     => ['v.id', 'v.entities_id', "v.$fk", 'v.submission_date', 'v.itemtype_target', 'v.items_id_target', 'v.users_id_validate'],
                 'FROM'       => $class::getTable() . ' AS v',
                 'INNER JOIN' => [$type::getTable() . ' AS i' => ['ON' => ['i' => 'id', 'v' => $fk]]],
@@ -295,8 +325,7 @@ final class GlpiDirectory implements Directory
                     ['NOT' => ['v.submission_date' => null]],
                     ['NOT' => ['i.status' => [\CommonITILObject::SOLVED, \CommonITILObject::CLOSED]]],
                 ],
-                'LIMIT'      => self::MAX,
-            ]);
+            ], 'v.id');
             foreach ($rows as $row) {
                 $submitted = strtotime((string) $row['submission_date']);
                 if ($submitted === false) {
