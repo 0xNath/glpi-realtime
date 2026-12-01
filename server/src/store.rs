@@ -89,6 +89,10 @@ pub async fn subscriber(
                 .with_connection_config(|c| {
                     c.connection_timeout = std::time::Duration::from_secs(2);
                 })
+                // Messages waiting for the listener; beyond, the oldest are lost (lag).
+                .with_performance_config(|p| {
+                    p.broadcast_channel_capacity = cfg.pubsub_buffer.max(1);
+                })
                 .set_policy(reconnect_policy())
                 .build_subscriber_client()
         });
@@ -112,6 +116,105 @@ pub async fn subscriber(
             _ = tokio::time::sleep(delay) => {}
         }
         delay = (delay * 2).min(std::time::Duration::from_secs(5));
+    }
+}
+
+/// What a [`Listener`] hands to its loop.
+pub enum Received {
+    /// A text message published on the channel.
+    Message(String),
+    /// Messages may have been lost (the listener lagged behind a burst, or its subscriber
+    /// reconnected): re-read the state from Valkey, tell clients to resync.
+    Gap,
+    /// The subscriber is gone for good.
+    Closed,
+}
+
+/// One pub/sub channel, followed across Valkey reconnections. Valkey keeps nothing for
+/// an absent or slow subscriber: every possible loss is reported as [`Received::Gap`],
+/// counted and logged, never silent.
+pub struct Listener {
+    sub: fred::clients::SubscriberClient,
+    rx: tokio::sync::broadcast::Receiver<fred::types::Message>,
+    reconnect: tokio::sync::broadcast::Receiver<fred::types::config::Server>,
+    channel: String,
+    what: &'static str,
+}
+
+impl Listener {
+    /// Subscribes to `channel` once Valkey answers (see [`subscriber`]). None when the
+    /// server stops meanwhile or Valkey refuses the subscription.
+    pub async fn open(
+        cfg: &ValkeyConfig,
+        what: &'static str,
+        channel: String,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Option<Self> {
+        let sub = subscriber(cfg, what, stop).await?;
+        let rx = sub.message_rx();
+        let reconnect = sub.reconnect_rx();
+        if let Err(e) = sub.subscribe(channel.clone()).await {
+            tracing::warn!(what, error = %e, "subscriber disabled");
+            let _ = sub.quit().await;
+            return None;
+        }
+        Some(Self {
+            sub,
+            rx,
+            reconnect,
+            channel,
+            what,
+        })
+    }
+
+    pub async fn recv(&mut self) -> Received {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            tokio::select! {
+                m = self.rx.recv() => match m {
+                    Ok(m) => match m.value.convert::<String>() {
+                        Ok(text) => return Received::Message(text),
+                        Err(_) => continue,
+                    },
+                    Err(RecvError::Lagged(n)) => {
+                        metrics::counter!("rt_pubsub_lagged_total", "listener" => self.what)
+                            .increment(n);
+                        tracing::warn!(
+                            what = self.what,
+                            lost = n,
+                            "pub/sub listener lagged behind, messages lost: clients resync \
+                             (raise valkey.pubsub_buffer if this recurs)"
+                        );
+                        return Received::Gap;
+                    }
+                    Err(RecvError::Closed) => return self.closed(),
+                },
+                r = self.reconnect.recv() => match r {
+                    Ok(_) | Err(RecvError::Lagged(_)) => {
+                        // Subscribed again before anything is re-read, so that nothing
+                        // published from now on is missed (`manage_subscriptions` also
+                        // resubscribes; a second SUBSCRIBE is harmless).
+                        if let Err(e) = self.sub.subscribe(self.channel.clone()).await {
+                            tracing::warn!(what = self.what, error = %e, "cannot subscribe again");
+                        }
+                        metrics::counter!("rt_pubsub_reconnects_total", "listener" => self.what)
+                            .increment(1);
+                        tracing::info!(what = self.what, "subscriber reconnected: resync");
+                        return Received::Gap;
+                    }
+                    Err(RecvError::Closed) => return self.closed(),
+                },
+            }
+        }
+    }
+
+    fn closed(&self) -> Received {
+        tracing::error!(what = self.what, "pub/sub listener closed");
+        Received::Closed
+    }
+
+    pub async fn quit(self) {
+        let _ = self.sub.quit().await;
     }
 }
 

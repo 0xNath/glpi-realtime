@@ -45,11 +45,13 @@ const TEXT = register("list", {
     changed: (n: number) => `Éléments modifiés dans cette liste : ${n}`,
     refresh: "Actualiser",
     row: "Modifié depuis l'affichage de la liste",
+    stale: "Le temps réel a été interrompu : cette liste a peut-être changé.",
   },
   en: {
     changed: (n: number) => `Items changed in this list: ${n}`,
     refresh: "Refresh",
     row: "Changed since the list was displayed",
+    stale: "Live updates were interrupted: this list may have changed.",
   },
 });
 
@@ -80,6 +82,8 @@ export class ListPresence {
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** Followed rows that changed since the list was displayed. */
   private readonly changed = new Set<string>();
+  /** Changes may have been missed since the list was displayed (`resync`). */
+  private stale = false;
   private readonly reload: () => void;
 
   constructor(doc: Document, client: ListClient, grant: (items: string[]) => Promise<string[]>, lang: string, reload?: () => void) {
@@ -103,6 +107,13 @@ export class ListPresence {
       this.paint(m.room);
       this.banner();
     });
+    // Changes may have been missed (the server's link to GLPI's messages was cut): the
+    // banner says the list may be out of date, until it is displayed again.
+    client.on("resync", () => {
+      if (!this.keys) return;
+      this.stale = true;
+      this.banner();
+    });
   }
 
   private text() {
@@ -114,7 +125,7 @@ export class ListPresence {
     const table = this.doc.querySelector("table.search-results");
     if (!table) return;
     let el = this.doc.querySelector<HTMLElement>(".glpi-rt-list-changed");
-    if (!this.changed.size) return el?.remove();
+    if (!this.changed.size && !this.stale) return el?.remove();
     const t = this.text();
     if (!el) {
       el = h(
@@ -125,7 +136,7 @@ export class ListPresence {
       );
       (table.closest(".table-responsive") ?? table).before(el);
     }
-    el.querySelector(".glpi-rt-list-changed-text")!.textContent = t.changed(this.changed.size);
+    el.querySelector(".glpi-rt-list-changed-text")!.textContent = this.changed.size ? t.changed(this.changed.size) : t.stale;
   }
 
   /** The list changed (first display, page, sort, filter): follow its rows. */
@@ -153,6 +164,7 @@ export class ListPresence {
     this.keys = keys;
     // Another page, sort or filter: what changed concerned the rows that were shown.
     this.changed.clear();
+    this.stale = false;
     this.banner();
     const granted = rows.size ? await this.grant([...rows.keys()]).catch(() => []) : [];
     this.client.watch(granted);

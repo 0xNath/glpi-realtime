@@ -23,6 +23,8 @@ export type ServerMsg =
   | ({ v: 1; id?: number; t: "event"; room: string; by: Actor } & ItemEvent)
   | { v: 1; id?: number; t: "regrant"; room: string }
   | { v: 1; id?: number; t: "watching"; rooms: string[] }
+  /** Item events, list changes or notifications may have been missed: re-read them. */
+  | { v: 1; id?: number; t: "resync" }
   /** A followed list row changed (fields, status, actors, solution...): no content. */
   | { v: 1; id?: number; t: "changed"; room: string }
   /** Who edits the item's fields; null: nobody. */
