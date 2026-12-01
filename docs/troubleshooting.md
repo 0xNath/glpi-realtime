@@ -25,11 +25,11 @@ with the values of your installation.
 | **HTTPS** (HTTPS) | GLPI is served over plain HTTP | Serve it over HTTPS: the session cookie is `Secure`. |
 | **GLPI's URL** (URL de GLPI) | GLPI's URL setting differs from the address people use | Set the address shown in Setup > General > General setup, "URL of the application". |
 | **Plugin tables** (Tables du plugin) | The plugin's tables are missing | Run the upgrade: `deploy/install.sh` (or `bin/console plugin:install --force realtime`, then `plugin:activate`). |
-| **Notification purge task** (Tâche de purge des notifications) | Not registered, disabled, or never run | Run the upgrade; enable `inboxpurge` in Setup > Automatic actions; GLPI's cron (below). |
-| **Time-to-resolve alerts task** (Tâche des alertes d'échéance de résolution) | Not registered, or not run for 30 minutes | Run the upgrade; a system cron job running `php front/cron.php` every minute, the task in mode CLI. |
+| **Notification purge task** (Tâche de purge des notifications) | Not registered, disabled, or not run for 3 days | Run the upgrade; enable `inboxpurge` in Setup > Automatic actions; GLPI's cron (below). |
+| **Time-to-resolve alerts task** (Tâche des alertes d'échéance de résolution) | Not registered, or not run for 30 minutes; for information, disabled or run by GLPI's pages (mode GLPI) | Run the upgrade; enable `slaalert` in Setup > Automatic actions; a system cron job running `php front/cron.php` every minute, the task in mode CLI. |
 | **Browser client** (Client navigateur) | `public/realtime.js` is missing | Install a release archive, or build it (`cd client && npm ci && npm run build`) and run `deploy/install.sh`. |
 | **PHP opcache and upgrades** (Opcache PHP et mises à jour) | opcache never revalidates files | Reload PHP after each upgrade: `deploy/install.sh` with `RELOAD_PHP`. |
-| **Your WebSocket session** (Votre session WebSocket) | No token for your GLPI session, or Valkey lost it | Log out and in again once the Valkey checks pass; if it recurs, check `valkey_db` and `key_prefix`. |
+| **Your WebSocket session** (Votre session WebSocket) | No token for your GLPI session, or Valkey lost it | No token: log out and in again once the Valkey checks pass. Lost: reload the page; if it recurs, check `valkey_db` and `key_prefix`. |
 | **Valkey connection** (Connexion à Valkey) | No socket, refused, wrong password, or permission denied | See "Valkey" below: the socket path (`valkey_socket`), the socket's group, the ACL user and password. |
 | **Valkey version** (Version de Valkey) | Older than Valkey 9.0 (or Redis 7.4) | Upgrade it: presence needs hash field expiry (`HEXPIRE`). |
 | **Valkey permissions** (Droits sur Valkey) | The ACL refuses one of the plugin's commands | Allow the keys and channels of `key_prefix` (`deploy/examples/valkey.conf.example`). |
@@ -38,9 +38,10 @@ with the values of your installation.
 | **Session cookie name** (Nom du cookie de session) | The plugin and the server use different names | The same `cookie_name` in `config.toml` (`[security]`) and in the plugin's settings. |
 | **Allowed origin** (Origine autorisée) | The server refuses the address people use | Add it to `[security] allowed_origins` in `config.toml`, restart the server. |
 | **Item types** (Types d'éléments) | The server refuses item types enabled in GLPI | Remove `[security] allowed_itemtypes` (the server then follows GLPI), or add them. |
-| **Instant logout** (Déconnexion immédiate) | Keyspace notifications are off or not verifiable | `notify-keyspace-events Kgx` in `valkey.conf`; otherwise logouts take up to 15 s to close WebSockets. |
-| **Web server forwards /ws** (Le serveur web transmet /ws) | GLPI answers `/ws`, or the server is unreachable behind the proxy | See "Nothing real-time happens" below: the `/ws` location, the socket's group. |
+| **Instant logout** (Déconnexion immédiate) | Off in `config.toml` (`[revocation] keyspace_events = false`, the server's default), Valkey's `notify-keyspace-events` lacks `K`, `g` or `x`, or Valkey refuses `CONFIG GET` to the server (not verifiable) | `notify-keyspace-events Kgx` in `valkey.conf` and `[revocation] keyspace_events = true` in `config.toml`; otherwise logouts take up to `[revocation] sweep_interval_secs` (15 s) to close WebSockets. |
+| **Web server forwards /ws** (Le serveur web transmet /ws) | GLPI's URL is not set or does not answer from GLPI's machine, GLPI answers `/ws`, or the server is unreachable behind the proxy | Set GLPI's URL (Setup > General); see "Nothing real-time happens" below: the `/ws` location, the socket's group. |
 | **WebSocket upgrade** (Upgrade WebSocket) | The proxy drops the upgrade headers, or refuses the origin | nginx `proxy_http_version 1.1` and the `Upgrade`/`Connection` headers; `allowed_origins`. |
+| **WebSocket from this browser** (WebSocket depuis ce navigateur) | Configuration page only: the browser's WebSocket is refused or closed before the server greets it | If the checks above pass: the upgrade headers, `allowed_origins`, `cookie_name`; `journalctl -u glpi-realtime` says why. |
 
 ## Nothing real-time happens in the browser
 
@@ -49,10 +50,12 @@ with the values of your installation.
 | No bell, no presence bar | The plugin is not active, or PHP serves an old copy of it | Setup > Plugins: activate it. After an upgrade, see [below](#the-plugin-was-deactivated-after-an-upgrade). |
 | "Web server forwards /ws": HTTP 404 | The vhost has no `/ws` location: GLPI answers | Add it (README, "Web server"), reload the web server. |
 | HTTP 502, 503 or 504 on `/ws` | The web server cannot reach the server's socket | `systemctl status glpi-realtime`. The socket is `0660`: the web server's user must be in `[listen] group` (Debian: `www-data`, RHEL: `nginx`/`apache`). |
+| HTTP 503 on `/ws` from the server itself (its log: `handshake rejected`, `unavailable` or `instance_full`) | The server cannot reach Valkey, or has `[limits] max_connections` open | See "Valkey" below; or raise `max_connections` (25 000 by default), or add an instance. |
 | "WebSocket upgrade": HTTP 400 | The proxy does not pass the upgrade | nginx: `proxy_http_version 1.1`, `proxy_set_header Upgrade $http_upgrade`, `proxy_set_header Connection "upgrade"`. Apache ≥ 2.4.47: `upgrade=websocket` on the `ProxyPass`. |
 | HTTP 403 on the WebSocket | The browser's origin is not allowed | `[security] allowed_origins` in `config.toml` must hold GLPI's address exactly as browsers use it (`https://glpi.example.org`, with the port if not 443), then restart the server. Behind another proxy, it must pass `Host` (and `X-Forwarded-Proto`). |
 | HTTP 401 on the WebSocket | No session token for this GLPI session | Log out and in again (the token is issued at login). If it keeps happening: the plugin's `cookie_name` and `[security] cookie_name` differ, or GLPI and the server use different Valkey databases or prefixes (`valkey_db`, `key_prefix`). |
 | HTTP 429 | The web server's rate limit (nginx `limit_req` on `/ws`, or on `login.php`) | Raise its `burst`: every tab opens a WebSocket, and reconnects after a server restart. |
+| HTTP 429 from the server itself (its log: `user_full`) | The user has `[limits] max_connections_per_user` tabs connected (10 by default) | Close tabs, or raise the limit. |
 | Works over HTTPS only | By design: the session cookie is `Secure` | Serve GLPI over HTTPS. |
 
 ## Valkey

@@ -5,6 +5,11 @@ Server and plugin share one version number. Upgrades never change your configura
 
 ## Unreleased
 
+- Docs: the README lists every setting of `deploy/install.sh` and every plugin setting
+  (`valkey_timeout` included); troubleshooting covers the configuration page's browser
+  check, HTTP 429 and 503 refused by the server itself, and when each check fails; the
+  security model says how CSRF is checked on GLPI 11. Tests now catch docs that name a
+  setting, command or metric that does not exist, or leave one out.
 - Bell: a ticket, change or problem put in the trash by an update that also removes
   actors (one API call, for instance) now leaves every bell; only the removed actors'
   notifications about it went.

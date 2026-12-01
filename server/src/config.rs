@@ -475,6 +475,42 @@ mod tests {
         }
     }
 
+    /// The values config.toml.example sets are the defaults (users read defaults there),
+    /// except those it sets on purpose, listed here.
+    #[test]
+    fn the_example_shows_the_defaults() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../deploy/examples/config.toml.example"
+        );
+        let example = Config::load(Some(Path::new(path))).expect("the example loads");
+        let example = serde_json::to_value(example).unwrap();
+        let defaults = serde_json::to_value(Config::default()).unwrap();
+        // Set on purpose: the web server's group, GLPI's address, instant revocation.
+        let chosen = [
+            "listen.group",
+            "security.allowed_origins",
+            "revocation.keyspace_events",
+        ];
+        for (section, fields) in defaults.as_object().unwrap() {
+            for (key, default) in fields.as_object().unwrap() {
+                let name = format!("{section}.{key}");
+                if chosen.contains(&name.as_str()) {
+                    assert_ne!(
+                        &example[section][key], default,
+                        "{name} is listed as chosen"
+                    );
+                    continue;
+                }
+                // Commented out in the example: not set, so the default.
+                assert_eq!(
+                    &example[section][key], default,
+                    "config.toml.example sets {name} to something else than its default"
+                );
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

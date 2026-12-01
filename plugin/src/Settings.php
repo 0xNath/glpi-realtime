@@ -12,7 +12,11 @@ final class Settings
 {
     public const CONTEXT = 'plugin:realtime';
 
-    /** Must match the Rust server configuration (valkey.*, security.cookie_name). */
+    /**
+     * Must match the server's config.toml where they overlap: valkey_socket/valkey_db/
+     * valkey_username/valkey_password with [valkey] url/db/username/password, key_prefix
+     * with [valkey] key_prefix, cookie_name with [security] cookie_name.
+     */
     public const DEFAULTS = [
         'valkey_socket'      => '/run/valkey/valkey.sock',
         'valkey_db'          => '6',
@@ -28,8 +32,9 @@ final class Settings
         'valkey_timeout'     => '0.05',
         // Items with presence and the single editor of their fields (any GLPI item with a
         // standard form, custom assets included); tickets, changes and problems also get
-        // the live timeline, drafts and notifications. The server must allow the same
-        // ([security] allowed_itemtypes). Upgrades keep the list an install already has.
+        // the live timeline, drafts and notifications. The server follows this list (a room
+        // needs a grant GLPI wrote; [security] allowed_itemtypes, when set, only restricts
+        // it). Upgrades keep the list an install already has.
         'enabled_itemtypes'  => '["Ticket","Change","Problem","Project","ProjectTask","Computer","Monitor","NetworkEquipment","Peripheral","Phone","Printer"]',
     ];
 

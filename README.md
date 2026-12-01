@@ -123,9 +123,12 @@ with the checks of step 6 (errors are expected on a first install, before steps 
 | `GLPI_DIR` | `/var/www/glpi` | GLPI's directory (holds `bin/console`) |
 | `PHP` | `php` | PHP command line, e.g. `php8.4` |
 | `RELOAD_PHP` | — | reloads GLPI's PHP after the copy, e.g. `systemctl reload php8.4-fpm` or `systemctl reload apache2` (mod_php); without it the script waits 65 s for PHP's opcache to see the new files |
+| `OPCACHE_WAIT` | `65` | seconds waited without `RELOAD_PHP` (`opcache.revalidate_freq` + 5; `0` when opcache revalidates on every request) |
 | `PREFIX` | `/usr/local` | the binary goes to `$PREFIX/bin` |
+| `CONFIG` | `/etc/glpi-realtime/config.toml` | only read: the new binary must accept it before it replaces the old one |
 | `GLPI_USER` | owner of `$GLPI_DIR/files` | user running GLPI's console |
-| `SERVICE` | `glpi-realtime` | systemd unit restarted |
+| `SERVICE` | `glpi-realtime` | systemd unit restarted (`""`: none) |
+| `SKIP_PLUGIN_UPGRADE` | `0` | `1`: copy the plugin files only, without GLPI's plugin install/upgrade (and without the checks) |
 | `CHECK` | `1` | `0`: skip the final checks |
 
 ### 3. Server: user, configuration, service (once)
@@ -333,7 +336,10 @@ each value can be overridden with `GLPI_RT_<SECTION>__<KEY>`. Plugin: **Setup > 
 Realtime**, "Settings" (item types; Valkey socket or host, database, user, password; key
 prefix, cookie name, WebSocket path), checked before they are saved; Valkey, key prefix
 and cookie name must match the server. (Scripts: `bin/console config:set
---context=plugin:realtime <name> <value>`.)
+--context=plugin:realtime <name> <value>`, with the names `enabled_itemtypes` (a JSON
+list), `valkey_socket`, `valkey_db`, `valkey_username`, `valkey_password`, `key_prefix`,
+`cookie_name`, `ws_path`; and `valkey_timeout`, only there: how long GLPI waits for Valkey
+on each call, in seconds, `0.05` by default.)
 
 ### Item types
 
