@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { availableParallelism } from "node:os";
 
 import { defineConfig } from "@playwright/test";
 import { config as loadEnv } from "dotenv";
@@ -17,7 +18,9 @@ export default defineConfig({
   testDir: "./tests",
   timeout: 60_000,
   expect: { timeout: 10_000 },
-  workers: ownItems ? 3 : 1,
+  // Each test drives two or three Chromium sessions against one GLPI container: more
+  // workers than half the CPUs only slow every test down (4 CPUs: 2 workers).
+  workers: ownItems ? Math.max(1, Math.min(3, Math.floor(availableParallelism() / 2))) : 1,
   fullyParallel: ownItems,
   // The lock of the tests that run alone (tests/helpers.ts, `exclusive`).
   globalSetup: "./global-setup.ts",
