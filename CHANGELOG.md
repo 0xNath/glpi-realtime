@@ -3,7 +3,9 @@
 Server and plugin share one version number. Upgrades never change your configuration:
 "Configuration" lists what to edit yourself.
 
-## Unreleased
+## 0.9.1
+
+Nothing to edit.
 
 - Bell: in GLPI's header also when the global search is off (left of the user menu, with
   either menu layout); it was floating at the bottom right.

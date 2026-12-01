@@ -306,6 +306,23 @@ test("global search off, horizontal menu: in the header, left of the user menu s
   assert.equal(root.nextElementSibling?.classList.contains("user-wrap"), true, "just before the user menu of large screens");
 });
 
+test("global search off, horizontal menu, small screen: left of the user menu shown, before the menu", async () => {
+  // Below GLPI's lg breakpoint, the user menu of large screens is hidden (d-none d-lg-block).
+  const { document } = page(`<!doctype html><html lang="en"><head></head><body class="horizontal-layout"><div class="page">
+    <header class="navbar-dark"><div class="hdr"><a class="navbar-brand"></a>
+    <div class="d-lg-none user-small"><div class="btn-group"><div class="navbar-nav user-menu"></div></div></div>
+    <nav id="navbar-menu" class="collapse navbar-collapse"></nav>
+    <div class="ms-md-4 d-none d-lg-block user-wrap"><div class="btn-group"><div class="navbar-nav user-menu"></div></div></div></div></header>
+    <main>x</main></div></body></html>`);
+  // The test DOM computes no style: what a browser below 992px would.
+  (document.defaultView as unknown as { getComputedStyle: (e: Element) => { display: string } }).getComputedStyle = (e) => ({ display: e.classList.contains("user-wrap") ? "none" : "block" });
+  const fake = fakeApi(list([item({})]));
+  new Bell({ doc: document, ctl: new InboxController(fake.api), api: fake.api, t: en, rootDoc: "", ring: () => {}, go: () => {} });
+  const root = document.querySelector(".glpi-rt-bell")!;
+  assert.equal(root.classList.contains("is-docked"), true);
+  assert.equal(root.nextElementSibling?.classList.contains("user-small"), true, "just before the user menu shown, not after the menu");
+});
+
 test("no GLPI header: floating; minimized, remembered", async () => {
   const { ctl, $ } = bell(list([item({})]));
   await ctl.load();
