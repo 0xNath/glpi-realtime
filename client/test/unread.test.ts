@@ -48,6 +48,11 @@ test("timeline: approvals by their action; nothing listed or broken data: nothin
   assert.equal(markTimeline(itemPage(entry("ITILFollowup", 1), { not: "a list" })).length, 0);
   const evil = itemPage(entry("ITILFollowup", 1), ['ITILFollowup"]:1', "ITILFollowup:1:x\"]"]);
   assert.equal(markTimeline(evil).length, 0, "keys are checked before reaching a selector");
+  const garbled = page(`<!doctype html><html lang="en"><head></head><body>
+    <span hidden data-glpi-realtime-unread='["ITILFollowup:1"'></span>
+    <div class="itil-timeline">${entry("ITILFollowup", 1)}</div></body></html>`).document;
+  assert.equal(markTimeline(garbled).length, 0, "attribute that is not JSON: nothing drawn, no exception");
+  assert.equal(garbled.querySelectorAll(".glpi-rt-unread, .glpi-rt-unread-line").length, 0);
 });
 
 function listPage() {

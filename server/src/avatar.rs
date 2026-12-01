@@ -210,4 +210,44 @@ mod tests {
         assert!(Avatar::from_json("not json").is_none());
         assert!(Avatar::from_json("[]").is_none());
     }
+
+    /// An `anon` deserialized straight from a published batch (Valkey is a trust
+    /// boundary) is validated again before it reaches anyone.
+    #[test]
+    fn anon_from_a_batch_is_cleaned() {
+        let raw: Anon = serde_json::from_str(
+            r##"{"name":"Helpdesk user","avatar":{"picture":"https://evil.example/x.png","initials":"<i>HE</i>","color":"red;x:y"}}"##,
+        )
+        .unwrap();
+        assert_eq!(
+            raw.avatar.as_ref().unwrap().picture,
+            "https://evil.example/x.png",
+            "serde alone checks nothing"
+        );
+        let a = raw.clean().unwrap();
+        assert_eq!(a.name, "Helpdesk user");
+        let av = a.avatar.unwrap();
+        assert_eq!(
+            (av.picture.as_str(), av.initials.as_str(), av.color.as_str()),
+            ("", "iHEi", "")
+        );
+        let long: Anon =
+            serde_json::from_value(serde_json::json!({"name": "x".repeat(1000)})).unwrap();
+        assert_eq!(long.clean().unwrap().name.len(), 255, "name capped");
+        // An avatar with nothing left to draw is dropped, the name stays.
+        let empty: Anon = serde_json::from_str(
+            r##"{"name":"H","avatar":{"picture":"//evil/x","initials":"!"}}"##,
+        )
+        .unwrap();
+        assert_eq!(empty.clean().unwrap().avatar, None);
+    }
+
+    #[test]
+    fn frames_that_are_not_json_pass_unchanged() {
+        let text = r#"{"anon": not json"#;
+        assert!(matches!(
+            anonymize(text, true),
+            std::borrow::Cow::Borrowed(t) if t == text
+        ));
+    }
 }
