@@ -221,6 +221,11 @@ pub enum ServerMsg {
     Regrant {
         room: String,
     },
+    /// Item events, list changes or notifications from GLPI may have been lost (the
+    /// server's link to Valkey was cut, or it fell behind a burst): what the page shows
+    /// of its items, its list and the bell may be out of date. Presence, locks and drafts
+    /// are sent again by the server.
+    Resync {},
     /// Reply to `watch`: the items whose presence is now followed.
     Watching {
         rooms: Vec<String>,

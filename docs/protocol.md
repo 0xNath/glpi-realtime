@@ -58,6 +58,7 @@ grant is gone, removes the connection from the room and answers `forbidden`.
 | `draft` | `room`, `kind`, `draft{writer,html,private,updated}` or `null` | to followers, on each change |
 | `draft_info` | `room`, `kind`, `writer` or `null`, `private`, `updated`, `away` | to members allowed to follow it, after `subscribed` and on change |
 | `notification` | `nid`, `kind`, `room`, `by{id,name}`, `alert` | the user's notifications changed |
+| `resync` | — | events, list changes or notifications may have been lost (see [Lost messages](#lost-messages)) |
 
 Self-service sessions of entities that anonymize support agents receive agents' names
 and avatars anonymized in every frame (see the security model).
@@ -128,6 +129,25 @@ on no event for that room. The client calls `ajax/grant.php` (GLPI rewrites the 
 deletes it if `READ` is now refused) and sends `sub` again: `subscribed`, or `forbidden`
 and the connection leaves the room. Without a new `sub` within
 `events.regrant_timeout_secs` (30 s), the server sends `unsubscribed{reason: forbidden}`.
+
+### Lost messages
+
+Valkey's pub/sub keeps nothing: what the plugin (or another server instance) publishes
+while a server's subscriber reconnects to Valkey is lost, and so is what overflows a
+subscriber's buffer when the server falls behind a burst (`valkey.pubsub_buffer`
+messages, 4096 by default). The server notices both (metrics `rt_pubsub_reconnects_total`
+and `rt_pubsub_lagged_total`, a log line) and, once subscribed again:
+
+- reads presence, locks and drafts of its rooms again from Valkey and sends what changed
+  (`presence`, `lock`, `draft` / `draft_info`);
+- sends `resync` to every connection: item events, list changes and notifications cannot
+  be replayed. The client shows the "Refresh" banner on the items it displays (whatever
+  it already listed stays), marks a list page as possibly out of date, and reloads the
+  bell;
+- reads each connection's grants again: a grant GLPI deleted meanwhile (a `regrant` that
+  was lost) is handled as a `regrant`.
+
+A client that does not know `resync` ignores it (unknown types are ignored).
 
 ## Single editor
 

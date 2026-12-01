@@ -3,6 +3,22 @@
 Server and plugin share one version number. Upgrades never change your configuration:
 "Configuration" lists what to edit yourself.
 
+## Unreleased
+
+Nothing to edit.
+
+- Changes are no longer lost silently when the server's link to Valkey is cut (Valkey
+  restarted, network) or when it falls behind a burst (a mass update, a mail collector
+  run): Valkey's pub/sub keeps nothing for an absent or slow subscriber, and these
+  messages were dropped without a trace. The server now notices it, logs it, counts it
+  (metrics `rt_pubsub_lagged_total`, `rt_pubsub_reconnects_total`, alert
+  `GlpiRealtimePubsubLagged` in the example rules), re-reads presence, locks and drafts
+  from Valkey, and re-reads each connection's grants (a lost `regrant` is applied). Items
+  and lists on screen show "Live updates were interrupted: ... may have changed" with
+  *Refresh*, and the bell reloads. Protocol: new server message `resync`.
+- Configuration (optional): `[valkey] pubsub_buffer`, messages waiting for the server
+  before the oldest are lost (4096; it was fred's default of 32).
+
 ## 0.9.1
 
 Nothing to edit.

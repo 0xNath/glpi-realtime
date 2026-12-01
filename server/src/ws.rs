@@ -219,7 +219,10 @@ impl Connection {
             end = tokio::select! {
                 biased;
                 _ = close_rx.changed() => Some(End::Bye(close_rx.borrow().unwrap_or(ByeReason::Shutdown))),
-                Some(d) = ev_rx.recv() => self.deliver(&tx, d),
+                Some(d) = ev_rx.recv() => match d {
+                    Delivery::Resync => self.resync(&tx).await,
+                    d => self.deliver(&tx, d),
+                },
                 _ = sleep_until(stale_deadline) => self.expire_stale(&tx).await,
                 _ = ping.tick() => {
                     if last_seen.elapsed() > idle {
@@ -692,6 +695,53 @@ impl Connection {
         }
     }
 
+    /// No more events for `room` until GLPI rewrote our grant and the browser subscribes
+    /// again (or the deadline passes, see `expire_stale`).
+    fn regrant(&mut self, tx: &mpsc::Sender<Message>, room: &Room) -> Option<End> {
+        let j = self.rooms.get_mut(room)?;
+        let timeout = Duration::from_secs(self.app.cfg.events.regrant_timeout_secs);
+        j.stale_until = Some(Instant::now() + timeout);
+        reply(
+            tx,
+            &ServerMsg::Regrant {
+                room: room.to_string(),
+            },
+            None,
+        )
+    }
+
+    /// Messages from GLPI may have been lost (Valkey pub/sub, see `events::Hub::resync`):
+    /// the browser re-reads what it shows, and our grants are read again, so that a
+    /// regrant published meanwhile is not missed (GLPI deleted the grant).
+    async fn resync(&mut self, tx: &mpsc::Sender<Message>) -> Option<End> {
+        if let Some(end) = reply(tx, &ServerMsg::Resync {}, None) {
+            return Some(end);
+        }
+        let rooms: Vec<Room> = self
+            .rooms
+            .iter()
+            .filter(|(_, j)| j.stale_until.is_none())
+            .map(|(r, _)| r.clone())
+            .collect();
+        for room in rooms {
+            match self.app.store.grant(&self.hash, &room).await {
+                Ok(Some(g)) if g.has("read") => {
+                    if let Some(j) = self.rooms.get_mut(&room) {
+                        j.grant = g;
+                    }
+                }
+                Ok(_) => {
+                    if let Some(end) = self.regrant(tx, &room) {
+                        return Some(end);
+                    }
+                }
+                // Valkey unavailable: the grant is kept; the next resync reads it again.
+                Err(_) => {}
+            }
+        }
+        None
+    }
+
     /// Something from the hub: item events (filtered with our grant) or a notification.
     fn deliver(&mut self, tx: &mpsc::Sender<Message>, d: Delivery) -> Option<End> {
         let (room, batch) = match d {
@@ -709,6 +759,7 @@ impl Connection {
                 };
             }
             Delivery::Room(room, batch) => (room, batch),
+            Delivery::Resync => return None, // async: see `resync`
         };
         let Some(j) = self.rooms.get_mut(&room) else {
             return None; // left meanwhile
@@ -717,15 +768,7 @@ impl Connection {
         let regrant =
             batch.regrant && (batch.sessions.is_empty() || batch.sessions.contains(&self.hash));
         if regrant && j.stale_until.is_none() {
-            let timeout = Duration::from_secs(self.app.cfg.events.regrant_timeout_secs);
-            j.stale_until = Some(Instant::now() + timeout);
-            return reply(
-                tx,
-                &ServerMsg::Regrant {
-                    room: room.to_string(),
-                },
-                None,
-            );
+            return self.regrant(tx, &room);
         }
         if j.stale_until.is_some() {
             return None;

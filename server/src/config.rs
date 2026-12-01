@@ -72,6 +72,9 @@ pub struct ValkeyConfig {
     /// Valkey ACL user and password (`AUTH`), when Valkey requires them.
     pub username: Option<String>,
     pub password: Option<String>,
+    /// Pub/sub messages a listener may have pending; beyond, the oldest are lost and
+    /// clients are told to resync.
+    pub pubsub_buffer: usize,
 }
 
 impl Default for ValkeyConfig {
@@ -83,6 +86,7 @@ impl Default for ValkeyConfig {
             key_prefix: "rt:".into(),
             username: None,
             password: None,
+            pubsub_buffer: 4096,
         }
     }
 }

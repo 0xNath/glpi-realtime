@@ -50,3 +50,12 @@ groups:
         annotations:
           summary: "glpi-realtime on {{ $labels.instance }} rejects events from Valkey"
           description: "Check that the plugin and the server are the same version (deploy/install.sh installs both)."
+
+      # The server fell behind a burst of messages from Valkey: some were lost, and the
+      # browsers were told their pages may be out of date ("Refresh").
+      - alert: GlpiRealtimePubsubLagged
+        expr: sum by (instance) (increase(rt_pubsub_lagged_total[1h])) > 0
+        labels: { severity: info }
+        annotations:
+          summary: "glpi-realtime on {{ $labels.instance }} lost messages from Valkey"
+          description: "It fell behind a burst; browsers were told to refresh. If this recurs, raise [valkey] pubsub_buffer in config.toml."

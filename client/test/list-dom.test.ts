@@ -101,6 +101,23 @@ test("in French", async () => {
   assert.equal(bannerText(), "Éléments modifiés dans cette liste : 2");
 });
 
+test("resync: the list may be out of date, until it is displayed again", async () => {
+  const { document, list, emit, rowOf, bannerText, reloads } = setup([1, 2]);
+  emit("resync", {});
+  assert.equal(bannerText(), null, "nothing followed yet");
+  await scanned(list);
+  emit("resync", {});
+  assert.equal(bannerText(), "Live updates were interrupted: this list may have changed.");
+  emit("changed", { room: "Ticket:1" });
+  assert.equal(bannerText(), "Items changed in this list: 1", "known changes say more");
+  (document.querySelector(".glpi-rt-list-changed button") as HTMLElement).click();
+  assert.equal(reloads(), 1);
+  // GLPI shows another page: afresh.
+  rowOf(1).remove();
+  await scanned(list);
+  assert.equal(bannerText(), null);
+});
+
 test("who is on each row: GLPI's pictures or initials, inactive ones dimmed, +N beyond three, updated in place", async () => {
   const { emit, list, rowOf, document } = setup([1, 2]);
   await scanned(list);
