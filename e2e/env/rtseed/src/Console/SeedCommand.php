@@ -96,7 +96,7 @@ final class SeedCommand extends AbstractCommand
             'assign_ticket'   => [Ticket::class, 'glpi-realtime e2e: assign to me'],
             // Assigned to rt-alice, so that she may solve it.
             'solution_ticket' => [Ticket::class, 'glpi-realtime e2e: one solution', ['_users_id_assign' => $alice]],
-            // Assigned to rt-alice, due in 30 minutes: her bell warns her (slaalert task).
+            // Assigned to rt-alice, due in 30 minutes when seeded: her bell warns her (slaalert task).
             'sla_ticket'      => [Ticket::class, 'glpi-realtime e2e: due soon', ['_users_id_assign' => $alice]],
             'change'          => [Change::class, 'glpi-realtime e2e change'],
             'problem'         => [Problem::class, 'glpi-realtime e2e problem'],
@@ -114,7 +114,10 @@ final class SeedCommand extends AbstractCommand
                 throw new \RuntimeException("Cannot create the $key");
             }
             if ($key === 'sla_ticket') {
-                // GLPI ignores a time to resolve given at creation without an SLA: set after.
+                // GLPI ignores a time to resolve given at creation without an SLA: set after
+                // (the state its form leaves, which needs a session with the SLM right). The
+                // slaalert task, run once by up.sh, alerts rt-alice; nothing runs it again
+                // (plugins:rtseed:freeze), so her alert stays "soon" once this time has passed.
                 global $DB;
                 $DB->update(Ticket::getTable(), ['time_to_resolve' => date('Y-m-d H:i:s', time() + 1800)], ['id' => $id]);
             }

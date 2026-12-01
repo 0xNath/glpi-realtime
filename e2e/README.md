@@ -13,7 +13,10 @@ socket and MariaDB. It installs the plugin with `deploy/install.sh` from a relea
 layout, as users do, creates the accounts below (Alice Martin, Bob Durand, Carol Petit)
 and the test items with random passwords (test-only plugin `env/rtseed`), runs
 `plugins:realtime:check` (fails on errors) and writes the settings to
-`../.e2e.local.env`. Every run starts from scratch.
+`../.e2e.local.env`. Every run starts from scratch. Time then stands still: no cron runs
+in the container (`GLPI_CRONTAB_ENABLED=0`) and GLPI's automatic actions are disabled
+(`plugins:rtseed:freeze`), but the plugin's `slaalert` and rtseed's `rttouch`, which
+`up.sh` runs once itself; the environment gives the same results hours later.
 
 ```bash
 env/up.sh                                    # GLPI_VERSION=11.0 env/up.sh

@@ -33,6 +33,9 @@ services:
       GLPI_DB_NAME: glpi
       GLPI_DB_USER: glpi
       GLPI_DB_PASSWORD: glpi
+      # No cron in the container (the image runs front/cron.php every minute otherwise):
+      # up.sh runs the automatic actions the tests need, once (see plugins:rtseed:freeze).
+      GLPI_CRONTAB_ENABLED: "0"
     depends_on: [db, valkey]
     ports: ["127.0.0.1:8443:8443"]
     volumes: [valkey-run:/run/valkey]
