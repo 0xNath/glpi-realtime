@@ -317,7 +317,7 @@ impl Drafts {
     }
 
     /// Content to the local watchers allowed to see it; who writes to every member
-    /// (connections filter it with their grant, see ws.rs).
+    /// (connections filter it with their grant, see `ws::rooms`).
     async fn push(&self, room: &Room, kind: Kind) {
         let Ok(draft) = self.get(room, kind).await else {
             return;
