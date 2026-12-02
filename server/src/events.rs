@@ -477,7 +477,7 @@ impl Hub {
     }
 
     /// Events, list changes or notifications may have been lost: every local connection
-    /// is told to `resync` (see ws.rs: it also re-reads its grants).
+    /// is told to `resync` (see `ws::rooms`: it also re-reads its grants).
     pub fn resync(&self) {
         let targets: Vec<(Uuid, mpsc::Sender<Delivery>)> = self
             .users
