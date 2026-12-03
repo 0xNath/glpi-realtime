@@ -13,6 +13,11 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
+- Recovery AJAX calls to GLPI after a server or Valkey restart (`resync` / reconnection
+  bell reloads on `ajax/inbox.php`, `regrant` on `ajax/grant.php`, session refreshes on
+  `ajax/session.php`) are spread with bounded random jitter (up to 5 s for the bell, up
+  to 3 s for regrant and session refresh) so thousands of tabs do not hit PHP-FPM and
+  MariaDB at once. Initial page load and live notifications are not delayed.
 - A tab whose own connection dropped (network, server restart) now says so once
   reconnected: items show "Live updates were interrupted: ... may have changed" with
   *Refresh*, lists are marked, the bell reloads, as when the server loses messages.
