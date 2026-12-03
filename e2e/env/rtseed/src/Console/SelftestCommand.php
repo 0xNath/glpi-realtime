@@ -200,6 +200,49 @@ final class SelftestCommand extends AbstractCommand
             $_SESSION['glpiactiveprofile'] = ['id' => $with, 'interface' => 'central'];
             $this->check(Access::allowed(), 'access: ... (with it)');
             Access::reset();
+
+            // --- Daily purge (inboxpurge): what goes, what stays -------------------------------
+            $_SESSION = $session;
+            $t = $tickets[] = $this->ticket('purge');
+            $ago = static fn(int $days): string => date('Y-m-d H:i:s', time() - $days * DAY_TIMESTAMP - 60);
+            $row = function (int $uid, int $read, string $created, string $modified) use ($t): int {
+                global $DB;
+                $DB->insert(Inbox::TABLE, ['users_id' => $uid, 'actor_users_id' => 0, 'itemtype' => 'Ticket', 'items_id' => $t, 'event' => Inbox::COMMENTED, 'channel' => 'direct', 'detail' => '', 'is_read' => $read, 'date_creation' => $created, 'date_mod' => $modified]);
+                return (int) $DB->insertId();
+            };
+            $DB->insert('glpi_users', ['name' => 'rt-selftest-purge-inactive', 'is_active' => 0]);
+            $gone = $users[] = (int) $DB->insertId();
+            $DB->insert('glpi_users', ['name' => 'rt-selftest-purge-deleted', 'is_active' => 1, 'is_deleted' => 1]);
+            $deleted = $users[] = (int) $DB->insertId();
+            $rows = [
+                'read 31 days ago'                  => [$row($alice, 1, $ago(40), $ago(31)), false],
+                'read 29 days ago'                  => [$row($alice, 1, $ago(40), $ago(29)), true],
+                'unread, written 181 days ago'      => [$row($alice, 0, $ago(181), $ago(181)), false],
+                'unread, written 179 days ago'      => [$row($alice, 0, $ago(179), $ago(179)), true],
+                'unread, of an inactive user'       => [$row($gone, 0, $ago(0), $ago(0)), false],
+                'unread, of a deleted user'         => [$row($deleted, 0, $ago(0), $ago(0)), false],
+                'unread, of an active user, recent' => [$row($carol, 0, $ago(0), $ago(0)), true],
+            ];
+            $visit = function (int $uid, string $at) use ($t): int {
+                global $DB;
+                $DB->insert(Reads::TABLE, ['users_id' => $uid, 'itemtype' => 'Ticket', 'items_id' => $t, 'date_read' => $at]);
+                return (int) $DB->insertId();
+            };
+            $visits = [
+                'visit 181 days ago' => [$visit($alice, $ago(Reads::KEEP_DAYS + 1)), false],
+                'visit 179 days ago' => [$visit($carol, $ago(Reads::KEEP_DAYS - 1)), true],
+            ];
+            $cron = new \CronTask();
+            $this->check($cron->getFromDBbyName(Inbox::class, 'inboxpurge'), 'purge: the inboxpurge task is registered');
+            $cron->fields['param'] = 30; // days a read notification is kept (the default)
+            $this->check(Inbox::cronInboxpurge($cron) === 1, 'purge: the task reports it ran');
+            $left = static fn(string $table, int $id): bool => count($DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => ['id' => $id]])) === 1;
+            foreach ($rows as $label => [$id, $kept]) {
+                $this->check($left(Inbox::TABLE, $id) === $kept, "purge: notification $label " . ($kept ? 'kept' : 'purged'));
+            }
+            foreach ($visits as $label => [$id, $kept]) {
+                $this->check($left(Reads::TABLE, $id) === $kept, "purge: $label " . ($kept ? 'kept' : 'purged'));
+            }
         } finally {
             $_SESSION = $session;
             foreach ($profiles as $p) {
@@ -228,6 +271,7 @@ final class SelftestCommand extends AbstractCommand
                 $DB->delete('glpi_ticketvalidations', ['tickets_id' => $t]);
                 $DB->delete('glpi_itilfollowups', ['itemtype' => 'Ticket', 'items_id' => $t]);
                 $DB->delete(Inbox::TABLE, ['itemtype' => 'Ticket', 'items_id' => $t]);
+                $DB->delete(Reads::TABLE, ['itemtype' => 'Ticket', 'items_id' => $t]);
                 $DB->delete('glpi_tickets', ['id' => $t]);
             }
         }

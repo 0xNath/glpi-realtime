@@ -48,6 +48,42 @@ test("a notification can be marked read and unread", async ({ browser, item }) =
 });
 
 test.describe(() => {
+  // Every unread notification of rt-alice: other tests read hers meanwhile.
+  test.use({ exclusive: true });
+
+  test("mark all as read: the tab shown only, then every tab", async ({ browser, item }) => {
+    test.skip(!ownItems, "marks every notification of rt-alice read: the disposable environment only");
+    const mine = await item("aliceNotifiedTicket"); // assigned to her: "mine"
+    const other = await item("notifiedTicket"); // unassigned, she observes it: "new"
+    const alice = await login(browser, "alice");
+    const panel = await openBell(alice.page);
+    const row = (t: { room: string }) => panel.locator(`.glpi-rt-n[data-key="${t.room}"]`);
+    const tab = (name: string) => panel.locator(`.glpi-rt-tab[data-tab="${name}"]`);
+    const markAll = panel.getByRole("button", { name: /(mark all as read|tout marquer comme lu)/i });
+
+    await tab("mine").click();
+    await expect(row(mine)).toHaveClass(/is-unread/);
+    await expect(row(other)).toHaveCount(0);
+    // The answer is the list after the change, as the server stored it.
+    const unreadOf = (list: { items: { key: string; is_read: boolean }[] }, t: { room: string }) =>
+      list.items.filter((i) => i.key === t.room && !i.is_read).length;
+    let list = await posted(alice.page, "inbox.php", () => markAll.click());
+    expect(unreadOf(list, mine), "mine: read").toBe(0);
+    expect(unreadOf(list, other), "new: left unread").toBeGreaterThan(0);
+    await expect(row(mine)).not.toHaveClass(/is-unread/);
+    await tab("new").click();
+    await expect(row(other)).toHaveClass(/is-unread/);
+
+    await tab("all").click();
+    await expect(row(other)).toHaveClass(/is-unread/);
+    list = await posted(alice.page, "inbox.php", () => markAll.click());
+    expect(list.items.filter((i: { is_read: boolean }) => !i.is_read), "all: every notification read").toEqual([]);
+    await expect(row(other)).not.toHaveClass(/is-unread/);
+    await expect(panel.locator(".glpi-rt-n.is-unread")).toHaveCount(0);
+  });
+});
+
+test.describe(() => {
   // rt-alice's preferences: the same test repeated elsewhere would change them meanwhile.
   test.use({ exclusive: true });
 
