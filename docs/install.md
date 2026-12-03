@@ -7,6 +7,24 @@ Redis ≥ 7.4), systemd, nginx or Apache httpd ≥ 2.4.47, HTTPS. Linux on x86_6
 The project never writes configuration: the files of steps 3 to 5 are yours, set up once
 from `deploy/examples/`, and upgrades never touch them.
 
+## Quick start (try it first)
+
+To test glpi-realtime in a few minutes without touching an existing host, use the
+[container stack](#with-containers) (`deploy/examples/compose.yaml`, which runs GLPI 12,
+glpi-realtime, Valkey 9.0, MariaDB and Caddy):
+
+```bash
+mkdir -p plugins && tar xjf glpi-plugin-realtime-<version>.tar.bz2 -C plugins
+cp deploy/examples/compose.yaml . && cp deploy/examples/Caddyfile.example Caddyfile
+# Set GLPI_HOST and GLPI_DB_PASSWORD in .env (or your environment), then:
+docker compose up -d
+```
+
+Once GLPI is up, install and activate the plugin inside the `glpi` container (see the
+header of [`deploy/examples/compose.yaml`](../deploy/examples/compose.yaml)) and check
+everything in **Setup > Plugins > Realtime**. For a host installation on Debian, Ubuntu or
+RHEL, the [`.deb` and `.rpm` packages](#with-packages-deb-rpm) replace step 3 below.
+
 ## 1. Download a release
 
 From [Releases](https://github.com/0xNath/glpi-realtime/releases):
@@ -75,6 +93,12 @@ sudo systemctl daemon-reload && sudo systemctl enable --now glpi-realtime
   the loopback.
 
 ## 4. Valkey (once)
+
+Presence relies on hash field expiry (`HEXPIRE`), which requires **Valkey ≥ 9.0** or
+**Redis ≥ 7.4**. Stable distribution repositories often ship older versions (for instance
+Redis 7.0 on Debian 12 / Ubuntu 24.04, or Redis 6.2 on RHEL 9): if yours does, run the
+official `docker.io/valkey/valkey:9.0` container (binding a local unix socket) or install
+from upstream Valkey/Redis packages.
 
 Start from [`deploy/examples/valkey.conf.example`](../deploy/examples/valkey.conf.example):
 
