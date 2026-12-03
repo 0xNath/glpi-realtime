@@ -26,8 +26,10 @@ export function others(users: PresenceUser[], selfId: number | undefined): Prese
 
 export function initials(name: string): string {
   const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  const letters = words.length >= 2 ? words[0][0] + words[1][0] : (words[0] ?? "?").slice(0, 2);
-  return letters.toUpperCase();
+  // Code points, not UTF-16 units: 𠮷 (U+20BB7) is one letter of two units.
+  const [first = ["?"], second] = words.map((w) => Array.from(w));
+  const letters = second ? [first[0], second[0]] : first.slice(0, 2);
+  return letters.join("").toUpperCase();
 }
 
 /** Stable color per user. */
@@ -36,6 +38,7 @@ export function hue(id: number): number {
 }
 
 import { noun } from "./updates.ts";
+import { itemtypeOf } from "./room.ts";
 
 interface Labels {
   also: string;
@@ -48,7 +51,7 @@ interface Labels {
   statusTitle: Record<LiveStatus, string>;
 }
 
-const LABELS = register<Record<string, Labels>>("presence", {
+const LABELS = register<Record<"fr" | "en", Labels>>("presence", {
   fr: {
     also: "Également sur % :",
     more: (n) => `et ${n} autre${n > 1 ? "s" : ""}`,
@@ -212,8 +215,8 @@ function attachCard(el: HTMLElement, id: number): void {
     popover.tip?.addEventListener("mouseleave", scheduleHide);
   };
   el.tabIndex = 0;
-  el.addEventListener("mouseenter", show);
-  el.addEventListener("focus", show);
+  el.addEventListener("mouseenter", () => void show());
+  el.addEventListener("focus", () => void show());
   el.addEventListener("mouseleave", scheduleHide);
   el.addEventListener("blur", scheduleHide);
 }
@@ -283,7 +286,7 @@ export function render(doc: Document, room: string, users: PresenceUser[], selfI
   const list = status === "live" ? others(users, selfId) : [];
   bar.hidden = false;
   bar.dataset.status = status;
-  const t = labels(doc.documentElement.lang || navigator.language || "en", room.split(":")[0]);
+  const t = labels(doc.documentElement.lang || navigator.language || "en", itemtypeOf(room));
   const dot = bar.querySelector<HTMLElement>(".glpi-rt-status")!;
   dot.className = `glpi-rt-status is-${status}`;
   dot.title = t.statusTitle[status];

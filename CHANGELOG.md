@@ -18,12 +18,26 @@ Nothing to edit.
   *Refresh*, and the bell reloads. Protocol: new server message `resync`.
 - Configuration (optional): `[valkey] pubsub_buffer`, messages waiting for the server
   before the oldest are lost (4096; it was fred's default of 32).
+- Docs: the README lists every setting of `deploy/install.sh` and every plugin setting
+  (`valkey_timeout` included); troubleshooting covers the configuration page's browser
+  check, HTTP 429 and 503 refused by the server itself, and when each check fails; the
+  security model says how CSRF is checked on GLPI 11. Tests now catch docs that name a
+  setting, command or metric that does not exist, or leave one out.
 - Bell: a ticket, change or problem put in the trash by an update that also removes
   actors (one API call, for instance) now leaves every bell; only the removed actors'
   notifications about it went.
+- Shared drafts: a followed draft's pictures are fetched only from GLPI's document
+  endpoint (`front/document.send.php`); other same-origin addresses in a draft's HTML are
+  no longer requested with the follower's session.
 - Plugin: "Valkey unavailable" is logged again (`files/_log/realtime.log`) where APCu is
   installed but disabled, as in the CLI by default (GLPI's cron, the console): the
   once-a-minute throttle took the disabled cache for "already logged".
+- Avatars: the initials of names that start with a letter outside Unicode's basic plane
+  (𠮷, used in Japanese and Chinese names) showed half a character.
+- Translations: a client catalog (`plugin/locales/client/*.json`) can only replace the
+  client's own texts; a `__proto__` key reached every object of the page.
+- Bell: GLPI's answers are checked before the bell draws them; malformed rows are left
+  out instead of breaking the list.
 
 ## 0.9.1
 

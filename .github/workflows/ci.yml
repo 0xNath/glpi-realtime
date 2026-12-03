@@ -190,23 +190,20 @@ jobs:
   e2e:
     needs: server-bin
     runs-on: ubuntu-24.04
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { glpi: "11.0", shard: 1, shards: 2, experimental: false }
-          - { glpi: "11.0", shard: 2, shards: 2, experimental: false }
-          - { glpi: "12.0.0", shard: 1, shards: 2, experimental: false }
-          - { glpi: "12.0.0", shard: 2, shards: 2, experimental: false }
-          - { glpi: "12.0", shard: 1, shards: 2, experimental: false, coverage: true }
-          - { glpi: "12.0", shard: 2, shards: 2, experimental: false, coverage: true }
-          - { glpi: "12.0", upgrade: true, shard: 1, shards: 2, experimental: false }
-          - { glpi: "12.0", upgrade: true, shard: 2, shards: 2, experimental: false }
-          - { glpi: "12.0-nightly", shard: 1, shards: 1, experimental: true }
-          - { glpi: "dev-nightly", max: "99.99.99", shard: 1, shards: 1, experimental: true }
+          - { glpi: "11.0", shard: 1, shards: 2 }
+          - { glpi: "11.0", shard: 2, shards: 2 }
+          - { glpi: "12.0.0", shard: 1, shards: 2 }
+          - { glpi: "12.0.0", shard: 2, shards: 2 }
+          - { glpi: "12.0", shard: 1, shards: 2, coverage: true }
+          - { glpi: "12.0", shard: 2, shards: 2, coverage: true }
+          - { glpi: "12.0", upgrade: true, shard: 1, shards: 2 }
+          - { glpi: "12.0", upgrade: true, shard: 2, shards: 2 }
     name: e2e (GLPI ${{ matrix.glpi }}${{ matrix.upgrade && ', upgrade' || '' }}${{ matrix.shards > 1 && format(', {0}/{1}', matrix.shard, matrix.shards) || '' }})
-    env:
+    env: &e2e-env
       GLPI_VERSION: ${{ matrix.glpi }}
       PLUGIN_MAX_GLPI: ${{ matrix.max }}
       SERVER_SOURCE: server-prebuilt
@@ -215,7 +212,7 @@ jobs:
       SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
       # Which lines of the plugin the tests run (coverage-plugin): GLPI 12.0 only.
       PHP_COVERAGE: ${{ matrix.coverage && 'on' || 'off' }}
-    steps:
+    steps: &e2e-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # tags, for the upgrade test
@@ -287,6 +284,22 @@ jobs:
             e2e/test-results/
             e2e/playwright-report/
           retention-days: 7
+
+  # GLPI's nightlies, as warnings only (continue-on-error, not required), one job each: a
+  # job of their own, so that e2e-result does not wait for them. Same steps as e2e.
+  e2e-nightly:
+    needs: server-bin
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { glpi: "12.0-nightly", shard: 1, shards: 1 }
+          - { glpi: "dev-nightly", max: "99.99.99", shard: 1, shards: 1 }
+    name: e2e (GLPI ${{ matrix.glpi }})
+    env: *e2e-env
+    steps: *e2e-steps
 
   # One check per required e2e leg, under the name it had before the shards ("e2e (GLPI
   # 12.0)", ...: the names branch protection requires): green when all its shards are.
@@ -439,7 +452,7 @@ jobs:
   # (gh attestation verify <archive> --repo <owner>/glpi-realtime).
   release-build:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, audit, e2e, load, fuzz, examples]
+    needs: [test, audit, e2e, e2e-nightly, load, fuzz, examples]
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]

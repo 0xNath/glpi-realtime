@@ -109,7 +109,7 @@ test("rows: unread groups per item, the empty text otherwise, tabs filter", asyn
   const { ctl, document, $ } = bell(list([item({ id: 1, key: "Ticket:1", queue: "mine" }), item({ id: 2, key: "Ticket:2", queue: "team" }), item({ id: 3, key: "Ticket:3", is_read: true })]));
   await ctl.load();
   const keys = () => [...document.querySelectorAll(".glpi-rt-n")].map((r) => r.getAttribute("data-key"));
-  assert.deepEqual(keys().sort(), ["Ticket:1", "Ticket:2"], "read ones hidden");
+  assert.deepEqual(keys().sort((a, b) => String(a).localeCompare(String(b))), ["Ticket:1", "Ticket:2"], "read ones hidden");
   assert.match($(".glpi-rt-n[data-key='Ticket:1'] .glpi-rt-n-title")!.textContent!, /#1 TTicket:1/);
   assert.match($(".glpi-rt-n[data-key='Ticket:1'] .glpi-rt-n-meta")!.textContent!, /Alice.*just now/);
 

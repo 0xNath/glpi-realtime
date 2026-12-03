@@ -9,6 +9,9 @@ test("initials", () => {
   assert.equal(initials("glpi"), "GL");
   assert.equal(initials("Élodie d'Arc"), "ÉD");
   assert.equal(initials(""), "?");
+  // Letters outside the BMP are two UTF-16 units: never half of one.
+  assert.equal(initials("𠮷田 太郎"), "𠮷太");
+  assert.equal(initials("𠮷野家"), "𠮷野");
 });
 
 test("own tabs are not shown", () => {

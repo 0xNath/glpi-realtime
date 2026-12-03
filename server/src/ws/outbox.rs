@@ -1,0 +1,91 @@
+//! What a connection sends: a bounded queue, drained to the socket by a writer task.
+
+use std::borrow::Cow;
+
+use axum::extract::ws::{Message, WebSocket};
+use futures_util::SinkExt;
+use futures_util::stream::SplitSink;
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::task::JoinHandle;
+
+use crate::protocol::{self, ByeReason, ServerMsg};
+
+/// Why a connection ends.
+pub(super) enum End {
+    /// Peer closed or the transport failed.
+    Gone,
+    /// We close, after telling the client why.
+    Bye(ByeReason),
+    /// Outbound queue full: drop without further writes.
+    Slow,
+}
+
+impl End {
+    pub(super) fn label(&self) -> &'static str {
+        match self {
+            Self::Gone => "gone",
+            Self::Slow => "slow",
+            Self::Bye(r) => r.label(),
+        }
+    }
+}
+
+/// What handling a message or an event leads to: go on, or end the connection.
+pub(super) type Flow = Result<(), End>;
+
+pub(super) struct Outbox(mpsc::Sender<Message>);
+
+/// The queue and its writer task. Text frames are anonymized for self-service sessions
+/// (`anon_view`): `anon` never leaves the server.
+pub(super) fn spawn(
+    mut sink: SplitSink<WebSocket, Message>,
+    capacity: usize,
+    anon_view: bool,
+) -> (Outbox, JoinHandle<()>) {
+    let (tx, mut rx) = mpsc::channel::<Message>(capacity);
+    let writer = tokio::spawn(async move {
+        while let Some(m) = rx.recv().await {
+            let m = match m {
+                Message::Text(t) => match crate::avatar::anonymize(t.as_str(), anon_view) {
+                    Cow::Borrowed(_) => Message::Text(t),
+                    Cow::Owned(o) => Message::Text(o.into()),
+                },
+                other => other,
+            };
+            let is_close = matches!(m, Message::Close(_));
+            if sink.send(m).await.is_err() || is_close {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    (Outbox(tx), writer)
+}
+
+impl Outbox {
+    /// Queues a frame without waiting: a full queue means the client does not keep up.
+    pub(super) fn push(&self, m: Message) -> Flow {
+        self.0.try_send(m).map_err(|e| match e {
+            TrySendError::Full(_) => End::Slow,
+            TrySendError::Closed(_) => End::Gone,
+        })?;
+        metrics::counter!("rt_messages_out_total").increment(1);
+        Ok(())
+    }
+
+    /// An already encoded frame.
+    pub(super) fn text(&self, text: String) -> Flow {
+        self.push(Message::Text(text.into()))
+    }
+
+    /// `msg`, answering the client's request `id` if any.
+    pub(super) fn send(&self, msg: &ServerMsg, id: Option<u32>) -> Flow {
+        self.text(protocol::encode(msg, id))
+    }
+
+    /// For the presence tracker, which writes to this connection itself.
+    pub(super) fn sender(&self) -> mpsc::Sender<Message> {
+        self.0.clone()
+    }
+}

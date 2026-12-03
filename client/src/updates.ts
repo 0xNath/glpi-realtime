@@ -1,5 +1,6 @@
-import { register } from "./i18n.ts";
+import { own, register } from "./i18n.ts";
 import type { Actor, ItemEvent } from "./protocol.ts";
+import { itemtypeOf } from "./room.ts";
 
 /**
  * "Bob added a followup · Refresh": shown on the item when someone else changes it.
@@ -10,7 +11,9 @@ import type { Actor, ItemEvent } from "./protocol.ts";
 type Lang = "fr" | "en";
 
 /** "le ticket", "this change"...: every message names the kind of item it is about. */
-const NOUNS = register<Record<Lang, Record<string, { the: string; this: string }>>>("updates.nouns", {
+type Noun = { the: string; this: string };
+
+const NOUNS = register<Record<Lang, Record<string, Noun> & { _item: Noun }>>("updates.nouns", {
   fr: {
     Ticket: { the: "le ticket", this: "ce ticket" },
     Change: { the: "le changement", this: "ce changement" },
@@ -41,13 +44,13 @@ const NOUNS = register<Record<Lang, Record<string, { the: string; this: string }
   },
 });
 
-export function noun(itemtype: string, l: Lang): { the: string; this: string } {
+export function noun(itemtype: string, l: Lang): Noun {
   // Any other enabled item (custom assets...): "this item".
-  return NOUNS[l][itemtype] ?? NOUNS[l]._item;
+  return own(NOUNS[l], itemtype) ?? NOUNS[l]._item;
 }
 
 /** Changes of the item itself; `%` is replaced by its noun ("le ticket"). */
-const ITEM_ACTIONS = register<Record<Lang, Record<string, string>>>("updates.item", {
+const ITEM_ACTIONS = register<Record<Lang, Record<string, string> & { "item.update": string }>>("updates.item", {
   fr: { "item.update": "a modifié %", "item.delete": "a mis % à la corbeille", "item.restore": "a restauré %", "item.purge": "a supprimé %" },
   en: { "item.update": "updated %", "item.delete": "moved % to the trash", "item.restore": "restored %", "item.purge": "deleted %" },
 });
@@ -160,21 +163,25 @@ export function who(by: Actor, selfId: number | undefined, l: Lang): string {
 
 /** One sentence for one event: "Bob changed the status and the priority". */
 export function describe(ev: ItemEvent & { by: Actor }, selfId: number | undefined, l: Lang, itemtype = "Ticket"): string {
-  const own = ITEM_ACTIONS[l][ev.kind] ?? (ACTIONS[l][ev.kind] ? null : ITEM_ACTIONS[l]["item.update"]);
-  let action = own ? own.replace("%", noun(itemtype, l).the) : ACTIONS[l][ev.kind];
+  // Unknown kinds (a newer server): "updated the ticket".
+  const other = own(ACTIONS[l], ev.kind);
+  const itemAction = own(ITEM_ACTIONS[l], ev.kind) ?? (other ? null : ITEM_ACTIONS[l]["item.update"]);
+  let action = itemAction ? itemAction.replace("%", noun(itemtype, l).the) : other;
   if (ev.kind === "item.update" && ev.fields?.length) {
-    const named = ev.fields.map((f) => FIELDS[l][f]).filter((f): f is string => !!f);
+    const named = ev.fields.map((f) => own(FIELDS[l], f)).filter((f): f is string => !!f);
+    const last = named.pop();
     // Only when every change has a name: "changed the status" must not hide other changes.
-    if (named.length === ev.fields.length && named.length <= 3) {
-      action = TEXT[l].changed(named.length > 1 ? named.slice(0, -1).join(", ") + TEXT[l].and + named[named.length - 1] : named[0]);
+    if (last !== undefined && named.length + 1 === ev.fields.length && named.length < 3) {
+      action = TEXT[l].changed(named.length ? named.join(", ") + TEXT[l].and + last : last);
     }
   }
   return `${who(ev.by, selfId, l)} ${action}`;
 }
 
 export function summary(events: Array<ItemEvent & { by: Actor }>, selfId: number | undefined, l: Lang, itemtype = "Ticket"): string {
-  if (events.length === 0) return "";
-  const last = describe(events[events.length - 1], selfId, l, itemtype);
+  const latest = events[events.length - 1];
+  if (latest === undefined) return "";
+  const last = describe(latest, selfId, l, itemtype);
   return events.length > 1 ? last + TEXT[l].more(events.length - 1) : last;
 }
 
@@ -224,7 +231,7 @@ export class UpdatesBanner {
     this.events.set(room, list);
     const bar = this.bar(room);
     if (!bar || bar.classList.contains("is-lost")) return;
-    bar.querySelector<HTMLElement>(".glpi-rt-updates-text")!.textContent = summary(list, selfId, this.l(), room.split(":")[0]);
+    bar.querySelector<HTMLElement>(".glpi-rt-updates-text")!.textContent = summary(list, selfId, this.l(), itemtypeOf(room));
     bar.hidden = false;
   }
 
@@ -237,7 +244,7 @@ export class UpdatesBanner {
     if (!bar || bar.classList.contains("is-lost")) return;
     if (!this.events.get(room)?.length) {
       const l = this.l();
-      const what = noun(room.split(":")[0], l).this;
+      const what = noun(itemtypeOf(room), l).this;
       bar.querySelector<HTMLElement>(".glpi-rt-updates-text")!.textContent = TEXT[l].stale(what);
     }
     bar.hidden = false;
@@ -248,7 +255,7 @@ export class UpdatesBanner {
     const bar = this.bar(room);
     if (!bar) return;
     bar.classList.add("is-lost");
-    bar.querySelector<HTMLElement>(".glpi-rt-updates-text")!.textContent = TEXT[this.l()].lost(noun(room.split(":")[0], this.l()).this);
+    bar.querySelector<HTMLElement>(".glpi-rt-updates-text")!.textContent = TEXT[this.l()].lost(noun(itemtypeOf(room), this.l()).this);
     bar.querySelector<HTMLElement>(".glpi-rt-dismiss")!.hidden = true;
     bar.hidden = false;
   }

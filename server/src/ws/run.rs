@@ -1,0 +1,228 @@
+//! A connection's life: its loop over the socket, the hub and its timers, the dispatch
+//! of client messages, and what it leaves behind when it ends.
+
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
+use futures_util::StreamExt;
+use futures_util::stream::SplitStream;
+use governor::{Quota, RateLimiter};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tracing::info;
+
+use super::Connection;
+use super::outbox::{self, End, Flow};
+use crate::events::Delivery;
+use crate::protocol::{self, ByeReason, ClientMsg, Decoded, ErrorCode, ServerMsg, UserInfo};
+use crate::registry::Registration;
+use crate::server::AppState;
+use crate::store::Session;
+
+pub(super) async fn serve(
+    app: AppState,
+    reg: Registration,
+    hash: String,
+    session: Session,
+    socket: WebSocket,
+) {
+    let limits = &app.cfg.limits;
+    let (ev_tx, mut ev_rx) = mpsc::channel(limits.outbound_queue);
+    let (sink, mut stream) = socket.split();
+    let (out, writer) = outbox::spawn(sink, limits.outbound_queue, session.anon_view);
+    let limiter = RateLimiter::direct(
+        Quota::per_second(nz(limits.messages_per_second)).allow_burst(nz(limits.burst)),
+    );
+    let active = Arc::new(AtomicBool::new(true));
+    app.hub
+        .add_user(session.uid, reg.id, ev_tx.clone(), Arc::clone(&active));
+    let mut conn = Connection {
+        conn: reg.id.to_string(),
+        app,
+        reg,
+        hash,
+        session,
+        rooms: HashMap::new(),
+        watched: HashSet::new(),
+        active,
+        ev_tx,
+        out,
+        limiter,
+        violations: 0,
+    };
+    let end = conn.run(&mut stream, &mut ev_rx).await;
+    conn.finish(end, writer).await;
+}
+
+impl Connection {
+    async fn run(
+        &mut self,
+        stream: &mut SplitStream<WebSocket>,
+        ev_rx: &mut mpsc::Receiver<Delivery>,
+    ) -> End {
+        let idle = Duration::from_secs(self.app.cfg.limits.idle_timeout_secs);
+        let ping_interval = self.app.cfg.limits.ping_interval_secs;
+        let mut ping = tokio::time::interval(Duration::from_secs(ping_interval));
+        ping.tick().await;
+        let mut last_seen = Instant::now();
+        let mut close_rx = self.reg.close.clone();
+
+        info!(conn = %self.reg.id, uid = self.session.uid, "connection opened");
+        let hello = ServerMsg::Hello {
+            conn: self.conn.clone(),
+            user: UserInfo {
+                id: self.session.uid,
+                name: self.session.name.clone(),
+            },
+            ping_interval,
+            lock_ttl: self.app.locks.ttl_secs(),
+        };
+        if let Err(end) = self.out.send(&hello, None) {
+            return end;
+        }
+
+        loop {
+            let stale_deadline = self.rooms.values().filter_map(|j| j.stale_until).min();
+            let flow = tokio::select! {
+                biased;
+                _ = close_rx.changed() => Err(End::Bye(close_rx.borrow().unwrap_or(ByeReason::Shutdown))),
+                Some(d) = ev_rx.recv() => self.deliver(d).await,
+                _ = sleep_until(stale_deadline) => self.expire_stale().await,
+                _ = ping.tick() => {
+                    if last_seen.elapsed() > idle {
+                        Err(End::Bye(ByeReason::Idle))
+                    } else {
+                        self.out.push(Message::Ping(Default::default()))
+                    }
+                }
+                frame = stream.next() => match frame {
+                    None | Some(Err(_) | Ok(Message::Close(_))) => Err(End::Gone),
+                    Some(Ok(msg)) => {
+                        last_seen = Instant::now();
+                        self.on_frame(msg).await
+                    }
+                },
+            };
+            if let Err(end) = flow {
+                return end;
+            }
+        }
+    }
+
+    async fn on_frame(&mut self, msg: Message) -> Flow {
+        match msg {
+            Message::Text(text) => {
+                metrics::counter!("rt_messages_in_total").increment(1);
+                let allowed = self.limiter.check().is_ok()
+                    && self.app.user_limiter.check_key(&self.session.uid).is_ok();
+                if allowed {
+                    self.dispatch(&text).await
+                } else {
+                    self.violations += 1;
+                    if self.violations > self.app.cfg.limits.max_violations {
+                        Err(End::Bye(ByeReason::Policy))
+                    } else {
+                        self.error(ErrorCode::RateLimited, "slow down", None)
+                    }
+                }
+            }
+            Message::Binary(_) => self.error(
+                ErrorCode::BadRequest,
+                "binary frames are not supported yet",
+                None,
+            ),
+            Message::Ping(_) | Message::Pong(_) | Message::Close(_) => Ok(()),
+        }
+    }
+
+    async fn dispatch(&mut self, text: &str) -> Flow {
+        let env = match protocol::decode(text) {
+            Decoded::Ok(env) => env,
+            Decoded::Err(code, message, id) => return self.error(code, &message, id),
+        };
+        let id = env.id;
+        match env.msg {
+            ClientMsg::Ping {} => self.out.send(&ServerMsg::Pong {}, id),
+            ClientMsg::Activity { active } => self.set_active(active).await,
+            ClientMsg::Sub { room } => self.subscribe(room, id).await,
+            ClientMsg::Unsub { room } => self.unsubscribe(room, id).await,
+            ClientMsg::Watch { rooms } => self.watch(&rooms, id).await,
+            ClientMsg::Lock {
+                room,
+                force,
+                scope,
+                reason,
+            } => self.lock(&room, scope, force, reason, id).await,
+            ClientMsg::Unlock { room, scope } => self.unlock(&room, scope, id).await,
+            ClientMsg::Compose { room, kind } => self.compose(&room, kind, id).await,
+            ClientMsg::Draft {
+                room,
+                kind,
+                html,
+                private,
+            } => self.draft_write(&room, kind, html, private, id).await,
+            ClientMsg::DraftEnd { room, kind } => self.draft_end(&room, kind, id).await,
+            ClientMsg::DraftWatch { room, kind, on } => self.draft_watch(&room, kind, on, id).await,
+            ClientMsg::DraftTake { room, kind } => self.draft_take(&room, kind, id).await,
+        }
+    }
+
+    /// `activity`: shown in this connection's presence in every room it joined.
+    async fn set_active(&mut self, active: bool) -> Flow {
+        if self.active.swap(active, Ordering::Relaxed) == active {
+            return Ok(());
+        }
+        for (room, j) in &self.rooms {
+            let entry = self.entry(j.since, j.composing.clone());
+            self.app.presence.update(room, self.reg.id, entry).await;
+        }
+        Ok(())
+    }
+
+    /// Leaves every room, then says goodbye if `end` calls for it.
+    async fn finish(mut self, end: End, writer: JoinHandle<()>) {
+        self.app.hub.remove_user(self.session.uid, self.reg.id);
+        for r in std::mem::take(&mut self.watched) {
+            self.unwatch(&r);
+        }
+        for room in std::mem::take(&mut self.rooms).into_keys() {
+            self.release(&room).await;
+        }
+        let reason = end.label();
+        metrics::counter!("rt_disconnects_total", "reason" => reason).increment(1);
+        info!(conn = %self.reg.id, uid = self.session.uid, reason, "connection closed");
+
+        let Self { out, reg, .. } = self;
+        match end {
+            End::Gone => drop(out),
+            End::Slow => writer.abort(),
+            End::Bye(r) => {
+                let _ = out.send(&ServerMsg::Bye { reason: r }, None);
+                let _ = out.push(Message::Close(Some(CloseFrame {
+                    code: r.close_code(),
+                    reason: Utf8Bytes::from_static(r.label()),
+                })));
+                drop(out);
+                // Leave the client a moment to read `bye`, but never hang on a dead peer.
+                let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+            }
+        }
+        drop(reg);
+    }
+}
+
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(t) => tokio::time::sleep_until(t).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn nz(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN)
+}

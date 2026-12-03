@@ -420,3 +420,99 @@ async fn instances_publish_their_status_for_glpi() {
         .unwrap_or_default();
     assert!(left.is_empty(), "removed when the instance stops");
 }
+
+/// Edits (locks, `compose`, shared drafts) on a room that is malformed or not joined are
+/// refused, each with its own error and the request's id, and the connection goes on.
+#[tokio::test]
+async fn edits_outside_a_joined_room_are_refused() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let tok = session(&vk, 2, "glpi").await;
+    grant(
+        &vk,
+        &tok,
+        "Ticket:5",
+        &[("read", "1"), ("add_followup", "1")],
+    )
+    .await;
+    let mut ws = connect(addr, Some(ORIGIN), Some(&tok)).await.unwrap();
+    recv(&mut ws).await; // hello
+    send(&mut ws, json!({"v":1,"t":"sub","room":"Ticket:5"})).await;
+    recv_matching(&mut ws, Duration::from_secs(3), |m| m["t"] == "subscribed")
+        .await
+        .expect("subscribed");
+
+    let cases = [
+        (
+            json!({"t":"lock","room":"nope"}),
+            "bad_request",
+            "unknown room",
+        ),
+        (
+            json!({"t":"unlock","room":"nope"}),
+            "bad_request",
+            "unknown room",
+        ),
+        (
+            json!({"t":"compose","room":"nope","kind":"followup"}),
+            "bad_request",
+            "unknown room",
+        ),
+        (
+            json!({"t":"compose","room":"Ticket:6","kind":"followup"}),
+            "forbidden",
+            "not subscribed",
+        ),
+        (
+            json!({"t":"draft_end","room":"Ticket:6","kind":"followup"}),
+            "forbidden",
+            "not subscribed",
+        ),
+        (
+            json!({"t":"draft_watch","room":"Ticket:6","kind":"followup","on":true}),
+            "forbidden",
+            "not subscribed",
+        ),
+        (
+            json!({"t":"draft_take","room":"Ticket:6","kind":"followup"}),
+            "forbidden",
+            "not subscribed",
+        ),
+        // Joined, but nobody writes that draft.
+        (
+            json!({"t":"draft_take","room":"Ticket:5","kind":"followup"}),
+            "forbidden",
+            "no draft to take",
+        ),
+    ];
+    for (i, (mut req, code, message)) in cases.into_iter().enumerate() {
+        let id = 100 + i as u64;
+        req["v"] = json!(1);
+        req["id"] = json!(id);
+        send(&mut ws, req.clone()).await;
+        let m = recv_matching(&mut ws, Duration::from_secs(3), |m| m["id"] == id)
+            .await
+            .unwrap_or_else(|| panic!("no answer to {req}"));
+        assert_eq!(
+            (m["t"].as_str(), m["code"].as_str(), m["message"].as_str()),
+            (Some("error"), Some(code), Some(message)),
+            "{req}"
+        );
+    }
+
+    // Stopping to follow a draft one does not follow is not an error; the connection
+    // still answers.
+    send(
+        &mut ws,
+        json!({"v":1,"t":"draft_watch","room":"Ticket:5","kind":"followup","on":false}),
+    )
+    .await;
+    send(&mut ws, json!({"v":1,"id":200,"t":"ping"})).await;
+    let m = recv_matching(&mut ws, Duration::from_secs(3), |m| {
+        m["id"] == 200 || m["t"] == "error"
+    })
+    .await
+    .expect("pong");
+    assert_eq!(m["t"], "pong", "{m}");
+    srv.stop().await.unwrap();
+}

@@ -264,6 +264,7 @@ export class Bell {
       if (next === null) return;
       e.preventDefault();
       const target = tabsEls[(next + tabsEls.length) % tabsEls.length];
+      if (!target) return;
       target.click();
       this.tabsEl.querySelector<HTMLElement>(`[data-tab="${target.dataset.tab}"]`)?.focus();
     });

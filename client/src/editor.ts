@@ -2,6 +2,7 @@ import { register } from "./i18n.ts";
 import { h, icon } from "./dom.ts";
 import type { Holder, PresenceUser } from "./protocol.ts";
 import { noun } from "./updates.ts";
+import { itemtypeOf } from "./room.ts";
 
 /**
  * Single editor of an item's fields (step 4). Tickets, changes and problems: the
@@ -168,7 +169,7 @@ function attr(v: string): string {
 
 /** The form of a room: tickets, changes and problems have their own. */
 export function targetFor(doc: Document, room: string): FormTarget {
-  return ["Ticket", "Change", "Problem"].includes(room.split(":")[0]) ? itilTarget(doc) : itemTarget(doc, room);
+  return ["Ticket", "Change", "Problem"].includes(itemtypeOf(room)) ? itilTarget(doc) : itemTarget(doc, room);
 }
 
 export interface EditorClient {
@@ -205,7 +206,7 @@ export class FieldsEditor {
     this.room = room;
     const code = lang.slice(0, 2).toLowerCase() === "fr" ? "fr" : "en";
     this.t = TEXT[code];
-    this.it = noun(room.split(":")[0], code).this;
+    this.it = noun(itemtypeOf(room), code).this;
     const style = doc.createElement("style");
     style.textContent = CSS;
     doc.head.appendChild(style);
@@ -332,6 +333,9 @@ export class FieldsEditor {
       case "mine-stale":
         children.push(icon("alert-triangle"), h("span", { class: "glpi-rt-editor-text", text: t.mineStale(this.state.staleBy, this.it) }), refresh());
         break;
+      case "free":
+      case "mine":
+        break; // nothing to say
       case "lost":
         children.push(icon("lock"), h("span", { class: "glpi-rt-editor-text", text: t.lost(holder?.name ?? "") }), refresh());
         break;

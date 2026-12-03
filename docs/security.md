@@ -23,7 +23,7 @@
 | Bound to the GLPI session | Hash kept in `$_SESSION`; TTL = PHP session lifetime, slid by each GLPI request |
 | Revoked on logout | `post_init` on `/front/logout.php` deletes the key |
 | Revoked on identity change | Impersonation: new token, old key deleted |
-| Revocation reaches open sockets | Keyspace notifications (instant) + sweep every 15 s |
+| Revocation reaches open sockets | Keyspace notifications (instant, with `[revocation] keyspace_events = true`) + sweep every 15 s (`sweep_interval_secs`) |
 
 Cross-site WebSocket hijacking is blocked by the `Origin` allow-list (SameSite=Strict
 already prevents the cookie from being sent from another site).
@@ -47,7 +47,8 @@ already prevents the cookie from being sent from another site).
   recipient's session: every item is loaded and must pass `can(READ)` before its title,
   status or requesters are returned, so entity, profile and actor changes apply at once.
   Ajax endpoints act on the session user's rows only; "Assume" uses GLPI's
-  `canAssignToMe()`. CSRF: GLPI's own `Sec-Fetch-Site`/`Origin` check on every POST.
+  `canAssignToMe()`. CSRF: GLPI's own check on every POST (GLPI 11: its CSRF token,
+  sent as `X-Glpi-Csrf-Token`; GLPI 12: `Sec-Fetch-Site`/`Origin`).
 - Events are published by the plugin only; the server validates every batch (kinds, item
   types, field names, sizes) and drops malformed ones. Valkey itself is a trust boundary:
   whoever can write to it can forge sessions, grants and events. Keep it local, behind

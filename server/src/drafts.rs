@@ -317,7 +317,7 @@ impl Drafts {
     }
 
     /// Content to the local watchers allowed to see it; who writes to every member
-    /// (connections filter it with their grant, see ws.rs).
+    /// (connections filter it with their grant, see `ws::rooms`).
     async fn push(&self, room: &Room, kind: Kind) {
         let Ok(draft) = self.get(room, kind).await else {
             return;
@@ -348,8 +348,9 @@ impl Drafts {
             Some(d) => self.writer_away(room, &d.writer.conn).await,
             None => false,
         };
+        let private = draft.as_ref().is_some_and(|d| d.private);
         self.hub
-            .broadcast_info(room, info(room, kind, draft.as_ref(), away));
+            .broadcast_info(room, &info(room, kind, draft.as_ref(), away), kind, private);
     }
 
     /// What a member sees after subscribing: who writes each kind (no content).
@@ -358,8 +359,7 @@ impl Drafts {
         for kind in Kind::ALL {
             if let Ok(Some(d)) = self.get(room, kind).await {
                 let away = self.writer_away(room, &d.writer.conn).await;
-                let (msg, private, _) = info(room, kind, Some(&d), away);
-                out.push((kind, msg, private));
+                out.push((kind, info(room, kind, Some(&d), away), d.private));
             }
         }
         out
@@ -441,19 +441,15 @@ fn draft_msg(room: &Room, kind: Kind, d: Option<&Draft>) -> String {
 
 /// Who writes (no content), whether they left (the draft can be taken over), and
 /// whether it is private (for filtering).
-fn info(room: &Room, kind: Kind, d: Option<&Draft>, away: bool) -> (ServerMsg, bool, Kind) {
-    (
-        ServerMsg::DraftInfo {
-            room: room.to_string(),
-            kind,
-            writer: d.map(|d| d.writer.clone()),
-            private: d.is_some_and(|d| d.private),
-            updated: d.map(|d| d.updated),
-            away,
-        },
-        d.is_some_and(|d| d.private),
+fn info(room: &Room, kind: Kind, d: Option<&Draft>, away: bool) -> ServerMsg {
+    ServerMsg::DraftInfo {
+        room: room.to_string(),
         kind,
-    )
+        writer: d.map(|d| d.writer.clone()),
+        private: d.is_some_and(|d| d.private),
+        updated: d.map(|d| d.updated),
+        away,
+    }
 }
 
 #[cfg(test)]

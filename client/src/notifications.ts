@@ -1,4 +1,4 @@
-import { register } from "./i18n.ts";
+import { own, register } from "./i18n.ts";
 import type { Actor } from "./protocol.ts";
 import { lang, who } from "./updates.ts";
 
@@ -17,7 +17,9 @@ export interface Notification {
 
 type Lang = "fr" | "en";
 
-const TEXT = register<Record<Lang, Record<string, (by: string, ref: string) => string>>>("notifications.text", {
+type Sentence = (by: string, ref: string) => string;
+
+const TEXT = register<Record<Lang, Record<string, Sentence> & { other: Sentence }>>("notifications.text", {
   fr: {
     assigned: (by, ref) => `${by} vous a attribué ${ref}`,
     created: (by, ref) => `${by} a créé ${ref}`,
@@ -77,14 +79,14 @@ const UI = register("notifications.ui", {
 });
 
 function parseRoom(room: string): { itemtype: string; id: number } | null {
-  const m = /^([A-Za-z_]+):([1-9][0-9]*)$/.exec(room);
-  return m ? { itemtype: m[1], id: Number(m[2]) } : null;
+  const [, itemtype, id] = /^([A-Za-z_]+):([1-9][0-9]*)$/.exec(room) ?? [];
+  return itemtype && id ? { itemtype, id: Number(id) } : null;
 }
 
 export function text(n: Notification, selfId: number | undefined, l: Lang): string {
   const r = parseRoom(n.room);
-  const ref = r ? `${ITEM[l][r.itemtype] ?? r.itemtype} ${l === "fr" ? "n°" : "#"}${r.id}` : n.room;
-  return (TEXT[l][n.kind] ?? TEXT[l].other)(who(n.by, selfId, l), ref);
+  const ref = r ? `${own(ITEM[l], r.itemtype) ?? r.itemtype} ${l === "fr" ? "n°" : "#"}${r.id}` : n.room;
+  return (own(TEXT[l], n.kind) ?? TEXT[l].other)(who(n.by, selfId, l), ref);
 }
 
 /** Form URL of the item, same origin: `/front/ticket.form.php?id=42`. */

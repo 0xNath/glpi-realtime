@@ -1,7 +1,8 @@
 import { h } from "./dom.ts";
-import { register } from "./i18n.ts";
+import { own, register } from "./i18n.ts";
 import { labels, look, others } from "./presence.ts";
 import type { PresenceUser } from "./protocol.ts";
+import { itemtypeOf } from "./room.ts";
 
 /**
  * Who is on each ticket, change or problem of a GLPI list (search results): small avatars
@@ -24,8 +25,9 @@ export function rowKey(row: Element): string | null {
   const m = box?.name.match(/^item\[([A-Za-z_][A-Za-z0-9_\\]*)\]\[([1-9][0-9]*)\]$/);
   if (m) return `${m[1]}:${m[2]}`;
   for (const a of Array.from(row.querySelectorAll<HTMLAnchorElement>("a[href*='.form.php']"))) {
-    const l = (a.getAttribute("href") ?? "").match(/\/front\/(ticket|change|problem)\.form\.php\?(?:.*&)?id=([1-9][0-9]*)/);
-    if (l) return `${FORM_TYPES[l[1]]}:${l[2]}`;
+    const [, form, id] = (a.getAttribute("href") ?? "").match(/\/front\/(ticket|change|problem)\.form\.php\?(?:.*&)?id=([1-9][0-9]*)/) ?? [];
+    const itemtype = form && own(FORM_TYPES, form);
+    if (itemtype && id) return `${itemtype}:${id}`;
   }
   return null;
 }
@@ -189,7 +191,7 @@ export class ListPresence {
       if ((old?.dataset.sig ?? "") === sig) continue;
       old?.remove();
       if (!list.length) continue;
-      const t = labels(this.lang, room.split(":")[0]);
+      const t = labels(this.lang, itemtypeOf(room));
       const box = h("span", { class: "glpi-rt-row-presence", role: "img", "data-sig": sig, "aria-label": `${t.also} ${list.map((u) => u.name).join(", ")}` });
       for (const u of list.slice(0, MAX_AVATARS)) {
         const l = look(u);
