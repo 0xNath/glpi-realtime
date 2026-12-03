@@ -42,7 +42,8 @@ fresh)
     getent passwd glpi-realtime >/dev/null || fail "no system user"
     [ "$(perm /etc/glpi-realtime/config.toml)" = "root:glpi-realtime 640" ] || fail "config: $(perm /etc/glpi-realtime/config.toml)"
     [ "$(perm /etc/glpi-realtime)" = "root:glpi-realtime 750" ] || fail "config dir: $(perm /etc/glpi-realtime)"
-    cmp -s /etc/glpi-realtime/config.toml /usr/share/glpi-realtime/config.toml.example || fail "config is not the example"
+    same() { [ "$(sha256sum < "$1")" = "$(sha256sum < "$2")" ]; } # coreutils: no diffutils in AlmaLinux's image
+    same /etc/glpi-realtime/config.toml /usr/share/glpi-realtime/config.toml.example || fail "config is not the example"
     grep -q '^ExecStart=/usr/bin/glpi-realtime ' /usr/lib/systemd/system/glpi-realtime.service || fail "unit"
     ! grep -q '^SupplementaryGroups=' /usr/lib/systemd/system/glpi-realtime.service || fail "unit sets groups"
     [ -f /usr/lib/sysusers.d/glpi-realtime.conf ] || fail "sysusers"
