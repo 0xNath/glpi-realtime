@@ -105,8 +105,10 @@ keyspace notifications. Otherwise the server finds out within
 - `notify-keyspace-events Kgx` in `valkey.conf` (`K`, `g` and `x` all needed);
 - `[revocation] keyspace_events = true` in `config.toml` (the example sets it; the
   server's default is off);
-- the server's ACL user may subscribe to `__keyspace@*__:rt:*`
-  (`deploy/examples/valkey.conf.example`).
+- the server's ACL user, if it is limited to some channels, allows the exact pattern the
+  server subscribes to: `&__keyspace@6__:rt:s:*` (with your `db` and `key_prefix`). Valkey
+  compares subscribed patterns literally: a wider rule such as `&__keyspace@*__:rt:*`
+  does not allow it.
 
 The check cannot verify Valkey's setting when Valkey refuses `CONFIG GET` to the server.
 
