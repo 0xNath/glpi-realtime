@@ -13,12 +13,12 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
-- Prometheus latency histograms (`rt_handshake_duration_seconds`,
-  `rt_valkey_duration_seconds`, `rt_event_fanout_duration_seconds`) with configured
-  buckets, a `GlpiRealtimeValkeySlow` example alert rule, an optional `[metrics] listen`
-  secondary HTTP listener serving only `/metrics` and `/health` (not `/ws`) for scraping
-  when `[listen]` uses a unix socket, and Dynatrace scraping documentation in
-  `docs/operations.md`.
+- Docs: multi-instance and high-availability guidance in `docs/operations.md` (load
+  balancing without sticky sessions, per-instance limits and metrics, Sentinel failover
+  via a single primary endpoint, why Cluster is not supported), and a hardened
+  `deploy/examples/valkey-compose.yaml` example (referenced from `docs/install.md`) for
+  running Valkey 9.0 on a local unix socket on hosts whose distribution ships an older
+  Redis.
 - Recovery AJAX calls to GLPI after a server or Valkey restart (`resync` / reconnection
   bell reloads on `ajax/inbox.php`, `regrant` on `ajax/grant.php`, session refreshes on
   `ajax/session.php`) are spread with bounded random jitter (up to 5 s for the bell, up
@@ -31,6 +31,12 @@ other changes are to the examples, for new installs: compare yours with them.
 - `valkey.conf.example`: two ACL users allowed only the commands each side sends,
   `rt-glpi` (GLPI) and `rt-server`, and the default user off; the keyspace rule is the
   server's exact pattern. A test runs the server as `rt-server`.
+- Prometheus latency histograms (`rt_handshake_duration_seconds`,
+  `rt_valkey_duration_seconds`, `rt_event_fanout_duration_seconds`) with configured
+  buckets, a `GlpiRealtimeValkeySlow` example alert rule, an optional `[metrics] listen`
+  secondary HTTP listener serving only `/metrics` and `/health` (not `/ws`) for scraping
+  when `[listen]` uses a unix socket, and Dynatrace scraping documentation in
+  `docs/operations.md`.
 - `glpi-realtime.service` (and the packages' unit): also `ProcSubset=pid`, `PrivateIPC`,
   `RemoveIPC`, `SystemCallErrorNumber=EPERM` (a refused system call fails instead of
   killing the server), runtime directory `0711`; network limited to the loopback as

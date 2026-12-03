@@ -82,6 +82,12 @@ final class SolutionGuard
         }
     }
 
+    /** Releases any locks held during the request. */
+    public static function reset(): void
+    {
+        self::releaseAll();
+    }
+
     private static function release(string $name): void
     {
         if (isset(self::$held[$name])) {
