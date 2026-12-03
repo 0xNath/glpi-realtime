@@ -22,8 +22,10 @@ needed (e.g. whether a change is breaking).
 - `plugin/setup.php` (`PLUGIN_REALTIME_VERSION`), `server/Cargo.toml` (then
   `cargo update -p glpi-realtime --offline` in `server/`), `plugin.xml` (a new
   `<version>` with its download URL), `VERSION=` in docs/install.md, step 1.
-- CHANGELOG.md: a section for the version, user-facing first; a "Configuration"
-  paragraph when users must edit something (`install.sh` prints it on upgrade).
+- CHANGELOG.md: a section `## <version> (<YYYY-MM-DD>)` (the day the tag is pushed),
+  user-facing first; a "Configuration" paragraph when users must edit something
+  (`install.sh` prints it on upgrade); entries that fix what someone could see or do
+  beyond their GLPI rights start with **Security**.
 - Compatibility bounds (`PLUGIN_REALTIME_MIN_GLPI` / `MAX_GLPI`) only change after the
   end-to-end tests passed on that GLPI.
 
