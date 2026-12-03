@@ -13,10 +13,15 @@
 
 ## Build and test
 
-Requirements: Rust ≥ 1.85, Node ≥ 22.6, `valkey-server` (integration tests),
-`php-legacy` with the `redis` extension (plugin and interop tests), and optionally
+Requirements: Rust ≥ 1.85, Node ≥ 22.6, `valkey-server` ≥ 9.0 (integration tests),
+`php` (8.4) with the `redis` extension (plugin and interop tests; the test scripts use
+`PHP` if set, otherwise `php-legacy` — e.g. on Arch Linux — then `php`), and optionally
 `composer` (PHPStan, the plugin's static analysis against GLPI 11's and 12's sources;
 skipped without composer, the CI runs it).
+
+A ready-to-use devcontainer is provided in `.devcontainer/` (Rust, Node 22, PHP 8.4 with
+`phpredis`, Composer, and Valkey 9.0) so you can run `./scripts/test-all.sh` out of the
+box on Debian, Ubuntu, macOS or Windows without installing toolchains on the host.
 
 ```bash
 ./scripts/test-all.sh          # Rust unit + integration, PHP plugin (tests, PHPStan), client (tsc, oxlint, tests)
@@ -24,7 +29,16 @@ skipped without composer, the CI runs it).
 (cd client && npm ci && npm run build)
 ```
 
-The client's bundle is committed: rebuild it after a change in `client/src`.
+The client's bundle (`plugin/public/realtime.js` and `plugin/public/realtime.js.map`) is
+committed: rebuild it after a change in `client/src`. If rebasing or merging causes a
+conflict on the bundle, do not resolve it by hand — pick either side, rebuild from
+`client/src`, and stage the result:
+
+```bash
+git checkout --ours -- plugin/public/realtime.js plugin/public/realtime.js.map
+(cd client && npm run build)
+git add plugin/public/realtime.js plugin/public/realtime.js.map
+```
 
 ## End-to-end tests
 
