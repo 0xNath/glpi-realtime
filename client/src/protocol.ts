@@ -7,6 +7,7 @@ export type ErrorCode =
   | "forbidden"
   | "locked"
   | "too_large"
+  | "too_many_drafts"
   | "rate_limited"
   | "too_many_rooms"
   | "internal";
@@ -34,7 +35,7 @@ export type ServerMsg =
   /** The user's notifications changed: refresh the bell. `alert`: ring in this tab. */
   | { v: 1; id?: number; t: "notification"; nid: string; kind: string; room: string; by: Actor; alert: boolean }
   /** Metadata of a shared draft (no HTML body). */
-  | { v: 1; id?: number; t: "draft_info"; room: string; kind: string; draft_id: string; writer: Holder | null; private: boolean; updated: number; away: boolean; rev: number }
+  | { v: 1; id?: number; t: "draft_info"; room: string; kind: string; draft_id: string; writer: Holder | null; private: boolean; updated: number | null; away: boolean; rev: number }
   /** Body of a followed or taken-over shared draft; null when ended. */
   | { v: 1; id?: number; t: "draft"; room: string; kind: string; draft_id: string; draft: DraftPayload | null }
   /** Another member asks the active writer to hand off this draft. */

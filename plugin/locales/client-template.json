@@ -21,7 +21,8 @@
     "left": "{1} draft left by {0}",
     "taken": "{0} took over this draft: only send it if you are sure.",
     "shared": "{0} already writes this shared draft: yours stays personal.",
-    "tooLarge": "Draft too large to be shared."
+    "tooLarge": "Draft too large to be shared.",
+    "tooMany": "Too many shared drafts on this item: yours stays personal."
   },
   "drafts.kinds": {
     "followup": "followup",

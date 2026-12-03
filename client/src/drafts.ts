@@ -439,6 +439,7 @@ const TEXT = register("drafts", {
     taken: (n: string) => `${n} a pris la suite de ce brouillon : envoyez-le seulement si vous en êtes sûr.`,
     shared: (n: string) => `${n} rédige déjà ce brouillon partagé : le vôtre reste personnel.`,
     tooLarge: "Brouillon trop volumineux pour être partagé.",
+    tooMany: "Trop de brouillons partagés sur cet élément : le vôtre reste personnel.",
   },
   en: {
     join: "Join",
@@ -463,6 +464,7 @@ const TEXT = register("drafts", {
     taken: (n: string) => `${n} took over this draft: only send it if you are sure.`,
     shared: (n: string) => `${n} already writes this shared draft: yours stays personal.`,
     tooLarge: "Draft too large to be shared.",
+    tooMany: "Too many shared drafts on this item: yours stays personal.",
   },
 });
 
@@ -645,6 +647,11 @@ export class SharedDrafts {
         w.shared = false;
         this.incomingRequests.clear();
         this.clearWriterUi(w.block);
+      } else if (m.code === "too_many_drafts") {
+        w.shared = false;
+        this.incomingRequests.clear();
+        this.clearWriterUi(w.block);
+        this.note(w.block, TEXT[this.lang].tooMany);
       } else if (m.code === "too_large") {
         this.note(w.block, TEXT[this.lang].tooLarge);
       }
@@ -975,6 +982,7 @@ export class SharedDrafts {
     body.querySelector(".glpi-rt-draft-local")?.remove();
     body.querySelector(".glpi-rt-draft-note")?.remove();
 
+    if (this.writing && this.writing.block !== block) this.stopWriting();
     this.writing = { kind, draftId, block, shared: true };
     this.incomingRequests.clear();
     this.renderWriterBar(block);
@@ -982,7 +990,7 @@ export class SharedDrafts {
     const bs = (globalThis as any).bootstrap;
     bs?.Collapse?.getOrCreateInstance?.(block, { toggle: false })?.show?.();
     const ed = await this.editorIn(block);
-    if (!ed) return;
+    if (!ed || this.writing?.block !== block || this.writing.draftId !== draftId) return;
     this.bindEditor(block, ed);
     ed.setContent(html);
     restoreMeta(block, meta);

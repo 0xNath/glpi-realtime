@@ -420,6 +420,22 @@ test("a draft ended by its writer is forgotten; too large to share: said", async
   assert.equal(block.querySelector(".glpi-rt-draft-note")?.textContent, "Draft too large to be shared.");
 });
 
+test("refused as too_many_drafts: stops sharing, hides Hand off, shows note", async () => {
+  const { document, emit, sent } = setup();
+  const { block, editor } = answerBlock(document);
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  editor.type("<p>v1</p>");
+  await debounce();
+  const id = sent.length;
+  emit("error", { id, code: "too_many_drafts" });
+  assert.match(block.querySelector(".glpi-rt-draft-note")?.textContent ?? "", /Too many shared drafts/);
+  assert.equal(block.querySelector(".glpi-rt-draft-bar"), null, "Hand off bar hidden");
+  editor.type("<p>v2</p>");
+  await debounce();
+  assert.equal(sent.filter((m) => m.t === "draft").length, 1, "no more sends");
+});
+
 test("taking over a draft whose answer form is not on this page: nothing breaks", async () => {
   const { emit, sent } = setup();
   emit("draft", { room: ROOM, kind: "solution", draft_id: "d-sol", draft: { html: "<p>x</p>", private: false, writer: ME, updated: 1, rev: 1 } });
