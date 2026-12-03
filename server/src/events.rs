@@ -55,6 +55,7 @@ pub struct ItemRef {
 pub enum Right {
     Followup,
     Task,
+    Validation,
 }
 
 /// Who may receive an event, besides anyone with `read` on the item when `right` is None.
@@ -63,15 +64,16 @@ pub enum Right {
 pub struct Visibility {
     pub right: Option<Right>,
     pub private: bool,
-    /// Users who always see the sub-item (author, assigned technician).
+    /// Users who always see the sub-item (author, assigned technician, approval requester/validator).
     pub uids: Vec<u64>,
-    /// Technician groups of a private task (seen with `see_private_task_groups`).
+    /// Groups that may see the sub-item: technician group of a private task
+    /// (`see_private_task_groups`) or target approver group of an approval.
     pub groups: Vec<u64>,
 }
 
 impl Visibility {
-    /// GLPI's `ITILFollowup::canViewItem()` / `CommonITILTask::canViewItem()`, evaluated on
-    /// the flags GLPI computed for the session.
+    /// GLPI's `ITILFollowup::canViewItem()` / `CommonITILTask::canViewItem()` /
+    /// `CommonITILValidation::canView()`, evaluated on the flags GLPI computed for the session.
     pub fn allows(&self, grant: &Grant, uid: u64, groups: &[u64]) -> bool {
         if self.uids.contains(&uid) {
             return true;
@@ -88,6 +90,9 @@ impl Visibility {
                     || (self.private
                         && grant.has("see_private_task_groups")
                         && self.groups.iter().any(|g| groups.contains(g)))
+            }
+            Some(Right::Validation) => {
+                grant.has("see_validation") || self.groups.iter().any(|g| groups.contains(g))
             }
         }
     }
@@ -369,8 +374,8 @@ impl Hub {
     }
 
     /// List pages: that the item changed, when anyone who may read it sees the change
-    /// (not for followups or tasks, whose visibility needs more than `read`), and not on
-    /// a regrant (rights on the item may be gone).
+    /// (not for followups, tasks or approvals, whose visibility needs more than `read`),
+    /// and not on a regrant (rights on the item may be gone).
     fn tell_watchers(&self, room: &Room, batch: &Batch) {
         if batch.regrant || batch.events.iter().all(|e| e.vis.right.is_some()) {
             return;
@@ -563,6 +568,31 @@ mod tests {
     }
 
     #[test]
+    fn validations_need_see_validation_or_target() {
+        let v = Visibility {
+            right: Some(Right::Validation),
+            private: false,
+            uids: vec![7, 8],
+            groups: vec![12],
+        };
+        assert!(v.allows(&grant(&["read", "see_validation"]), 1, &[]));
+        assert!(
+            !v.allows(&grant(&["read"]), 1, &[]),
+            "missing see_validation fails closed"
+        );
+        assert!(
+            !v.allows(&grant(&["read", "see_public_followup"]), 1, &[11]),
+            "other rights or groups do not grant access"
+        );
+        assert!(v.allows(&grant(&["read"]), 7, &[]), "requester sees it");
+        assert!(v.allows(&grant(&["read"]), 8, &[]), "validator sees it");
+        assert!(
+            v.allows(&grant(&["read"]), 1, &[11, 12]),
+            "member of target group sees it"
+        );
+    }
+
+    #[test]
     fn plain_events_reach_every_reader() {
         assert!(Visibility::default().allows(&grant(&["read"]), 1, &[]));
     }
@@ -572,12 +602,17 @@ mod tests {
         let ok = r#"{"room":"Ticket:4","by":{"id":7,"name":"Alice"},
             "events":[{"kind":"item.update","fields":["status","bad field","priority"]},
                       {"kind":"followup.add","item":{"type":"ITILFollowup","id":3},
-                       "vis":{"right":"followup","private":true,"uids":[7]}}],
+                       "vis":{"right":"followup","private":true,"uids":[7]}},
+                      {"kind":"validation.add","item":{"type":"TicketValidation","id":5},
+                       "vis":{"right":"validation","uids":[7],"groups":[9]}}],
             "notify":[{"to":[9,0],"kind":"followup"}]}"#;
         let (room, b) = Batch::parse(ok, &types()).unwrap();
         assert_eq!(room.unwrap().to_string(), "Ticket:4");
         assert_eq!(b.events[0].fields, ["status", "priority"]);
         assert_eq!(b.events[1].vis.right, Some(Right::Followup));
+        assert_eq!(b.events[2].vis.right, Some(Right::Validation));
+        assert_eq!(b.events[2].vis.uids, [7]);
+        assert_eq!(b.events[2].vis.groups, [9]);
         assert_eq!(b.notify[0].to, [9]);
 
         for bad in [

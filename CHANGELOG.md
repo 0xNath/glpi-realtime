@@ -13,6 +13,12 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
+- **Security**: approval events (`validation.*`) are now filtered by GLPI's approval view
+  rights (`see_validation`, from `TicketValidation::canView()` / `ChangeValidation::canView()`),
+  and always delivered to the approval's requester, validator, and target group members.
+  Readers whose profile cannot view approvals no longer receive `validation.*` events (and
+  list pages are no longer notified of them). Grants written before the upgrade lack
+  `see_validation` and fail closed until refreshed.
 - A tab whose own connection dropped (network, server restart) now says so once
   reconnected: items show "Live updates were interrupted: ... may have changed" with
   *Refresh*, lists are marked, the bell reloads, as when the server loses messages.
