@@ -36,4 +36,7 @@ echo "== Deployment scripts"
 echo "== Client"
 (cd "$ROOT/client" && npm run -s typecheck && npm run -s lint && npm test --silent)
 
+echo "== Cross-language contract (Rust <-> TS <-> PHP)"
+"$ROOT/scripts/test-contract.sh"
+
 echo "All suites passed."

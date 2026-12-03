@@ -7,9 +7,21 @@ export type ErrorCode =
   | "forbidden"
   | "rate_limited"
   | "too_many_rooms"
+  | "locked"
+  | "too_large"
   | "internal";
 
 export type ByeReason = "revoked" | "shutdown" | "policy" | "slow" | "idle";
+
+export type DraftKind = "followup" | "task" | "solution";
+
+export interface DraftPayload {
+  writer: Holder;
+  html: string;
+  private: boolean;
+  /** Unix seconds. */
+  updated: number;
+}
 
 export type ServerMsg =
   | { v: 1; id?: number; t: "hello"; conn: string; user: { id: number; name: string }; ping_interval: number; lock_ttl?: number }
@@ -27,6 +39,10 @@ export type ServerMsg =
   | { v: 1; id?: number; t: "resync" }
   /** A followed list row changed (fields, status, actors, solution...): no content. */
   | { v: 1; id?: number; t: "changed"; room: string }
+  /** A shared draft, to those who follow it (and to its new writer after a takeover); null when ended. */
+  | { v: 1; id?: number; t: "draft"; room: string; kind: DraftKind; draft: DraftPayload | null }
+  /** Who writes a shared draft (no content), to members who may follow it. */
+  | { v: 1; id?: number; t: "draft_info"; room: string; kind: DraftKind; writer: Holder | null; private: boolean; updated: number | null; away: boolean }
   /** Who edits the item's fields; null: nobody. */
   | { v: 1; id?: number; t: "lock"; room: string; scope: LockScope; holder: Holder | null }
   /** The user's notifications changed: refresh the bell. `alert`: ring in this tab. */
