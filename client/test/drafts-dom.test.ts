@@ -1,16 +1,36 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type DraftClient, SharedDrafts } from "../src/drafts.ts";
+import { type DraftClient, isValidDraftId, SharedDrafts } from "../src/drafts.ts";
 import { event, page, tick } from "./dom.ts";
 
-// Shared drafts in a DOM without a browser: writing, being taken over, following a
-// colleague's draft, taking over one left by a closed tab. End-to-end tests check the same
-// in GLPI (e2e/tests/collab.spec.ts).
+// Shared drafts v2 in a DOM without a browser: multi-drafts, writing, handoff/request,
+// meta capture/restore, following a colleague's draft, taking over one left by a closed tab,
+// resuming own draft after F5, and localStorage fallback.
 
 const ROOM = "Ticket:1";
 const ME = { id: 1, name: "Me", conn: "c-me" };
 const BOB = { id: 2, name: "Bob", conn: "c-bob" };
+const ALICE = { id: 3, name: "Alice", conn: "c-alice" };
+
+/** In-memory Storage mock for localStorage fallback tests. */
+function fakeStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (k: string) => map.get(k) ?? null,
+    key: (i: number) => [...map.keys()][i] ?? null,
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      map.set(k, String(v));
+    },
+  };
+}
 
 /** A fake real-time client: what was sent, and a way to deliver server messages. */
 function fakeClient() {
@@ -30,10 +50,15 @@ function fakeClient() {
 }
 
 /** GLPI's answer block with its TinyMCE (a fake, through `globalThis.tinymce`). */
-function answerBlock(document: Document, cls = "ITILFollowup") {
+function answerBlock(document: Document, cls = "ITILFollowup", extraFields = "") {
   const block = document.createElement("div");
   block.id = `new-${cls}-block`;
-  block.innerHTML = `<div class="card-body"><form><textarea name="content" id="content_${cls}"></textarea><input type="checkbox" name="is_private"></form></div>`;
+  block.innerHTML = `<div class="card-body"><form>
+    <input type="hidden" name="_glpi_csrf_token" value="secret">
+    <textarea name="content" id="content_${cls}"></textarea>
+    <input type="checkbox" name="is_private">
+    ${extraFields}
+  </form></div>`;
   document.body.append(block);
   let content = "";
   const listeners: (() => void)[] = [];
@@ -52,22 +77,28 @@ function answerBlock(document: Document, cls = "ITILFollowup") {
   return { block, editor };
 }
 
-function setup() {
+function setup(lang = "en", now = () => Date.now()) {
   const { document } = page();
   delete (globalThis as any).tinymce;
   delete (globalThis as any).bootstrap;
+  delete (globalThis as any).jQuery;
   const fake = fakeClient();
-  const drafts = new SharedDrafts(document, fake.client, ROOM, "en");
+  const storage = fakeStorage();
+  const drafts = new SharedDrafts(document, fake.client, ROOM, lang, { storage, now });
   let changes = 0;
   drafts.onChange = () => changes++;
-  return { document, drafts, ...fake, changes: () => changes };
+  return { document, drafts, storage, ...fake, changes: () => changes };
 }
 
 const debounce = () => new Promise((r) => setTimeout(r, 750)); // the 700 ms of share()
 
-test("writing: the draft is shared once typing pauses, with its privacy; sending it ends it", async () => {
-  const { document, sent, last } = setup();
-  const { block, editor } = answerBlock(document);
+test("writing: the draft is shared once typing pauses, with draft_id, privacy and meta; sending it ends it", async () => {
+  const { document, sent, last, storage } = setup();
+  const { block, editor } = answerBlock(
+    document,
+    "ITILFollowup",
+    `<select name="requesttypes_id"><option value="0">---</option><option value="3" selected>Phone</option></select>`,
+  );
   block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
   await tick();
   editor.type("<p>Hello <script>x()</script></p>");
@@ -76,24 +107,28 @@ test("writing: the draft is shared once typing pauses, with its privacy; sending
   const d = last("draft");
   assert.equal(d.room, ROOM);
   assert.equal(d.kind, "followup");
+  assert.ok(isValidDraftId(d.draft_id), "valid generated draft_id");
   assert.equal(d.private, true);
+  assert.deepEqual(d.meta, { is_private: "1", requesttypes_id: "3" });
   assert.ok(d.html.includes("Hello") && !d.html.includes("<script"), "cleaned before it leaves");
   assert.equal(sent.filter((m) => m.t === "draft").length, 1, "one send per pause");
+  assert.ok(storage.getItem(`glpi-rt-draft:${ROOM}:followup`), "saved to localStorage fallback");
 
   block.querySelector("form")!.dispatchEvent(event("submit", {}, { bubbles: true }));
-  assert.deepEqual(last("draft_end"), { t: "draft_end", room: ROOM, kind: "followup" });
+  assert.deepEqual(last("draft_end"), { t: "draft_end", room: ROOM, kind: "followup", draft_id: d.draft_id });
+  assert.equal(storage.getItem(`glpi-rt-draft:${ROOM}:followup`), null, "cleared from localStorage on submit");
 });
 
-test("someone already writes it: ours stays personal and is not sent", async () => {
-  const { document, emit, sent } = setup();
-  emit("draft_info", { room: ROOM, kind: "followup", writer: BOB, private: false, away: false });
+test("multi-drafts: writing our own followup while Bob writes his gets its own draft_id", async () => {
+  const { document, emit, sent, last } = setup();
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-bob", writer: BOB, private: false, updated: 1, away: false, rev: 1 });
   const { block, editor } = answerBlock(document);
   block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
   await tick();
-  assert.match(block.querySelector(".glpi-rt-draft-note")!.textContent!, /Bob already writes this shared draft/);
   editor.type("<p>mine</p>");
   await debounce();
-  assert.equal(sent.filter((m) => m.t === "draft").length, 0);
+  assert.equal(sent.filter((m) => m.t === "draft").length, 1);
+  assert.notEqual(last("draft").draft_id, "d-bob");
 });
 
 test("refused as locked: a note names the writer, nothing more is sent", async () => {
@@ -103,8 +138,7 @@ test("refused as locked: a note names the writer, nothing more is sent", async (
   await tick();
   editor.type("<p>v1</p>");
   await debounce();
-  // Bob got it first (his draft_info not yet seen): the server refuses ours.
-  const id = sent.length; // send() returns the message's id
+  const id = sent.length;
   emit("error", { id, code: "locked" });
   assert.match(block.querySelector(".glpi-rt-draft-note")?.textContent ?? "", /already writes this shared draft/);
   editor.type("<p>v2</p>");
@@ -128,107 +162,223 @@ test("refused as forbidden (cannot see private answers): no note, nothing more i
 });
 
 test("taken over while writing: a note says who, nothing more is sent", async () => {
-  const { document, emit, sent } = setup();
+  const { document, emit, sent, last } = setup();
   const { block, editor } = answerBlock(document);
   block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
   await tick();
   editor.type("<p>v1</p>");
   await debounce();
-  emit("draft_info", { room: ROOM, kind: "followup", writer: BOB, private: false, away: false });
+  const draftId = last("draft").draft_id;
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: draftId, writer: BOB, private: false, updated: 2, away: false, rev: 2 });
   assert.match(block.querySelector(".glpi-rt-draft-note")?.textContent ?? "", /Bob took over this draft/);
   editor.type("<p>v2</p>");
   await debounce();
   assert.equal(sent.filter((m) => m.t === "draft").length, 1, "no more sends");
 });
 
-test("a colleague's draft: join shows it live in a sandboxed frame, leave stops it", async () => {
+test("a colleague's draft: join shows it live in a sandboxed frame, Request hand asks ownership, leave stops it", async () => {
   const { document, drafts, emit, last, changes } = setup();
-  emit("draft_info", { room: ROOM, kind: "followup", writer: BOB, private: false, away: false });
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-bob", writer: BOB, private: false, updated: 1, away: false, rev: 1 });
   assert.equal(changes(), 1);
+  const info = drafts.info("followup", "d-bob")!;
   const placeholder = document.createElement("div");
   placeholder.innerHTML = `<div class="card-body"></div>`;
-  drafts.decorate(placeholder, "followup", BOB.id);
+  drafts.decorate(placeholder, info);
   const join = [...placeholder.querySelectorAll("button")].find((b) => b.textContent!.includes("Join"))!;
+  const req = [...placeholder.querySelectorAll("button")].find((b) => b.textContent === "Request hand")!;
   assert.ok(join, "a Join button");
+  assert.ok(req, "a Request hand button on active draft");
   assert.equal([...placeholder.querySelectorAll("button")].some((b) => b.textContent === "Take over"), false, "no takeover while Bob is there");
-  join.click();
-  assert.deepEqual(last("draft_watch"), { t: "draft_watch", room: ROOM, kind: "followup", on: true });
 
-  drafts.decorate(placeholder, "followup", BOB.id); // redrawn on onChange
+  req.click();
+  assert.deepEqual(last("draft_request"), { t: "draft_request", room: ROOM, kind: "followup", draft_id: "d-bob" });
+
+  join.click();
+  assert.deepEqual(last("draft_watch"), { t: "draft_watch", room: ROOM, kind: "followup", draft_id: "d-bob", on: true });
+
+  drafts.decorate(placeholder, info); // redrawn on onChange
   const frame = placeholder.querySelector("iframe")!;
   assert.equal(frame.getAttribute("sandbox"), "", "no script, no same-origin");
-  emit("draft", { room: ROOM, kind: "followup", draft: { html: "<p>Bob's text</p>", writer: BOB } });
+  emit("draft", { room: ROOM, kind: "followup", draft_id: "d-bob", draft: { html: "<p>Bob's text</p>", private: false, writer: BOB, updated: 2, rev: 2 } });
   assert.match((frame as HTMLIFrameElement).srcdoc, /Bob's text/);
   assert.match((frame as HTMLIFrameElement).srcdoc, /default-src 'none'/);
 
   [...placeholder.querySelectorAll("button")].find((b) => b.textContent === "Leave")!.click();
-  assert.deepEqual(last("draft_watch"), { t: "draft_watch", room: ROOM, kind: "followup", on: false });
+  assert.deepEqual(last("draft_watch"), { t: "draft_watch", room: ROOM, kind: "followup", draft_id: "d-bob", on: false });
 });
 
-test("no buttons on our own draft, nor on another user's placeholder", () => {
+test("active writer sees Hand off button and inline banner on incoming draft_request", async () => {
+  const { document, emit, last } = setup();
+  const { block, editor } = answerBlock(document);
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  editor.type("<p>Working on it</p>");
+  await debounce();
+  const draftId = last("draft").draft_id;
+
+  const handOffBtn = [...block.querySelectorAll("button")].find((b) => b.textContent === "Hand off");
+  assert.ok(handOffBtn, "Hand off button shown to active writer");
+
+  // Alice requests hand -> inline banner appears; Dismiss removes it.
+  emit("draft_request", { room: ROOM, kind: "followup", draft_id: draftId, by: ALICE });
+  assert.match(block.querySelector(".glpi-rt-draft-request")?.textContent ?? "", /Alice requests to take over this draft/);
+  [...block.querySelectorAll<HTMLButtonElement>(".glpi-rt-draft-request button")].find((b) => b.textContent === "Dismiss")!.click();
+  assert.equal(block.querySelector(".glpi-rt-draft-request"), null, "dismissed");
+
+  // Bob requests hand -> Accept sends draft_handoff with to_conn.
+  emit("draft_request", { room: ROOM, kind: "followup", draft_id: draftId, by: BOB });
+  [...block.querySelectorAll<HTMLButtonElement>(".glpi-rt-draft-request button")].find((b) => b.textContent === "Accept")!.click();
+  assert.deepEqual(last("draft_handoff"), { t: "draft_handoff", room: ROOM, kind: "followup", draft_id: draftId, to_conn: BOB.conn });
+  assert.match(block.querySelector(".glpi-rt-draft-note")?.textContent ?? "", /handed off this draft to Bob/);
+});
+
+test("voluntary Hand off button releases draft without to_conn", async () => {
+  const { document, last } = setup();
+  const { block, editor } = answerBlock(document);
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  editor.type("<p>Release me</p>");
+  await debounce();
+  const draftId = last("draft").draft_id;
+
+  const handOffBtn = [...block.querySelectorAll("button")].find((b) => b.textContent === "Hand off")!;
+  handOffBtn.click();
+  assert.deepEqual(last("draft_handoff"), { t: "draft_handoff", room: ROOM, kind: "followup", draft_id: draftId });
+  assert.match(block.querySelector(".glpi-rt-draft-note")?.textContent ?? "", /You handed off this draft/);
+});
+
+test("no buttons on our own active tab's draft", () => {
   const { document, drafts, emit } = setup();
-  emit("draft_info", { room: ROOM, kind: "followup", writer: ME, private: false, away: false });
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-mine", writer: ME, private: false, updated: 1, away: false, rev: 1 });
   const mine = document.createElement("div");
-  drafts.decorate(mine, "followup", ME.id);
-  assert.ok(mine.querySelector("button") === null);
-  emit("draft_info", { room: ROOM, kind: "task", writer: BOB, private: false, away: false });
-  const other = document.createElement("div");
-  drafts.decorate(other, "task", 99);
-  assert.ok(other.querySelector("button") === null);
+  drafts.decorate(mine, drafts.info("followup", "d-mine")!);
+  assert.equal(mine.querySelector("button"), null);
 });
 
-test("a draft left by a closed tab: listed, taken over into our own form, then ours", async () => {
+test("a draft left by a closed tab: listed, taken over into our own form with meta restored, then ours", async () => {
   const { document, drafts, emit, last, sent } = setup();
-  const { block, editor } = answerBlock(document, "ITILSolution");
-  emit("draft_info", { room: ROOM, kind: "solution", writer: BOB, private: true, away: true });
-  assert.deepEqual(drafts.leftBehind().map(([k]) => k), ["solution"]);
-  assert.equal(drafts.leftLabel("solution", drafts.info("solution")!), "solution draft left by Bob");
+  const { block, editor } = answerBlock(
+    document,
+    "ITILSolution",
+    `<select name="solutiontypes_id"><option value="0">---</option><option value="5">Fix</option></select>`,
+  );
+  let selectChanged = 0;
+  block.querySelector("select[name='solutiontypes_id']")!.addEventListener("change", () => selectChanged++);
+
+  emit("draft_info", { room: ROOM, kind: "solution", draft_id: "d-sol-1", writer: BOB, private: true, updated: 1, away: true, rev: 1 });
+  assert.deepEqual(drafts.leftBehind().map((d) => d.kind), ["solution"]);
+  assert.equal(drafts.leftLabel("solution", drafts.info("solution", "d-sol-1")!), "solution draft left by Bob");
 
   // GLPI's Bootstrap: showing the closed answer form fires shown.bs.collapse.
   (globalThis as any).bootstrap = {
     Collapse: { getOrCreateInstance: (el: Element) => ({ show: () => el.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true })) }) },
   };
   const placeholder = document.createElement("div");
-  drafts.decorate(placeholder, "solution", BOB.id);
+  drafts.decorate(placeholder, drafts.info("solution", "d-sol-1")!);
   [...placeholder.querySelectorAll("button")].find((b) => b.textContent === "Take over")!.click();
-  assert.deepEqual(last("draft_take"), { t: "draft_take", room: ROOM, kind: "solution" });
+  assert.deepEqual(last("draft_take"), { t: "draft_take", room: ROOM, kind: "solution", draft_id: "d-sol-1" });
 
-  // The server makes us the writer and sends the text.
-  emit("draft", { room: ROOM, kind: "solution", draft: { html: "<p>Bob's solution</p>", private: true, writer: ME } });
+  // The server makes us the writer and sends the text + meta.
+  emit("draft", {
+    room: ROOM,
+    kind: "solution",
+    draft_id: "d-sol-1",
+    draft: { html: "<p>Bob's solution</p>", private: true, meta: { solutiontypes_id: "5" }, writer: ME, updated: 2, rev: 2 },
+  });
   await tick();
   await tick();
   assert.equal(editor.getContent(), "<p>Bob's solution</p>");
   assert.equal(block.querySelector<HTMLInputElement>("input[name='is_private']")!.checked, true, "its privacy too");
+  assert.equal(block.querySelector<HTMLSelectElement>("select[name='solutiontypes_id']")!.value, "5", "meta select restored");
+  assert.equal(selectChanged, 1, "change event fired on select");
   const locks = sent.filter((m) => m.t === "lock");
   assert.deepEqual(locks, [
     { t: "lock", room: ROOM, scope: "solution", force: true },
     { t: "lock", room: ROOM, force: true, reason: "solution" },
   ], "a solution brings its locks along");
 
-  // Ours now: edits are shared, a reconnection shares it again.
+  // Ours now with the SAME draft_id: edits are shared, a reconnection shares it again.
   editor.type("<p>Bob's solution, finished</p>");
   await debounce();
   assert.match(last("draft").html, /finished/);
+  assert.equal(last("draft").draft_id, "d-sol-1");
   const before = sent.length;
   emit("subscribed", { room: ROOM });
   await tick();
   assert.equal(sent.length, before + 1);
   assert.equal(last("draft").kind, "solution");
+  assert.equal(last("draft").draft_id, "d-sol-1");
+});
+
+test("own draft from before F5 / another tab shows Resume your draft and Discard", () => {
+  const { document, drafts, emit, last, storage } = setup();
+  storage.setItem(`glpi-rt-draft:${ROOM}:followup`, JSON.stringify({ html: "<p>local</p>", private: false, meta: {}, savedAt: Date.now() }));
+  emit("draft_info", {
+    room: ROOM,
+    kind: "followup",
+    draft_id: "d-old-me",
+    writer: { id: ME.id, name: ME.name, conn: "c-old-tab", since: 1 },
+    private: false,
+    updated: 1,
+    away: true,
+    rev: 1,
+  });
+  const info = drafts.info("followup", "d-old-me")!;
+  assert.equal(drafts.ownDrafts().length, 1);
+  const card = document.createElement("div");
+  card.innerHTML = `<div class="card-body"></div>`;
+  drafts.decorate(card, info);
+  const buttons = [...card.querySelectorAll("button")];
+  assert.deepEqual(buttons.map((b) => b.textContent), ["Resume your draft", "Discard"]);
+
+  buttons[0]!.click();
+  assert.deepEqual(last("draft_take"), { t: "draft_take", room: ROOM, kind: "followup", draft_id: "d-old-me" });
+
+  buttons[1]!.click();
+  assert.deepEqual(last("draft_end"), { t: "draft_end", room: ROOM, kind: "followup", draft_id: "d-old-me" });
+  assert.equal(storage.getItem(`glpi-rt-draft:${ROOM}:followup`), null, "Discard clears localStorage fallback");
+});
+
+test("localStorage fallback restores in 1 click when no server draft exists for us", async () => {
+  const now = 1_700_000_000_000;
+  const { document, storage } = setup("en", () => now);
+  storage.setItem(
+    `glpi-rt-draft:${ROOM}:task`,
+    JSON.stringify({ html: "<p>Saved locally</p>", private: true, meta: { state: "2" }, savedAt: now - 1000 }),
+  );
+  const { block, editor } = answerBlock(
+    document,
+    "TicketTask",
+    `<select name="state"><option value="1">Todo</option><option value="2">Done</option></select>`,
+  );
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+
+  const banner = block.querySelector(".glpi-rt-draft-local")!;
+  assert.ok(banner, "local draft restore banner shown");
+  const restoreBtn = [...banner.querySelectorAll("button")].find((b) => b.textContent === "Restore")!;
+  restoreBtn.click();
+  await tick();
+  assert.equal(editor.getContent(), "<p>Saved locally</p>");
+  assert.equal(block.querySelector<HTMLInputElement>("input[name='is_private']")!.checked, true);
+  assert.equal(block.querySelector<HTMLSelectElement>("select[name='state']")!.value, "2");
+  assert.equal(block.querySelector(".glpi-rt-draft-local"), null, "banner removed after restore");
 });
 
 test("the followed draft ended: we stop following it", () => {
   const { document, drafts, emit, last } = setup();
-  emit("draft_info", { room: ROOM, kind: "task", writer: BOB, private: false, away: false });
+  emit("draft_info", { room: ROOM, kind: "task", draft_id: "d-t1", writer: BOB, private: false, updated: 1, away: false, rev: 1 });
   const placeholder = document.createElement("div");
-  drafts.decorate(placeholder, "task", BOB.id);
+  drafts.decorate(placeholder, drafts.info("task", "d-t1")!);
   placeholder.querySelector("button")!.click();
-  emit("draft", { room: ROOM, kind: "task", draft: null });
-  assert.deepEqual(last("draft_watch"), { t: "draft_watch", room: ROOM, kind: "task", on: false });
+  emit("draft", { room: ROOM, kind: "task", draft_id: "d-t1", draft: null });
+  assert.deepEqual(last("draft_watch"), { t: "draft_watch", room: ROOM, kind: "task", draft_id: "d-t1", on: false });
 });
 
-test("messages of other rooms are ignored", () => {
+test("messages of other rooms or invalid draft_ids are ignored", () => {
   const { drafts, emit, changes } = setup();
-  emit("draft_info", { room: "Ticket:2", kind: "followup", writer: BOB, private: false, away: true });
+  emit("draft_info", { room: "Ticket:2", kind: "followup", draft_id: "d1", writer: BOB, private: false, updated: 1, away: true, rev: 1 });
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "bad/id!", writer: BOB, private: false, updated: 1, away: true, rev: 1 });
   assert.equal(drafts.info("followup"), undefined);
   assert.equal(changes(), 0);
 });
@@ -236,13 +386,13 @@ test("messages of other rooms are ignored", () => {
 test("a followed draft with GLPI's images: shown at once, then with the images inlined", async () => {
   const { document, drafts, emit } = setup();
   (globalThis as any).fetch = async () => ({ ok: true, blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }) });
-  emit("draft_info", { room: ROOM, kind: "followup", writer: BOB, private: false, away: false });
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-img", writer: BOB, private: false, updated: 1, away: false, rev: 1 });
   const ph = document.createElement("div");
-  drafts.decorate(ph, "followup", BOB.id);
+  drafts.decorate(ph, drafts.info("followup", "d-img")!);
   ph.querySelector("button")!.click(); // join
-  drafts.decorate(ph, "followup", BOB.id);
+  drafts.decorate(ph, drafts.info("followup", "d-img")!);
   const frame = ph.querySelector("iframe") as HTMLIFrameElement;
-  emit("draft", { room: ROOM, kind: "followup", draft: { html: `<p><img src="/front/document.send.php?docid=9"></p>`, writer: BOB } });
+  emit("draft", { room: ROOM, kind: "followup", draft_id: "d-img", draft: { html: `<p><img src="/front/document.send.php?docid=9"></p>`, private: false, writer: BOB, updated: 2, rev: 2 } });
   assert.match(frame.srcdoc, /document\.send\.php\?docid=9/, "first as is");
   for (let i = 0; i < 10; i++) await tick();
   assert.match(frame.srcdoc, /data:image\/png;base64,AQID/, "then inlined (the frame loads nothing itself)");
@@ -257,9 +407,9 @@ test("an image that cannot be read stays as it is", async () => {
 
 test("a draft ended by its writer is forgotten; too large to share: said", async () => {
   const { document, drafts, emit, sent, changes } = setup();
-  emit("draft_info", { room: ROOM, kind: "task", writer: BOB, private: false, away: true });
-  emit("draft_info", { room: ROOM, kind: "task", writer: null, private: false, away: false });
-  assert.equal(drafts.info("task"), undefined);
+  emit("draft_info", { room: ROOM, kind: "task", draft_id: "d-t1", writer: BOB, private: false, updated: 1, away: true, rev: 1 });
+  emit("draft_info", { room: ROOM, kind: "task", draft_id: "d-t1", writer: null, private: false, updated: 2, away: false, rev: 2 });
+  assert.equal(drafts.info("task", "d-t1"), undefined);
   assert.equal(changes(), 2);
   const { block, editor } = answerBlock(document);
   block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
@@ -272,7 +422,7 @@ test("a draft ended by its writer is forgotten; too large to share: said", async
 
 test("taking over a draft whose answer form is not on this page: nothing breaks", async () => {
   const { emit, sent } = setup();
-  emit("draft", { room: ROOM, kind: "solution", draft: { html: "<p>x</p>", private: false, writer: ME } });
+  emit("draft", { room: ROOM, kind: "solution", draft_id: "d-sol", draft: { html: "<p>x</p>", private: false, writer: ME, updated: 1, rev: 1 } });
   await tick();
   assert.equal(sent.some((m) => m.t === "lock"), false, "no form, no locks taken");
 });

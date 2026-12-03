@@ -4,15 +4,19 @@ import type { Holder } from "./protocol.ts";
 import { SEL } from "./glpi.ts";
 
 /**
- * Shared answer drafts (step 5): one per item and kind (followup, task, solution).
+ * Shared answer drafts (v2): multiple simultaneous drafts per item and kind
+ * (followup, task, solution), voluntary handoff and takeover requests, form metadata
+ * capture/restore, own-draft resume after reload, and a localStorage fallback.
  *
- * - The writer keeps GLPI's editor (TinyMCE); what they type is shared as they type,
- *   without pasted images (too large: shown as "[image]").
- * - Others see "Join" on the "Alice is writing…" placeholder and follow the draft live,
- *   read-only, in a sandboxed frame (no script, no remote content): another user's HTML
- *   never runs in this page.
- * - "Take over" is offered when the writer's tab is inactive or closed: the draft opens
- *   in one's own answer form, which then becomes the shared one.
+ * - The writer keeps GLPI's editor (TinyMCE); what they type (and form metadata) is
+ *   shared as they type, without pasted data: images (shown as "[image]").
+ * - Others see "Join" on each active draft and follow it live, read-only, in a
+ *   sandboxed frame (no script, no remote content): another user's HTML never runs in
+ *   this page.
+ * - Followers can request ownership ("Request hand"); the active writer can accept or
+ *   voluntarily release ("Hand off"). "Take over" is offered when the writer is away
+ *   or released the draft.
+ * - Own drafts from before a reload or another tab show "Resume your draft" / "Discard".
  */
 
 export type DraftKind = "followup" | "task" | "solution";
@@ -26,14 +30,298 @@ export const DRAFT_BLOCKS: Record<string, DraftKind> = {
   ITILSolution: "solution",
 };
 
+const VALID_DRAFT_ID = /^[A-Za-z0-9_-]{1,32}$/;
+const DRAFT_ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+
+export function isDraftKind(k: unknown): k is DraftKind {
+  return k === "followup" || k === "task" || k === "solution";
+}
+
+export function isValidDraftId(id: unknown): id is string {
+  return typeof id === "string" && VALID_DRAFT_ID.test(id);
+}
+
+/** Generates a short random draft id matching `[A-Za-z0-9_-]{1,32}`. */
+export function newDraftId(len = 12): string {
+  const bytes = new Uint8Array(len);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < len; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let out = "";
+  for (let i = 0; i < len; i++) out += DRAFT_ID_ALPHABET[bytes[i]! & 63]!;
+  return out;
+}
+
+export function draftKey(kind: DraftKind, draftId: string): string {
+  return `${kind}:${draftId}`;
+}
+
 export interface DraftInfo {
+  kind: DraftKind;
+  draftId: string;
   writer: Holder | null;
   private: boolean;
+  updated: number;
   away: boolean;
+  rev: number;
+}
+
+export interface DraftRequester {
+  id: number;
+  name: string;
+  conn: string;
+}
+
+export interface LocalDraft {
+  html: string;
+  private: boolean;
+  meta: Record<string, string>;
+  savedAt: number;
 }
 
 /** Largest draft the server accepts (bytes of HTML). */
 export const MAX_HTML = 48 * 1024;
+/** Limits on form metadata attached to a draft (shared with server). */
+export const MAX_META_KEYS = 16;
+export const MAX_META_KEY = 64;
+export const MAX_META_VAL = 256;
+/** localStorage fallback limits. */
+export const LOCAL_MAX_BYTES = 48 * 1024;
+export const LOCAL_TTL_MS = 24 * 60 * 60 * 1000;
+
+const ENCODER = new TextEncoder();
+
+function utf8Bytes(s: string): number {
+  return ENCODER.encode(s).length;
+}
+
+const EXCLUDED_INPUT_TYPES = new Set(["hidden", "submit", "button", "reset", "file", "password", "image"]);
+const EXCLUDED_FIELD_NAMES = new Set([
+  "content",
+  "id",
+  "items_id",
+  "itemtype",
+  "tickets_id",
+  "changes_id",
+  "problems_id",
+  "add",
+  "update",
+  "delete",
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+function isMetaControl(el: Element): { name: string; tag: string; type: string } | null {
+  const tag = el.tagName.toUpperCase();
+  if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") return null;
+  if ((el as HTMLInputElement).disabled) return null;
+  const name = el.getAttribute("name")?.trim() ?? "";
+  if (!name || name.startsWith("_") || EXCLUDED_FIELD_NAMES.has(name)) return null;
+  const type = tag === "INPUT" ? (el.getAttribute("type")?.toLowerCase() ?? "text") : "";
+  if (tag === "INPUT" && EXCLUDED_INPUT_TYPES.has(type)) return null;
+  return { name, tag, type };
+}
+
+/**
+ * Captures form metadata from an answer block (selects, checkboxes, radios, inputs),
+ * excluding `content`, CSRF/hidden/identity fields, and empty defaults.
+ * Bounded to 16 keys, key <= 64 UTF-8 bytes, value <= 256 UTF-8 bytes.
+ */
+export function captureMeta(block: Element): Record<string, string> {
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const el of Array.from(block.querySelectorAll("input, select, textarea"))) {
+    if (count >= MAX_META_KEYS) break;
+    const ctrl = isMetaControl(el);
+    if (!ctrl) continue;
+    if (own(out, ctrl.name) !== undefined) continue;
+
+    let val: string | null = null;
+    if (ctrl.tag === "INPUT" && ctrl.type === "checkbox") {
+      if ((el as HTMLInputElement).checked) val = "1";
+    } else if (ctrl.tag === "INPUT" && ctrl.type === "radio") {
+      if ((el as HTMLInputElement).checked) val = (el as HTMLInputElement).value;
+    } else {
+      const raw = (el as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).value ?? "";
+      if (raw !== "" && !(raw === "0" && ctrl.name.endsWith("_id"))) val = raw;
+    }
+
+    if (val === null) continue;
+    if (utf8Bytes(ctrl.name) > MAX_META_KEY || utf8Bytes(val) > MAX_META_VAL) continue;
+    out[ctrl.name] = val;
+    count++;
+  }
+  return out;
+}
+
+/**
+ * Restores captured form metadata into an answer block, dispatching `change` events
+ * (and jQuery `change` for Select2) so GLPI's UI updates cleanly.
+ */
+export function restoreMeta(block: Element, meta?: Record<string, string>): void {
+  if (!meta || typeof meta !== "object") return;
+  const $ = (globalThis as any).jQuery;
+  const Ev = block.ownerDocument?.defaultView?.Event ?? (globalThis as any).window?.Event ?? globalThis.Event;
+
+  for (const el of Array.from(block.querySelectorAll("input, select, textarea"))) {
+    const ctrl = isMetaControl(el);
+    if (!ctrl) continue;
+    const val = own(meta, ctrl.name);
+    if (typeof val !== "string") continue;
+
+    if (ctrl.tag === "INPUT" && ctrl.type === "checkbox") {
+      const input = el as HTMLInputElement;
+      const want = val === "1" || val === "true" || (val !== "0" && val !== "false" && val === input.value);
+      if (input.checked !== want) {
+        input.checked = want;
+        if (Ev) input.dispatchEvent(new Ev("change", { bubbles: true }));
+      }
+    } else if (ctrl.tag === "INPUT" && ctrl.type === "radio") {
+      const input = el as HTMLInputElement;
+      const want = input.value === val;
+      if (input.checked !== want) {
+        input.checked = want;
+        if (Ev) input.dispatchEvent(new Ev("change", { bubbles: true }));
+      }
+    } else if (ctrl.tag === "SELECT") {
+      const select = el as HTMLSelectElement;
+      const options = Array.from(select.querySelectorAll("option"));
+      const match = options.find((o) => o.value === val);
+      if (match && select.value !== val) {
+        for (const o of options) o.selected = o === match;
+        if (select.value !== val) {
+          try {
+            select.value = val;
+          } catch {
+            /* read-only in DOM shims once option.selected is set */
+          }
+        }
+        if (Ev) select.dispatchEvent(new Ev("change", { bubbles: true }));
+        if (typeof $ === "function") $(select).trigger?.("change");
+      }
+    } else {
+      const field = el as HTMLInputElement | HTMLTextAreaElement;
+      if (field.value !== val) {
+        field.value = val;
+        if (Ev) {
+          field.dispatchEvent(new Ev("input", { bubbles: true }));
+          field.dispatchEvent(new Ev("change", { bubbles: true }));
+        }
+      }
+    }
+  }
+}
+
+export function localDraftKey(room: string, kind: DraftKind): string {
+  return `glpi-rt-draft:${room}:${kind}`;
+}
+
+function defaultStorage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalDraft(
+  room: string,
+  kind: DraftKind,
+  draft: Omit<LocalDraft, "savedAt">,
+  storage: Storage | null = defaultStorage(),
+  now = Date.now(),
+): boolean {
+  if (!storage) return false;
+  const key = localDraftKey(room, kind);
+  if (!draft.html.trim()) {
+    try {
+      storage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+    return false;
+  }
+  const payload = JSON.stringify({
+    html: draft.html,
+    private: !!draft.private,
+    meta: draft.meta ?? {},
+    savedAt: now,
+  });
+  if (utf8Bytes(payload) > LOCAL_MAX_BYTES) return false;
+  try {
+    storage.setItem(key, payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadLocalDraft(
+  room: string,
+  kind: DraftKind,
+  storage: Storage | null = defaultStorage(),
+  now = Date.now(),
+): LocalDraft | null {
+  if (!storage) return null;
+  const key = localDraftKey(room, kind);
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(key);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<LocalDraft>;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      typeof parsed.html !== "string" ||
+      !parsed.html.trim() ||
+      typeof parsed.savedAt !== "number" ||
+      !Number.isFinite(parsed.savedAt)
+    ) {
+      storage.removeItem(key);
+      return null;
+    }
+    if (now - parsed.savedAt > LOCAL_TTL_MS || parsed.savedAt > now + 60_000) {
+      storage.removeItem(key);
+      return null;
+    }
+    const meta: Record<string, string> = {};
+    if (parsed.meta && typeof parsed.meta === "object") {
+      let count = 0;
+      for (const [k, v] of Object.entries(parsed.meta)) {
+        if (count >= MAX_META_KEYS) break;
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        if (typeof v === "string" && utf8Bytes(k) <= MAX_META_KEY && utf8Bytes(v) <= MAX_META_VAL) {
+          meta[k] = v;
+          count++;
+        }
+      }
+    }
+    return { html: parsed.html, private: !!parsed.private, meta, savedAt: parsed.savedAt };
+  } catch {
+    try {
+      storage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+}
+
+export function clearLocalDraft(room: string, kind: DraftKind, storage: Storage | null = defaultStorage()): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(localDraftKey(room, kind));
+  } catch {
+    /* ignore */
+  }
+}
 
 /** Removes what must not be shared: pasted images (data URLs, huge) and scripts. */
 export function cleanHtml(html: string): string {
@@ -51,7 +339,19 @@ export function frameDoc(html: string): string {
     "<!doctype html><html><head><meta charset=utf-8>" +
     // Images only as data: URLs, inlined by the page from GLPI (see inlineImages).
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">` +
-    "<style>body{font:14px/1.4 system-ui,sans-serif;margin:.5rem;color:#1d273b;word-wrap:break-word}img{max-width:100%}</style>" +
+    "<style>" +
+    "body{font:14px/1.45 system-ui,sans-serif;margin:.5rem;color:#1d273b;word-wrap:break-word}" +
+    "img{max-width:100%;height:auto}" +
+    "table{border-collapse:collapse;width:100%;margin:.4rem 0}" +
+    "th,td{border:1px solid #d9dbde;padding:.25rem .45rem;text-align:left;vertical-align:top}" +
+    "th{background:#f8fafc;font-weight:600}" +
+    "blockquote{border-left:3px solid #cbd5e1;margin:.4rem 0;padding:.2rem .75rem;color:#475569}" +
+    "pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;background:#f1f5f9;border-radius:3px}" +
+    "code{padding:.1em .3em}" +
+    "pre{padding:.5rem;overflow-x:auto;margin:.4rem 0}" +
+    "pre code{padding:0;background:transparent}" +
+    "ul,ol{padding-left:1.5rem;margin:.3rem 0}" +
+    "</style>" +
     `</head><body>${html}</body></html>`
   );
 }
@@ -120,6 +420,21 @@ const TEXT = register("drafts", {
     join: "Rejoindre",
     leave: "Quitter",
     take: "Prendre la suite",
+    requestHand: "Demander la main",
+    requested: "Main demandée",
+    handOff: "Céder la main",
+    accept: "Céder",
+    dismiss: "Ignorer",
+    resume: "Reprendre votre brouillon",
+    discard: "Supprimer",
+    restoreLocal: "Restaurer",
+    localSaved: "Un brouillon local a été enregistré précédemment.",
+    requestFrom: (n: string) => `${n} demande à reprendre ce brouillon`,
+    handedOff: "Vous avez cédé la main sur ce brouillon.",
+    handedOffTo: (n: string) => `Vous avez cédé la main à ${n}.`,
+    ownDraft: (k: string) => `Votre brouillon de ${k} en cours`,
+    available: (k: string) => `Brouillon de ${k} disponible`,
+    writing: (n: string, k: string) => `Brouillon de ${k} en cours par ${n}`,
     left: (n: string, k: string) => `Brouillon de ${k} laissé par ${n}`,
     taken: (n: string) => `${n} a pris la suite de ce brouillon : envoyez-le seulement si vous en êtes sûr.`,
     shared: (n: string) => `${n} rédige déjà ce brouillon partagé : le vôtre reste personnel.`,
@@ -129,6 +444,21 @@ const TEXT = register("drafts", {
     join: "Join",
     leave: "Leave",
     take: "Take over",
+    requestHand: "Request hand",
+    requested: "Requested",
+    handOff: "Hand off",
+    accept: "Accept",
+    dismiss: "Dismiss",
+    resume: "Resume your draft",
+    discard: "Discard",
+    restoreLocal: "Restore",
+    localSaved: "A local draft was saved earlier.",
+    requestFrom: (n: string) => `${n} requests to take over this draft`,
+    handedOff: "You handed off this draft.",
+    handedOffTo: (n: string) => `You handed off this draft to ${n}.`,
+    ownDraft: (k: string) => `Your unfinished ${k} draft`,
+    available: (k: string) => `Available ${k} draft`,
+    writing: (n: string, k: string) => `${k} draft being written by ${n}`,
     left: (n: string, k: string) => `${k} draft left by ${n}`,
     taken: (n: string) => `${n} took over this draft: only send it if you are sure.`,
     shared: (n: string) => `${n} already writes this shared draft: yours stays personal.`,
@@ -141,6 +471,12 @@ const STYLE = `
 .glpi-rt-draft-view iframe { width:100%; height:12rem; border:1px solid var(--tblr-border-color, #e6e7e9); border-radius:4px; background:#fff; }
 .glpi-rt-draft-actions { display:flex; gap:.4rem; margin-top:.4rem; flex-wrap:wrap; }
 .glpi-rt-draft-note { font-size:.8rem; color:var(--tblr-warning, #f59f00); margin:.25rem 0; }
+.glpi-rt-draft-bar { display:flex; justify-content:flex-end; gap:.4rem; margin-bottom:.4rem; }
+.glpi-rt-draft-request, .glpi-rt-draft-local { display:flex; align-items:center; justify-content:space-between; gap:.5rem; flex-wrap:wrap;
+  font-size:.85rem; padding:.4rem .6rem; margin-bottom:.4rem; border-radius:4px;
+  border:1px solid var(--tblr-border-color, #e6e7e9); background:var(--tblr-bg-surface-secondary, #f8fafc); }
+.glpi-rt-draft-request-actions, .glpi-rt-draft-local-actions { display:flex; gap:.35rem; }
+.glpi-rt-draft-own .timeline-content { border-color:var(--tblr-primary, #206bc4); }
 `;
 
 export interface DraftClient {
@@ -154,6 +490,11 @@ export interface Editor {
   getContent(): string;
   setContent(html: string): void;
   on(events: string, fn: () => void): void;
+}
+
+export interface SharedDraftsOptions {
+  storage?: Storage | null;
+  now?: () => number;
 }
 
 /**
@@ -176,21 +517,29 @@ export class SharedDrafts {
   private readonly client: DraftClient;
   private readonly room: string;
   private readonly lang: Lang;
-  private readonly infos = new Map<DraftKind, DraftInfo>();
-  /** Draft we write: kind, and whether the server accepted us as its writer. */
-  private writing: { kind: DraftKind; block: Element; shared: boolean; timer?: ReturnType<typeof setTimeout> } | null = null;
-  private watching: DraftKind | null = null;
-  private readonly frames = new Map<DraftKind, HTMLIFrameElement>();
-  private readonly pending = new Map<number, DraftKind>();
+  private readonly storage: Storage | null;
+  private readonly now: () => number;
+  /** Active drafts keyed by `${kind}:${draft_id}`. */
+  private readonly infos = new Map<string, DraftInfo>();
+  /** Draft we write: kind, draftId, block, and whether the server accepted us as its writer. */
+  private writing: { kind: DraftKind; draftId: string; block: Element; shared: boolean; timer?: ReturnType<typeof setTimeout> } | null = null;
+  private watching: { kind: DraftKind; draftId: string; key: string } | null = null;
+  private readonly frames = new Map<string, HTMLIFrameElement>();
+  private readonly pending = new Map<number, string>();
   private readonly images = new Map<string, Promise<string | null>>();
-  /** Called when placeholders must be drawn again (infos changed). */
+  private readonly boundBlocks = new WeakSet<Element>();
+  private readonly requested = new Set<string>();
+  private readonly incomingRequests = new Map<string, DraftRequester>();
+  /** Called when placeholders must be drawn again (infos/watch/request changed). */
   onChange: () => void = () => {};
 
-  constructor(doc: Document, client: DraftClient, room: string, lang: string) {
+  constructor(doc: Document, client: DraftClient, room: string, lang: string, opts: SharedDraftsOptions = {}) {
     this.doc = doc;
     this.client = client;
     this.room = room;
     this.lang = lang.slice(0, 2).toLowerCase() === "fr" ? "fr" : "en";
+    this.storage = opts.storage !== undefined ? opts.storage : defaultStorage();
+    this.now = opts.now ?? (() => Date.now());
     const style = doc.createElement("style");
     style.textContent = STYLE;
     doc.head.appendChild(style);
@@ -202,116 +551,313 @@ export class SharedDrafts {
     doc.addEventListener(
       "submit",
       (e) => {
-        if (this.writing && this.writing.block.contains(e.target as Node)) this.stopWriting();
+        const w = this.writing;
+        if (w && w.block.contains(e.target as Node)) {
+          clearLocalDraft(this.room, w.kind, this.storage);
+          this.stopWriting();
+        }
       },
       true,
     );
 
     client.on("draft_info", (m) => {
-      if (m.room !== room) return;
-      const was = this.infos.get(m.kind);
-      if (m.writer) this.infos.set(m.kind, { writer: m.writer, private: m.private, away: m.away });
-      else this.infos.delete(m.kind);
+      if (m.room !== room || !isDraftKind(m.kind) || !isValidDraftId(m.draft_id)) return;
+      const key = draftKey(m.kind, m.draft_id);
+      const was = this.infos.get(key);
+      if (m.writer || m.away) {
+        this.infos.set(key, {
+          kind: m.kind,
+          draftId: m.draft_id,
+          writer: m.writer ?? null,
+          private: !!m.private,
+          updated: typeof m.updated === "number" ? m.updated : 0,
+          away: !!m.away,
+          rev: typeof m.rev === "number" ? m.rev : 0,
+        });
+      } else {
+        this.infos.delete(key);
+        this.requested.delete(key);
+        if (this.watching?.key === key) {
+          this.frames.delete(key);
+          this.watching = null;
+        }
+      }
+      if (was?.writer?.conn !== m.writer?.conn) this.requested.delete(key);
       // Someone took over the draft we were writing.
       const w = this.writing;
-      if (w && w.kind === m.kind && w.shared && m.writer && m.writer.conn !== client.conn) {
+      if (w && w.kind === m.kind && w.draftId === m.draft_id && w.shared && m.writer && m.writer.conn !== client.conn) {
         w.shared = false;
+        this.incomingRequests.clear();
+        this.clearWriterUi(w.block);
         this.note(w.block, TEXT[this.lang].taken(m.writer.name));
       }
-      if (was?.writer?.conn !== m.writer?.conn || was?.away !== m.away) this.onChange();
+      const changed =
+        was?.writer?.conn !== m.writer?.conn ||
+        was?.away !== !!m.away ||
+        (!was && !!(m.writer || m.away)) ||
+        (!!was && !m.writer && !m.away);
+      if (changed) this.onChange();
     });
+
     client.on("draft", (m) => {
-      if (m.room !== room) return;
+      if (m.room !== room || !isDraftKind(m.kind) || !isValidDraftId(m.draft_id)) return;
+      const key = draftKey(m.kind, m.draft_id);
       if (m.draft?.writer?.conn && m.draft.writer.conn === client.conn) {
-        void this.continueWith(m.kind, m.draft.html, m.draft.private); // our takeover
+        void this.continueWith(m.kind, m.draft_id, m.draft.html, !!m.draft.private, m.draft.meta);
         return;
       }
-      const frame = this.frames.get(m.kind);
+      const frame = this.frames.get(key);
       if (frame) {
         const html = m.draft?.html ?? "";
         frame.srcdoc = frameDoc(html);
         // Then with GLPI's images, once fetched (only if no newer version arrived).
         if (imageSources(html).length) {
           void inlineImages(html, this.images).then((full) => {
-            if (this.frames.get(m.kind) === frame && full !== html) frame.srcdoc = frameDoc(full);
+            if (this.frames.get(key) === frame && full !== html) frame.srcdoc = frameDoc(full);
           });
         }
       }
-      if (!m.draft && this.watching === m.kind) this.unwatch();
+      if (!m.draft && this.watching?.key === key) this.unwatch();
     });
+
+    client.on("draft_request", (m) => {
+      if (m.room !== room || !isDraftKind(m.kind) || !isValidDraftId(m.draft_id)) return;
+      const w = this.writing;
+      if (!w?.shared || w.kind !== m.kind || w.draftId !== m.draft_id) return;
+      const by = m.by as DraftRequester | undefined;
+      if (!by || typeof by.conn !== "string" || !by.conn || by.conn === client.conn) return;
+      this.incomingRequests.set(by.conn, { id: by.id, name: by.name || "?", conn: by.conn });
+      this.renderRequestBanners(w.block);
+    });
+
     client.on("error", (m) => {
-      const kind = m.id !== undefined ? this.pending.get(m.id) : undefined;
-      if (!kind || !this.writing || this.writing.kind !== kind) return;
+      const key = m.id !== undefined ? this.pending.get(m.id) : undefined;
+      const w = this.writing;
+      if (!key || !w || draftKey(w.kind, w.draftId) !== key) return;
       this.pending.delete(m.id);
       if (m.code === "locked") {
-        this.writing.shared = false;
-        this.note(this.writing.block, TEXT[this.lang].shared(this.infos.get(kind)?.writer?.name ?? "?"));
+        w.shared = false;
+        this.incomingRequests.clear();
+        this.clearWriterUi(w.block);
+        this.note(w.block, TEXT[this.lang].shared(this.infos.get(key)?.writer?.name ?? "?"));
       } else if (m.code === "forbidden") {
         // Not shared: only those who may see private answers share theirs (the form works as usual).
-        this.writing.shared = false;
+        w.shared = false;
+        this.incomingRequests.clear();
+        this.clearWriterUi(w.block);
       } else if (m.code === "too_large") {
-        this.note(this.writing.block, TEXT[this.lang].tooLarge);
+        this.note(w.block, TEXT[this.lang].tooLarge);
       }
     });
+
     client.on("subscribed", (m) => {
       // Reconnected: our draft is ours again only if nobody took it meanwhile.
       if (m.room === room && this.writing?.shared) void this.share();
     });
   }
 
-  info(kind: DraftKind): DraftInfo | undefined {
-    return this.infos.get(kind);
+  /** Returns the DraftInfo for `(kind, draftId)`, or the first draft of `kind` if `draftId` is omitted. */
+  info(kind: DraftKind, draftId?: string): DraftInfo | undefined {
+    if (draftId !== undefined) return this.infos.get(draftKey(kind, draftId));
+    for (const d of this.infos.values()) {
+      if (d.kind === kind) return d;
+    }
+    return undefined;
   }
 
-  /** Drafts whose writer left: shown even without an "is writing" placeholder. */
-  leftBehind(): Array<[DraftKind, DraftInfo]> {
-    return [...this.infos].filter(([, i]) => i.away && i.writer?.conn !== this.client.conn);
+  /** All known drafts in this room. */
+  all(): DraftInfo[] {
+    return [...this.infos.values()];
   }
 
-  /** Buttons and live view for a placeholder of `kind` written by `uid`. */
-  decorate(el: HTMLElement, kind: DraftKind, uid: number): void {
-    const info = this.infos.get(kind);
-    const body = el.querySelector(SEL.cardBody) ?? el;
-    body.querySelector(".glpi-rt-draft-actions")?.remove();
-    body.querySelector(".glpi-rt-draft-view")?.remove();
-    if (!info?.writer || info.writer.id !== uid || info.writer.conn === this.client.conn) return;
+  /** Drafts of `kind` currently written by `uid` (excluding our own active tab). */
+  forUser(kind: DraftKind, uid: number): DraftInfo[] {
+    const out: DraftInfo[] = [];
+    for (const d of this.infos.values()) {
+      if (d.kind === kind && d.writer?.id === uid && d.writer.conn !== this.client.conn) out.push(d);
+    }
+    return out;
+  }
+
+  /** Our own drafts from before a reload or from another tab. */
+  ownDrafts(): DraftInfo[] {
+    const myId = this.client.user?.id;
+    if (myId === undefined) return [];
+    return [...this.infos.values()].filter((d) => d.writer?.id === myId && d.writer.conn !== this.client.conn);
+  }
+
+  /** Drafts whose writer left (or released them): shown even without an "is writing" placeholder. */
+  leftBehind(): DraftInfo[] {
+    return [...this.infos.values()].filter((d) => d.away && d.writer?.conn !== this.client.conn);
+  }
+
+  /**
+   * Drafts that need their own card in the timeline (not attached to a composing placeholder
+   * and not actively written in this tab): left-behind drafts, released drafts, own drafts
+   * from another session/reload, and additional concurrent drafts.
+   */
+  standaloneDrafts(attachedKeys: ReadonlySet<string>): DraftInfo[] {
+    return [...this.infos.values()].filter((d) => {
+      if (d.writer?.conn === this.client.conn) return false;
+      return !attachedKeys.has(draftKey(d.kind, d.draftId));
+    });
+  }
+
+  isOwnOtherSession(info: DraftInfo): boolean {
+    return !!info.writer && this.client.user !== null && info.writer.id === this.client.user.id && info.writer.conn !== this.client.conn;
+  }
+
+  cardLabel(info: DraftInfo): string {
     const t = TEXT[this.lang];
-    const actions = h("div", { class: "glpi-rt-draft-actions" });
-    if (this.watching === kind) {
-      const frame = this.frames.get(kind) ?? (h("iframe", { sandbox: "", title: KIND_NAME[this.lang][kind], referrerpolicy: "no-referrer" }) as HTMLIFrameElement);
-      this.frames.set(kind, frame);
-      body.append(h("div", { class: "glpi-rt-draft-view" }, frame));
-      actions.append(h("button", { type: "button", class: "btn btn-sm btn-outline-secondary", text: t.leave, onclick: () => this.unwatch() }));
-    } else {
-      actions.append(h("button", { type: "button", class: "btn btn-sm btn-outline-secondary", onclick: () => this.watch(kind) }, icon("eye"), " ", t.join));
-    }
-    if (info.away) {
-      actions.append(h("button", { type: "button", class: "btn btn-sm btn-primary", text: t.take, onclick: () => this.take(kind) }));
-    }
-    body.append(actions);
+    const kindName = KIND_NAME[this.lang][info.kind];
+    if (this.isOwnOtherSession(info)) return t.ownDraft(kindName);
+    if (!info.writer) return t.available(kindName);
+    if (info.away) return t.left(info.writer.name, kindName);
+    return t.writing(info.writer.name, kindName);
   }
 
   leftLabel(kind: DraftKind, info: DraftInfo): string {
     return TEXT[this.lang].left(info.writer?.name ?? "?", KIND_NAME[this.lang][kind]);
   }
 
-  private watch(kind: DraftKind): void {
-    if (this.watching && this.watching !== kind) this.unwatch();
-    this.watching = kind;
-    this.client.send({ t: "draft_watch", room: this.room, kind, on: true });
+  /** Buttons and live view for a draft card or composing placeholder. */
+  decorate(el: HTMLElement, info: DraftInfo): void {
+    const body = el.querySelector(SEL.cardBody) ?? el;
+    body.querySelector(".glpi-rt-draft-actions")?.remove();
+    body.querySelector(".glpi-rt-draft-view")?.remove();
+    if (info.writer?.conn === this.client.conn) return;
+
+    const t = TEXT[this.lang];
+    const key = draftKey(info.kind, info.draftId);
+    const actions = h("div", { class: "glpi-rt-draft-actions" });
+
+    if (this.isOwnOtherSession(info)) {
+      actions.append(
+        h("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          text: t.resume,
+          onclick: () => this.take(info.kind, info.draftId),
+        }),
+        h("button", {
+          type: "button",
+          class: "btn btn-sm btn-outline-danger",
+          text: t.discard,
+          onclick: () => this.discard(info.kind, info.draftId),
+        }),
+      );
+      body.append(actions);
+      return;
+    }
+
+    if (this.watching?.key === key) {
+      const frame =
+        this.frames.get(key) ??
+        (h("iframe", {
+          sandbox: "",
+          title: KIND_NAME[this.lang][info.kind],
+          referrerpolicy: "no-referrer",
+        }) as HTMLIFrameElement);
+      this.frames.set(key, frame);
+      body.append(h("div", { class: "glpi-rt-draft-view" }, frame));
+      actions.append(
+        h("button", {
+          type: "button",
+          class: "btn btn-sm btn-outline-secondary",
+          text: t.leave,
+          onclick: () => this.unwatch(),
+        }),
+      );
+    } else {
+      actions.append(
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-sm btn-outline-secondary",
+            onclick: () => this.watch(info.kind, info.draftId),
+          },
+          icon("eye"),
+          " ",
+          t.join,
+        ),
+      );
+    }
+
+    if (info.away || !info.writer) {
+      actions.append(
+        h("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          text: t.take,
+          onclick: () => this.take(info.kind, info.draftId),
+        }),
+      );
+    } else {
+      const asked = this.requested.has(key);
+      actions.append(
+        h("button", {
+          type: "button",
+          class: "btn btn-sm btn-outline-primary",
+          text: asked ? t.requested : t.requestHand,
+          disabled: asked,
+          onclick: () => this.requestHand(info.kind, info.draftId),
+        }),
+      );
+    }
+    body.append(actions);
+  }
+
+  private watch(kind: DraftKind, draftId: string): void {
+    const key = draftKey(kind, draftId);
+    if (this.watching && this.watching.key !== key) this.unwatch();
+    this.watching = { kind, draftId, key };
+    this.client.send({ t: "draft_watch", room: this.room, kind, draft_id: draftId, on: true });
     this.onChange();
   }
 
   private unwatch(): void {
     if (!this.watching) return;
-    this.client.send({ t: "draft_watch", room: this.room, kind: this.watching, on: false });
-    this.frames.delete(this.watching);
+    const { kind, draftId, key } = this.watching;
+    this.client.send({ t: "draft_watch", room: this.room, kind, draft_id: draftId, on: false });
+    this.frames.delete(key);
     this.watching = null;
     this.onChange();
   }
 
-  private take(kind: DraftKind): void {
-    this.client.send({ t: "draft_take", room: this.room, kind });
+  private take(kind: DraftKind, draftId: string): void {
+    this.client.send({ t: "draft_take", room: this.room, kind, draft_id: draftId });
+  }
+
+  private discard(kind: DraftKind, draftId: string): void {
+    this.client.send({ t: "draft_end", room: this.room, kind, draft_id: draftId });
+    clearLocalDraft(this.room, kind, this.storage);
+  }
+
+  private requestHand(kind: DraftKind, draftId: string): void {
+    const key = draftKey(kind, draftId);
+    this.requested.add(key);
+    this.client.send({ t: "draft_request", room: this.room, kind, draft_id: draftId });
+    this.onChange();
+  }
+
+  private handoff(toConn?: string, toName?: string): void {
+    const w = this.writing;
+    if (!w?.shared) return;
+    clearTimeout(w.timer);
+    const msg: Record<string, unknown> = {
+      t: "draft_handoff",
+      room: this.room,
+      kind: w.kind,
+      draft_id: w.draftId,
+    };
+    if (toConn) msg.to_conn = toConn;
+    this.client.send(msg);
+    w.shared = false;
+    this.incomingRequests.clear();
+    this.clearWriterUi(w.block);
+    const t = TEXT[this.lang];
+    this.note(w.block, toName ? t.handedOffTo(toName) : t.handedOff);
   }
 
   private blockOf(kind: DraftKind): Element | null {
@@ -332,64 +878,230 @@ export class SharedDrafts {
     return findEditor(block, timeoutMs);
   }
 
+  private hasOwnServerDraft(kind: DraftKind): boolean {
+    const myId = this.client.user?.id;
+    if (myId === undefined) return false;
+    for (const d of this.infos.values()) {
+      if (d.kind === kind && d.writer?.id === myId) return true;
+    }
+    return false;
+  }
+
+  private bindEditor(block: Element, ed: Editor): void {
+    if (this.boundBlocks.has(block)) return;
+    this.boundBlocks.add(block);
+    const schedule = () => this.scheduleSave();
+    ed.on("input change keyup undo redo SetContent", schedule);
+    block.addEventListener("change", schedule);
+  }
+
+  private scheduleSave(): void {
+    const w = this.writing;
+    if (!w) return;
+    clearTimeout(w.timer);
+    w.timer = setTimeout(() => void this.share(), 700);
+  }
+
   private async opened(block: Element): Promise<void> {
     const kind = this.kindOf(block);
     if (!kind) return;
-    const holder = this.infos.get(kind)?.writer;
-    const shared = !holder || holder.conn === this.client.conn;
-    this.writing = { kind, block, shared };
-    if (holder && !shared) this.note(block, TEXT[this.lang].shared(holder.name));
+    const resuming = this.writing?.block === block;
+    if (!resuming) {
+      if (this.writing) this.stopWriting();
+      this.writing = { kind, draftId: newDraftId(), block, shared: true };
+      this.incomingRequests.clear();
+      this.renderWriterBar(block);
+      if (!this.hasOwnServerDraft(kind)) {
+        const local = loadLocalDraft(this.room, kind, this.storage, this.now());
+        if (local) this.renderLocalBanner(block, kind, local);
+      }
+    }
     const ed = await this.editorIn(block);
     if (!ed || this.writing?.block !== block) return;
-    const schedule = () => {
-      if (!this.writing?.shared) return;
-      clearTimeout(this.writing.timer);
-      this.writing.timer = setTimeout(() => void this.share(), 700);
-    };
-    ed.on("input change keyup undo redo SetContent", schedule);
-    block.querySelector(SEL.isPrivate)?.addEventListener("change", schedule);
+    this.bindEditor(block, ed);
     // What was typed (or prefilled by a GLPI template) before we listened is shared too.
-    schedule();
+    if (!resuming) this.scheduleSave();
   }
 
-  /** Sends our draft (we become its writer, or learn that someone else is). */
+  /** Sends our draft and updates the localStorage fallback. */
   private async share(): Promise<void> {
     const w = this.writing;
-    if (!w?.shared) return;
+    if (!w) return;
     const ed = await this.editorIn(w.block, 0);
     const html = cleanHtml(ed?.getContent() ?? "");
-    if (!html.trim()) return;
     const priv = !!w.block.querySelector<HTMLInputElement>(SEL.isPrivate)?.checked;
-    const id = this.client.send({ t: "draft", room: this.room, kind: w.kind, html, private: priv });
-    this.pending.set(id, w.kind);
+    const meta = captureMeta(w.block);
+    if (!html.trim()) {
+      clearLocalDraft(this.room, w.kind, this.storage);
+      return;
+    }
+    saveLocalDraft(this.room, w.kind, { html, private: priv, meta }, this.storage, this.now());
+    if (!w.shared) return;
+    const id = this.client.send({
+      t: "draft",
+      room: this.room,
+      kind: w.kind,
+      draft_id: w.draftId,
+      html,
+      private: priv,
+      meta,
+    });
+    this.pending.set(id, draftKey(w.kind, w.draftId));
   }
 
   private stopWriting(): void {
     const w = this.writing;
     if (!w) return;
     clearTimeout(w.timer);
-    if (w.shared) this.client.send({ t: "draft_end", room: this.room, kind: w.kind });
+    if (w.shared) this.client.send({ t: "draft_end", room: this.room, kind: w.kind, draft_id: w.draftId });
+    this.incomingRequests.clear();
+    this.clearWriterUi(w.block);
     this.writing = null;
   }
 
-  /** After a takeover: open our own form with the draft, which is now ours. */
-  private async continueWith(kind: DraftKind, html: string, priv: boolean): Promise<void> {
-    if (this.watching === kind) this.unwatch();
+  /** After a takeover, handoff, or F5 resume: open our own form with the draft, which is now ours. */
+  private async continueWith(
+    kind: DraftKind,
+    draftId: string,
+    html: string,
+    priv: boolean,
+    meta?: Record<string, string>,
+  ): Promise<void> {
+    const key = draftKey(kind, draftId);
+    if (this.watching?.key === key) this.unwatch();
     const block = this.blockOf(kind);
     if (!block) return;
+    const body = block.querySelector(SEL.cardBody) ?? block;
+    body.querySelector(".glpi-rt-draft-local")?.remove();
+    body.querySelector(".glpi-rt-draft-note")?.remove();
+
+    this.writing = { kind, draftId, block, shared: true };
+    this.incomingRequests.clear();
+    this.renderWriterBar(block);
+
     const bs = (globalThis as any).bootstrap;
     bs?.Collapse?.getOrCreateInstance?.(block, { toggle: false })?.show?.();
     const ed = await this.editorIn(block);
     if (!ed) return;
+    this.bindEditor(block, ed);
     ed.setContent(html);
+    restoreMeta(block, meta);
     const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
     if (box && box.checked !== priv) box.click();
-    this.writing = { kind, block, shared: true };
     // A solution taken over brings its locks along (same rules: the writer was away).
     if (kind === "solution") {
       this.client.send({ t: "lock", room: this.room, scope: "solution", force: true });
       this.client.send({ t: "lock", room: this.room, force: true, reason: "solution" });
     }
+  }
+
+  private renderWriterBar(block: Element): void {
+    const body = block.querySelector(SEL.cardBody) ?? block;
+    body.querySelector(".glpi-rt-draft-bar")?.remove();
+    if (!this.writing?.shared || this.writing.block !== block) return;
+    const t = TEXT[this.lang];
+    const bar = h(
+      "div",
+      { class: "glpi-rt-draft-bar" },
+      h("button", {
+        type: "button",
+        class: "btn btn-sm btn-outline-secondary",
+        text: t.handOff,
+        onclick: () => this.handoff(),
+      }),
+    );
+    body.prepend(bar);
+  }
+
+  private renderRequestBanners(block: Element): void {
+    const body = block.querySelector(SEL.cardBody) ?? block;
+    let wrap = body.querySelector<HTMLElement>(".glpi-rt-draft-requests");
+    if (this.incomingRequests.size === 0) {
+      wrap?.remove();
+      return;
+    }
+    if (!wrap) {
+      wrap = h("div", { class: "glpi-rt-draft-requests" });
+      body.prepend(wrap);
+    }
+    const t = TEXT[this.lang];
+    const children: HTMLElement[] = [];
+    for (const req of this.incomingRequests.values()) {
+      children.push(
+        h(
+          "div",
+          { class: "glpi-rt-draft-request", role: "status", "data-requester-conn": req.conn },
+          h("span", { text: t.requestFrom(req.name) }),
+          h(
+            "div",
+            { class: "glpi-rt-draft-request-actions" },
+            h("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              text: t.accept,
+              onclick: () => this.handoff(req.conn, req.name),
+            }),
+            h("button", {
+              type: "button",
+              class: "btn btn-sm btn-outline-secondary",
+              text: t.dismiss,
+              onclick: () => {
+                this.incomingRequests.delete(req.conn);
+                this.renderRequestBanners(block);
+              },
+            }),
+          ),
+        ),
+      );
+    }
+    wrap.replaceChildren(...children);
+  }
+
+  private renderLocalBanner(block: Element, kind: DraftKind, local: LocalDraft): void {
+    const body = block.querySelector(SEL.cardBody) ?? block;
+    body.querySelector(".glpi-rt-draft-local")?.remove();
+    const t = TEXT[this.lang];
+    const banner = h(
+      "div",
+      { class: "glpi-rt-draft-local", role: "status" },
+      h("span", { text: t.localSaved }),
+      h(
+        "div",
+        { class: "glpi-rt-draft-local-actions" },
+        h("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          text: t.restoreLocal,
+          onclick: () => {
+            banner.remove();
+            void this.editorIn(block, 0).then((ed) => {
+              if (!ed) return;
+              ed.setContent(local.html);
+              restoreMeta(block, local.meta);
+              const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
+              if (box && box.checked !== local.private) box.click();
+              this.scheduleSave();
+            });
+          },
+        }),
+        h("button", {
+          type: "button",
+          class: "btn btn-sm btn-outline-danger",
+          text: t.discard,
+          onclick: () => {
+            clearLocalDraft(this.room, kind, this.storage);
+            banner.remove();
+          },
+        }),
+      ),
+    );
+    body.prepend(banner);
+  }
+
+  private clearWriterUi(block: Element): void {
+    const body = block.querySelector(SEL.cardBody) ?? block;
+    body.querySelector(".glpi-rt-draft-bar")?.remove();
+    body.querySelector(".glpi-rt-draft-requests")?.remove();
   }
 
   private note(block: Element, text: string): void {

@@ -1,7 +1,45 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cleanHtml, DRAFT_BLOCKS, frameDoc } from "../src/drafts.ts";
+import {
+  captureMeta,
+  cleanHtml,
+  clearLocalDraft,
+  DRAFT_BLOCKS,
+  draftKey,
+  frameDoc,
+  isValidDraftId,
+  loadLocalDraft,
+  LOCAL_MAX_BYTES,
+  LOCAL_TTL_MS,
+  MAX_META_KEY,
+  MAX_META_KEYS,
+  MAX_META_VAL,
+  newDraftId,
+  restoreMeta,
+  saveLocalDraft,
+  SharedDrafts,
+  type DraftClient,
+} from "../src/drafts.ts";
+import { event, page, tick } from "./dom.ts";
+
+function fakeStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (k: string) => map.get(k) ?? null,
+    key: (i: number) => [...map.keys()][i] ?? null,
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      map.set(k, String(v));
+    },
+  };
+}
 
 test("pasted images and scripts are not shared", () => {
   const html = `<p>Voir <img src="data:image/png;base64,AAAA" alt="x"> et <img src="/front/document.send.php?docid=3"></p><script>alert(1)</script>`;
@@ -12,10 +50,14 @@ test("pasted images and scripts are not shared", () => {
   assert.ok(!out.includes("<script"), "scripts removed");
 });
 
-test("the frame forbids every load, the sandbox every script", () => {
-  const doc = frameDoc("<p>hi</p>");
+test("the frame forbids every load, the sandbox every script, and styles richtext elements", () => {
+  const html = `<table><tr><th>A</th><td>B</td></tr></table><blockquote>q</blockquote><pre><code>x()</code></pre>`;
+  const doc = frameDoc(html);
   assert.match(doc, /default-src 'none'/);
-  assert.ok(doc.includes("<body><p>hi</p></body>"));
+  assert.match(doc, /table\{border-collapse:collapse/);
+  assert.match(doc, /blockquote\{/);
+  assert.match(doc, /pre,code\{/);
+  assert.ok(doc.includes(`<body>${html}</body>`));
 });
 
 test("which answer forms are shared", () => {
@@ -23,6 +65,181 @@ test("which answer forms are shared", () => {
   assert.equal(DRAFT_BLOCKS.ChangeTask, "task");
   assert.equal(DRAFT_BLOCKS.ITILSolution, "solution");
   assert.equal((DRAFT_BLOCKS as Record<string, string>).TicketValidation, undefined, "approvals are not drafts");
+});
+
+test("draft_id generation and validation follow [A-Za-z0-9_-]{1,32}", () => {
+  for (let i = 0; i < 20; i++) {
+    const id = newDraftId();
+    assert.ok(isValidDraftId(id), `generated id ${id} is valid`);
+    assert.equal(id.length, 12);
+  }
+  assert.equal(isValidDraftId(""), false);
+  assert.equal(isValidDraftId("a".repeat(33)), false);
+  assert.equal(isValidDraftId("bad/id"), false);
+  assert.equal(isValidDraftId("bad:id"), false);
+  assert.equal(isValidDraftId("ok_id-123"), true);
+  assert.equal(draftKey("followup", "abc_1"), "followup:abc_1");
+});
+
+test("captureMeta extracts form fields while excluding hidden/CSRF/content/empty defaults and enforcing limits", () => {
+  const { document } = page();
+  const block = document.createElement("div");
+  block.innerHTML = `<form>
+    <input type="hidden" name="_glpi_csrf_token" value="tok">
+    <input type="hidden" name="items_id" value="42">
+    <input type="hidden" name="is_private" value="0">
+    <textarea name="content">body</textarea>
+    <input type="checkbox" name="is_private" checked>
+    <input type="checkbox" name="pending">
+    <select name="state"><option value="1">Todo</option><option value="2" selected>Done</option></select>
+    <select name="taskcategories_id"><option value="0" selected>---</option><option value="7">Cat</option></select>
+    <select name="users_id_tech"><option value="0">---</option><option value="12" selected>Alice</option></select>
+    <input type="text" name="actiontime" value="1800">
+    <input type="text" name="empty_field" value="">
+    <input type="text" name="_internal" value="skip">
+    <input type="text" name="${"k".repeat(MAX_META_KEY + 1)}" value="too-long-key">
+    <input type="text" name="long_val" value="${"v".repeat(MAX_META_VAL + 1)}">
+    <input type="text" name="disabled_field" value="nope" disabled>
+  </form>`;
+
+  const meta = captureMeta(block);
+  assert.deepEqual(meta, {
+    is_private: "1",
+    state: "2",
+    users_id_tech: "12",
+    actiontime: "1800",
+  });
+
+  // Cap at MAX_META_KEYS (16)
+  const many = document.createElement("div");
+  many.innerHTML = Array.from({ length: 25 }, (_, i) => `<input type="text" name="f${i}" value="v${i}">`).join("");
+  assert.equal(Object.keys(captureMeta(many)).length, MAX_META_KEYS);
+});
+
+test("restoreMeta restores checkboxes, selects, inputs, fires change events (and jQuery change), and ignores unsafe keys", () => {
+  const { document } = page();
+  const block = document.createElement("div");
+  block.innerHTML = `<form>
+    <input type="hidden" name="_glpi_csrf_token" value="orig">
+    <input type="checkbox" name="is_private">
+    <select name="requesttypes_id"><option value="0" selected>---</option><option value="4">Email</option></select>
+    <input type="text" name="actiontime" value="">
+  </form>`;
+  const fired: string[] = [];
+  block.addEventListener("change", (e) => fired.push((e.target as Element).getAttribute("name") ?? ""));
+  const jqTriggered: string[] = [];
+  (globalThis as any).jQuery = (el: Element) => ({
+    trigger: (ev: string) => jqTriggered.push(`${el.getAttribute("name")}:${ev}`),
+  });
+
+  restoreMeta(block, {
+    is_private: "1",
+    requesttypes_id: "4",
+    actiontime: "900",
+    _glpi_csrf_token: "hacked",
+    __proto__: "bad",
+  });
+
+  assert.equal(block.querySelector<HTMLInputElement>("input[name='is_private']")!.checked, true);
+  assert.equal(block.querySelector<HTMLSelectElement>("select[name='requesttypes_id']")!.value, "4");
+  assert.equal(block.querySelector<HTMLInputElement>("input[name='actiontime']")!.value, "900");
+  assert.equal(block.querySelector<HTMLInputElement>("input[name='_glpi_csrf_token']")!.value, "orig", "hidden CSRF untouched");
+  assert.deepEqual(fired, ["is_private", "requesttypes_id", "actiontime"]);
+  assert.deepEqual(jqTriggered, ["requesttypes_id:change"]);
+  delete (globalThis as any).jQuery;
+});
+
+test("localStorage fallback: save, load, TTL 24h expiry, 48 KiB cap, and clear", () => {
+  const storage = fakeStorage();
+  const t0 = 1_700_000_000_000;
+
+  // Save and load within TTL
+  assert.equal(saveLocalDraft("Ticket:10", "followup", { html: "<p>hi</p>", private: true, meta: { state: "2" } }, storage, t0), true);
+  const loaded = loadLocalDraft("Ticket:10", "followup", storage, t0 + 1000);
+  assert.deepEqual(loaded, { html: "<p>hi</p>", private: true, meta: { state: "2" }, savedAt: t0 });
+
+  // Expired after 24h
+  assert.equal(loadLocalDraft("Ticket:10", "followup", storage, t0 + LOCAL_TTL_MS + 1), null);
+  assert.equal(storage.length, 0, "expired entry removed");
+
+  // Over 48 KiB rejected
+  assert.equal(saveLocalDraft("Ticket:10", "followup", { html: "x".repeat(LOCAL_MAX_BYTES), private: false, meta: {} }, storage, t0), false);
+  assert.equal(loadLocalDraft("Ticket:10", "followup", storage, t0), null);
+
+  // Clear removes entry
+  assert.equal(saveLocalDraft("Ticket:10", "task", { html: "<p>ok</p>", private: false, meta: {} }, storage, t0), true);
+  clearLocalDraft("Ticket:10", "task", storage);
+  assert.equal(loadLocalDraft("Ticket:10", "task", storage, t0), null);
+
+  // Corrupted JSON is discarded safely
+  storage.setItem("glpi-rt-draft:Ticket:10:solution", "{not-json");
+  assert.equal(loadLocalDraft("Ticket:10", "solution", storage, t0), null);
+  assert.equal(storage.getItem("glpi-rt-draft:Ticket:10:solution"), null);
+});
+
+test("multi-drafts, draft_request/draft_handoff, and own-draft F5 resume/discard", async () => {
+  const { document } = page();
+  delete (globalThis as any).tinymce;
+  const sent: any[] = [];
+  const handlers = new Map<string, ((m: any) => void)[]>();
+  const client: DraftClient = {
+    conn: "c-me",
+    user: { id: 1 },
+    send: (m) => (sent.push(m), sent.length),
+    on: (t, h) => (handlers.set(t, [...(handlers.get(t) ?? []), h]), () => {}),
+  };
+  const emit = (t: string, m: any) => (handlers.get(t) ?? []).forEach((h) => h(m));
+  const storage = fakeStorage();
+  const drafts = new SharedDrafts(document, client, "Ticket:9", "fr", { storage });
+
+  // Two colleagues writing followups simultaneously
+  emit("draft_info", { room: "Ticket:9", kind: "followup", draft_id: "d-bob", writer: { id: 2, name: "Bob", conn: "c-bob", since: 1 }, private: false, updated: 1, away: false, rev: 1 });
+  emit("draft_info", { room: "Ticket:9", kind: "followup", draft_id: "d-carol", writer: { id: 3, name: "Carol", conn: "c-carol", since: 1 }, private: false, updated: 2, away: true, rev: 1 });
+  // Own draft left before F5
+  emit("draft_info", { room: "Ticket:9", kind: "task", draft_id: "d-me-f5", writer: { id: 1, name: "Me", conn: "c-me-prev", since: 1 }, private: true, updated: 3, away: true, rev: 2 });
+
+  assert.equal(drafts.all().length, 3);
+  assert.equal(drafts.ownDrafts().length, 1);
+
+  // Bob's active draft -> French "Demander la main"
+  const bobCard = document.createElement("div");
+  drafts.decorate(bobCard, drafts.info("followup", "d-bob")!);
+  const reqBtn = [...bobCard.querySelectorAll("button")].find((b) => b.textContent === "Demander la main")!;
+  reqBtn.click();
+  assert.deepEqual(sent.at(-1), { t: "draft_request", room: "Ticket:9", kind: "followup", draft_id: "d-bob" });
+
+  // Carol's away draft -> "Prendre la suite"
+  const carolCard = document.createElement("div");
+  drafts.decorate(carolCard, drafts.info("followup", "d-carol")!);
+  const takeBtn = [...carolCard.querySelectorAll("button")].find((b) => b.textContent === "Prendre la suite")!;
+  takeBtn.click();
+  assert.deepEqual(sent.at(-1), { t: "draft_take", room: "Ticket:9", kind: "followup", draft_id: "d-carol" });
+
+  // Own draft from F5 -> "Reprendre votre brouillon" + "Supprimer"
+  const ownCard = document.createElement("div");
+  drafts.decorate(ownCard, drafts.info("task", "d-me-f5")!);
+  const ownBtns = [...ownCard.querySelectorAll("button")].map((b) => b.textContent);
+  assert.deepEqual(ownBtns, ["Reprendre votre brouillon", "Supprimer"]);
+  ownCard.querySelectorAll("button")[0]!.click();
+  assert.deepEqual(sent.at(-1), { t: "draft_take", room: "Ticket:9", kind: "task", draft_id: "d-me-f5" });
+  ownCard.querySelectorAll("button")[1]!.click();
+  assert.deepEqual(sent.at(-1), { t: "draft_end", room: "Ticket:9", kind: "task", draft_id: "d-me-f5" });
+
+  // Writer receives draft_request and accepts via draft_handoff
+  const block = document.createElement("div");
+  block.id = "new-ITILFollowup-block";
+  block.innerHTML = `<div class="card-body"><form><textarea name="content" id="c_fr"></textarea></form></div>`;
+  document.body.append(block);
+  (globalThis as any).tinymce = {
+    get: (id: string) => (id === "c_fr" ? { initialized: true, getContent: () => "<p>x</p>", setContent() {}, on() {} } : null),
+  };
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  // Trigger voluntary handoff with French label
+  const handOffBtn = [...block.querySelectorAll("button")].find((b) => b.textContent === "Céder la main")!;
+  handOffBtn.click();
+  assert.equal(sent.at(-1).t, "draft_handoff");
+  assert.equal(sent.at(-1).to_conn, undefined);
 });
 
 test("the editor is found at once, or once it starts", async () => {
