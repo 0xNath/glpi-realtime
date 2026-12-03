@@ -1,4 +1,4 @@
-import { backoff } from "./backoff.ts";
+import { backoff, jitter } from "./backoff.ts";
 import { CLOSE_REVOKED, type ClientMsg, type Holder, type LockScope, parse, type ServerMsg, type ServerMsgOf, VERSION } from "./protocol.ts";
 
 export type State = "idle" | "connecting" | "open" | "waiting" | "revoked" | "stopped";
@@ -25,12 +25,20 @@ export interface ClientOptions {
    * without persistence). Resolves true when the GLPI session is alive, false when it ended.
    */
   refreshSession?: () => Promise<boolean>;
+  /** Upper bound (ms) of the random delay before calling `regrant` (default 3 000). */
+  regrantJitterMs?: number;
+  /** Upper bound (ms) of the random delay before calling `refreshSession` (default 3 000). */
+  refreshJitterMs?: number;
 }
 
 /** Connections refused in a row (401: token unknown) before asking GLPI for a new one. */
 const REFUSED_BEFORE_REFRESH = 2;
 /** At most one session refresh per this long (a real revocation must not loop). */
 const REFRESH_INTERVAL_MS = 30_000;
+/** Default spread (ms) before `ajax/grant.php` on `regrant` (well under the 30 s server timeout). */
+export const REGRANT_JITTER_MS = 3_000;
+/** Default spread (ms) before `ajax/session.php` on session refresh. */
+export const REFRESH_JITTER_MS = 3_000;
 
 /**
  * One WebSocket per tab, shared by every feature. Rooms are remembered and
@@ -79,6 +87,8 @@ export class RealtimeClient {
   private ws: WebSocket | null = null;
   private attempt = 0;
   private timer: unknown = null;
+  /** Pending recovery jitter timers (regrant, session refresh), cleared on stop(). */
+  private readonly timers = new Set<unknown>();
   private nextId = 1;
   /** Tab activity; the server assumes `true` on each new connection. */
   private active = true;
@@ -117,6 +127,8 @@ export class RealtimeClient {
       clearTimeout: (h) => globalThis.clearTimeout(h as number),
       random: Math.random,
       now: () => Date.now(),
+      regrantJitterMs: REGRANT_JITTER_MS,
+      refreshJitterMs: REFRESH_JITTER_MS,
       ...opts,
     };
   }
@@ -129,6 +141,8 @@ export class RealtimeClient {
     this.state = "stopped";
     if (this.timer !== null) this.o.clearTimeout(this.timer);
     this.timer = null;
+    for (const h of this.timers) this.o.clearTimeout(h);
+    this.timers.clear();
     this.ws?.close(1000);
     this.ws = null;
   }
@@ -226,13 +240,35 @@ export class RealtimeClient {
     }, backoff(n, this.o.random));
   }
 
+  private delay(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      let fired = false;
+      let handle: unknown = null;
+      const done = () => {
+        if (fired) return;
+        fired = true;
+        if (handle !== null) this.timers.delete(handle);
+        resolve();
+      };
+      handle = this.o.setTimeout(done, ms);
+      if (!fired) this.timers.add(handle);
+    });
+  }
+
   /** The server withholds events until GLPI rewrote our grant and we subscribe again. */
   private async regrant(room: string, ws: WebSocket): Promise<void> {
     this.regranted.add(room); // refused once more after this: the rights are gone
-    try {
-      await this.o.regrant?.(room);
-    } catch (e) {
-      this.o.debug?.("realtime: regrant failed", e);
+    if (this.o.regrant) {
+      const wait = jitter(this.o.regrantJitterMs, this.o.random);
+      if (wait > 0) {
+        await this.delay(wait);
+        if (ws !== this.ws || this.state !== "open" || !this.rooms.has(room)) return;
+      }
+      try {
+        await this.o.regrant(room);
+      } catch (e) {
+        this.o.debug?.("realtime: regrant failed", e);
+      }
     }
     // The server decides: subscribed again, or forbidden.
     if (ws === this.ws && this.state === "open" && this.rooms.has(room)) this.sub(room);
@@ -363,6 +399,11 @@ export class RealtimeClient {
     if (this.o.refreshSession && now - this.lastRefresh >= REFRESH_INTERVAL_MS) {
       this.lastRefresh = now;
       this.state = "waiting";
+      const wait = jitter(this.o.refreshJitterMs, this.o.random);
+      if (wait > 0) {
+        await this.delay(wait);
+        if ((this.state as State) === "stopped") return;
+      }
       try {
         alive = await this.o.refreshSession();
       } catch (e) {

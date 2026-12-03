@@ -1,3 +1,4 @@
+import { jitter } from "./backoff.ts";
 import { desktopEnabled, desktopSupported, notifyDesktop, setDesktop } from "./desktop.ts";
 import { h, icon, safeHref } from "./dom.ts";
 import { SEL } from "./glpi.ts";
@@ -18,6 +19,20 @@ import {
   timeAgo,
 } from "./inbox.ts";
 
+/** Debounce for live notification pushes (ms). */
+export const INBOX_DEBOUNCE_MS = 250;
+/** Extra random spread (ms) for recovery refreshes (`resync`, reconnection `hello`). */
+export const INBOX_RESYNC_JITTER_MS = 5_000;
+
+export interface InboxControllerOptions {
+  /** Upper bound (ms) of the random spread added when `refresh(..., true)` is called. */
+  resyncJitterMs?: number;
+  /** Injected in tests. */
+  random?: () => number;
+  setTimeout?: (fn: () => void, ms: number) => unknown;
+  clearTimeout?: (h: unknown) => void;
+}
+
 /**
  * Keeps one inbox list fresh: refreshed when the server pushes a notification (no
  * polling while the WebSocket is up), every minute otherwise.
@@ -28,24 +43,42 @@ export class InboxController {
   private readonly api: InboxApi;
   private readonly full: boolean;
   private readonly listeners = new Set<(l: InboxList, ring: boolean, fresh: InboxItem[]) => void>();
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private timer: unknown = null;
   private pendingRing = false;
   private inflight: Promise<void> | null = null;
+  private readonly resyncJitterMs: number;
+  private readonly random: () => number;
+  private readonly setTimeoutFn: (fn: () => void, ms: number) => unknown;
+  private readonly clearTimeoutFn: (h: unknown) => void;
 
-  constructor(api: InboxApi, full = false) {
+  constructor(api: InboxApi, full = false, opts: InboxControllerOptions = {}) {
     this.api = api;
     this.full = full;
+    this.resyncJitterMs = opts.resyncJitterMs ?? INBOX_RESYNC_JITTER_MS;
+    this.random = opts.random ?? Math.random;
+    this.setTimeoutFn = opts.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
+    this.clearTimeoutFn = opts.clearTimeout ?? ((h) => globalThis.clearTimeout(h as number));
   }
 
   onChange(cb: (l: InboxList, ring: boolean, fresh: InboxItem[]) => void): void {
     this.listeners.add(cb);
   }
 
-  /** Debounced: a burst of pushes makes one request. */
-  refresh(ring = false): void {
+  /**
+   * Debounced: a burst of pushes makes one request. When `spread` is true (recovery after
+   * `resync` or reconnection), adds bounded random jitter so thousands of tabs do not hit
+   * `ajax/inbox.php` at once; a live notification (`spread = false`) overrides a pending
+   * spread timer, while a spread request never delays an already-scheduled refresh.
+   */
+  refresh(ring = false, spread = false): void {
     this.pendingRing ||= ring;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.load(), 250);
+    if (spread && this.timer !== null) return;
+    if (this.timer !== null) this.clearTimeoutFn(this.timer);
+    const delay = INBOX_DEBOUNCE_MS + (spread ? jitter(this.resyncJitterMs, this.random) : 0);
+    this.timer = this.setTimeoutFn(() => {
+      this.timer = null;
+      void this.load();
+    }, delay);
   }
 
   async load(): Promise<void> {
