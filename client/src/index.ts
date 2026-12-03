@@ -78,8 +78,9 @@ function startInbox(client: RealtimeClient, rootDoc: string): void {
       if (msg.t === "notification") ctl.refresh(msg.alert);
     });
     // Reconnected, or the server may have missed some: notifications may have been missed.
-    client.on("hello", () => ctl.refresh());
-    client.on("resync", () => ctl.refresh());
+    // Spread with jitter so thousands of recovering tabs do not hit ajax/inbox.php at once.
+    client.on("hello", () => ctl.refresh(false, true));
+    client.on("resync", () => ctl.refresh(false, true));
     setInterval(() => {
       if (client.state !== "open") ctl.refresh();
     }, 60_000);

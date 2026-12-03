@@ -119,8 +119,9 @@ test("a technician's ticket: connects, subscribes, shows the status, the bell, t
   await flush();
   assert.equal(ws().sent.some((m) => m.t === "sub" && m.room === "Ticket:6"), true);
 
-  // Rights changed: GLPI recomputes the grant. A notification: the bell reloads.
+  // Rights changed: GLPI recomputes the grant (after jitter). A notification: the bell reloads.
   ws().says({ t: "regrant", room: "Ticket:5" });
+  t.mock.timers.tick(3_000);
   await flush();
   assert.equal(fetched.some((f) => f.url === "/glpi/plugins/realtime/ajax/grant.php?itemtype=Ticket&id=5"), true);
   const before = fetched.length;
@@ -134,8 +135,9 @@ test("a technician's ticket: connects, subscribes, shows the status, the bell, t
   assert.equal(document.querySelector(".glpi-rt-updates")?.classList.contains("is-lost"), true);
   assert.equal(document.querySelector("#glpi-rt-presence-Ticket-5 .glpi-rt-status")?.className, "glpi-rt-status is-unavailable");
 
-  // Valkey lost the session (4001): GLPI is asked for a new one.
+  // Valkey lost the session (4001): GLPI is asked for a new one (after jitter).
   ws().onclose?.({ code: 4001 });
+  t.mock.timers.tick(3_000);
   await flush();
   assert.equal(fetched.some((f) => f.url === "/glpi/plugins/realtime/ajax/session.php"), true);
   assert.equal(client.state === "waiting" || client.state === "connecting", true);
@@ -173,7 +175,7 @@ test("resync: the items shown may be out of date, the bell reloads", async (t) =
   await flush();
   const before = fetched.filter((f) => f.url.includes("inbox.php")).length;
   ws().says({ t: "resync" });
-  t.mock.timers.tick(300);
+  t.mock.timers.tick(5_500);
   await flush();
   const bar = document.querySelector<HTMLElement>(".glpi-rt-updates");
   assert.equal(bar?.hidden, false);
@@ -198,7 +200,7 @@ test("the tab's own connection dropped: after reconnection, the item may be out 
   ws().says(hello);
   const sub = ws().sent.find((m) => m.t === "sub");
   ws().says({ t: "subscribed", room: "Ticket:5", id: sub.id });
-  t.mock.timers.tick(300);
+  t.mock.timers.tick(5_500);
   await flush();
   assert.equal(bar()?.hidden, false);
   assert.equal(bar()?.querySelector(".glpi-rt-updates-text")?.textContent, "Live updates were interrupted: this ticket may have changed.");
