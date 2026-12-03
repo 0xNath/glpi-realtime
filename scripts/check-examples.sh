@@ -107,13 +107,13 @@ check "prometheus-rules.yml: alert tests" run --entrypoint promtool -v "$EX/prom
     -v "$ROOT/scripts/prometheus-rules.test.yml:/conf/test.yml:ro" "$PROMETHEUS" test rules /conf/test.yml
 
 echo "== Metrics"
-# The server's metrics (from its sources) against those the README lists (all of them)
+# The server's metrics (from its sources) against those docs/operations.md lists (all of them)
 # and those the dashboard and the alerts use (no other).
 names() { grep -ohE "$1" "${@:2}" | grep -oE 'rt_[a-z_]+' | sort -u; }
 names 'metrics::(counter|gauge|histogram)!\("rt_[a-z_]+"' -r "$ROOT/server/src" > "$TMP/server"
-names '`rt_[a-z_]+`' "$ROOT/README.md" > "$TMP/readme"
+names '`rt_[a-z_]+`' "$ROOT/docs/operations.md" > "$TMP/readme"
 names 'rt_[a-z_]+' "$EX/grafana-dashboard.json" "$EX/prometheus-rules.yml" > "$TMP/used"
-check "README lists every metric of the server" diff "$TMP/server" "$TMP/readme"
+check "docs/operations.md lists every metric of the server" diff "$TMP/server" "$TMP/readme"
 check "dashboard and alerts use the server's metrics only" sh -c "comm -13 '$TMP/server' '$TMP/used' | (! grep .)"
 
 echo "All examples are valid."
