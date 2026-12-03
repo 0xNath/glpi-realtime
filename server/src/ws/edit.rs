@@ -184,14 +184,9 @@ impl Connection {
         }
         match self.app.drafts.content(&r, kind, draft_id, &grant).await {
             Some(text) => {
-                self.app.drafts.watch(
-                    &r,
-                    kind,
-                    draft_id,
-                    self.reg.id,
-                    self.ev_tx.clone(),
-                    grant,
-                );
+                self.app
+                    .drafts
+                    .watch(&r, kind, draft_id, self.reg.id, self.ev_tx.clone(), grant);
                 self.out.text(text)
             }
             _ => self.error(ErrorCode::Forbidden, "cannot follow this draft", id),
@@ -353,9 +348,7 @@ impl Connection {
             Err(DraftError::TooManyImages) => {
                 self.error(ErrorCode::TooLarge, "too many images in draft", id)
             }
-            Err(DraftError::InvalidImage) => {
-                self.error(ErrorCode::BadRequest, "invalid image", id)
-            }
+            Err(DraftError::InvalidImage) => self.error(ErrorCode::BadRequest, "invalid image", id),
             Err(_) => self.unavailable(id),
         }
     }

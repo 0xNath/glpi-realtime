@@ -837,9 +837,9 @@ impl Drafts {
                 metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
                 self.unwatch(room, kind, draft_id, target_uuid);
                 let msg = draft_msg(room, kind, draft_id, Some(&stored));
-                let delivered =
-                    self.hub
-                        .send_to_room_conn(room, target_uuid, Delivery::Text(msg));
+                let delivered = self
+                    .hub
+                    .send_to_room_conn(room, target_uuid, Delivery::Text(msg));
                 if !delivered {
                     self.publish(&BusMsg::DeliverDraft {
                         room: room.to_string(),
@@ -953,8 +953,11 @@ impl Drafts {
             Some(d) => d.handoff_open || self.writer_away(room, &d.writer.conn).await,
             None => false,
         };
-        self.hub
-            .broadcast_info(room, &info(room, kind, draft_id, draft.as_ref(), away), kind);
+        self.hub.broadcast_info(
+            room,
+            &info(room, kind, draft_id, draft.as_ref(), away),
+            kind,
+        );
     }
 
     /// What a member sees after subscribing: who writes each active draft (no content).
@@ -1215,7 +1218,10 @@ mod tests {
         assert!(valid_image_magic("image/gif", b"GIF89a\x01\x00"));
         assert!(valid_image_magic("image/gif", b"GIF87a\x01\x00"));
         assert!(valid_image_magic("image/webp", b"RIFF\x10\x00\x00\x00WEBP"));
-        assert!(!valid_image_magic("image/webp", b"RIFF\x10\x00\x00\x00AVI "));
+        assert!(!valid_image_magic(
+            "image/webp",
+            b"RIFF\x10\x00\x00\x00AVI "
+        ));
         assert!(!valid_image_magic("image/webp", b"RIFF1234"));
     }
 
@@ -1232,7 +1238,13 @@ mod tests {
 
         assert_eq!(decode_base64_bounded("", 16), Err(B64Error::Invalid));
         assert_eq!(decode_base64_bounded("abc", 16), Err(B64Error::Invalid));
-        assert_eq!(decode_base64_bounded("aGVs!G8=", 16), Err(B64Error::Invalid));
-        assert_eq!(decode_base64_bounded("aGVsbG8=", 4), Err(B64Error::TooLarge));
+        assert_eq!(
+            decode_base64_bounded("aGVs!G8=", 16),
+            Err(B64Error::Invalid)
+        );
+        assert_eq!(
+            decode_base64_bounded("aGVsbG8=", 4),
+            Err(B64Error::TooLarge)
+        );
     }
 }
