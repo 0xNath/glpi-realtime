@@ -8,6 +8,10 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 Nothing to edit.
 
+- A tab whose own connection dropped (network, server restart) now says so once
+  reconnected: items show "Live updates were interrupted: ... may have changed" with
+  *Refresh*, lists are marked, the bell reloads, as when the server loses messages.
+  Changes made meanwhile were missed silently.
 - The server is published as packages too (.deb for Debian and Ubuntu, .rpm for RHEL and
   its derivatives; x86_64 and aarch64): binary, unit, system user, and a configuration
   created from the example only when there is none. They change nothing of a manual

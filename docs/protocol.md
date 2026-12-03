@@ -149,6 +149,11 @@ and `rt_pubsub_lagged_total`, a log line) and, once subscribed again:
 
 A client that does not know `resync` ignores it (unknown types are ignored).
 
+The same loss happens to a tab whose own WebSocket drops (network, server restart): what
+was published while it reconnected never reaches it. The client handles it as a `resync`
+of its own, once it is subscribed again to every item it shows (or at `hello` when it
+shows none); not on the tab's first connection.
+
 ## Single editor
 
 One person at a time edits an item's **fields**: the fields panel (`form#itil-form`:
