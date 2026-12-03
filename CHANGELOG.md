@@ -76,6 +76,8 @@ other changes are to the examples, for new installs: compare yours with them.
   *Refresh*, and the bell reloads. Protocol: new server message `resync`.
 - Configuration (optional): `[valkey] pubsub_buffer`, messages waiting for the server
   before the oldest are lost (4096; it was fred's default of 32).
+- Docs: `docs/configuration.md` now includes a Role × Object type feature matrix
+  (linked from `README.md`).
 - Docs: the README is now a short presentation; installing, upgrading, configuration and
   operations moved to docs/install.md, docs/configuration.md and docs/operations.md,
   building and testing to CONTRIBUTING.md, releases, packages and the CI's schedule to
