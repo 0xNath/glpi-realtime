@@ -34,6 +34,9 @@ act without asking; report what was done (pull request links, what was verified)
   the required CI checks pass. Never push to `master` directly.
 - Push through `gh` without touching git's configuration:
   `git -c credential.helper= -c credential.helper='!gh auth git-credential' push -u origin <branch>`.
+- Tags and releases: once the release pull request is merged into `master` and `master`
+  CI is green, create and push the `v<version>` tag using
+  `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin v<version>`.
 - Dependabot pull requests: check what changes (release notes for majors, the two-week
   rule), merge when green, close with an explanation otherwise.
 - Issues labelled `claude`: the work queue. Reproduce, fix with a test that fails
@@ -45,9 +48,8 @@ act without asking; report what was done (pull request links, what was verified)
   list the decision and its alternatives in the pull request description.
 
 **Never without the maintainer**
-- Tags and releases (they publish archives and the image), secrets, repository
-  settings and branch protection, deleting branches other than merged `claude/*` ones,
-  rewriting published history, force pushes.
+- Secrets, repository settings and branch protection, deleting branches other than
+  merged `claude/*` ones, rewriting published history, force pushes.
 - Anything said publicly in the project's name beyond issue and pull request comments
   (announcements, the GLPI catalog, forums).
 - The maintainer's own server: deploying needs `sudo`. Tell them when a merged change
@@ -109,9 +111,9 @@ a release archive), `PLUGIN_MAX_GLPI=99.99.99` (unreleased GLPI). Plain
 ## Releases
 
 Use the project skill `/release` (`.claude/skills/release/`): suites, e2e matrix,
-review in a fresh session, CHANGELOG, version bump, then the
-maintainer pushes the tag. The CI publishes archives and the image, then checks the
-published release.
+review in a fresh session, CHANGELOG, version bump, then pushing the `v<version>` tag
+once the release pull request is merged and `master` CI is green. The CI publishes
+archives and the image, then checks the published release.
 
 ## CI
 
