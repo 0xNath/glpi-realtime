@@ -13,6 +13,12 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
+- Prometheus latency histograms (`rt_handshake_duration_seconds`,
+  `rt_valkey_duration_seconds`, `rt_event_fanout_duration_seconds`) with configured
+  buckets, a `GlpiRealtimeValkeySlow` example alert rule, an optional `[metrics] listen`
+  secondary HTTP listener serving only `/metrics` and `/health` (not `/ws`) for scraping
+  when `[listen]` uses a unix socket, and Dynatrace scraping documentation in
+  `docs/operations.md`.
 - A tab whose own connection dropped (network, server restart) now says so once
   reconnected: items show "Live updates were interrupted: ... may have changed" with
   *Refresh*, lists are marked, the bell reloads, as when the server loses messages.

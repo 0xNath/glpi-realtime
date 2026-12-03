@@ -155,7 +155,7 @@ impl Drafts {
     pub async fn get(&self, room: &Room, kind: Kind) -> Result<Option<Draft>, DraftError> {
         let raw: Option<String> = self
             .store
-            .with(|c| async move { c.get(self.key(room, kind)).await })
+            .with("draft", |c| async move { c.get(self.key(room, kind)).await })
             .await
             .map_err(|_| DraftError::Unavailable)?;
         Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
@@ -199,7 +199,7 @@ impl Drafts {
         let json = serde_json::to_string(draft).expect("draft serializes");
         let cur: String = self
             .store
-            .with(|c| async move {
+            .with("draft", |c| async move {
                 c.eval(
                     WRITE,
                     self.key(room, kind),
@@ -224,7 +224,7 @@ impl Drafts {
     pub async fn end(&self, room: &Room, kind: Kind, conn: &str) {
         let res: Result<i64, _> = self
             .store
-            .with(|c| async move {
+            .with("draft", |c| async move {
                 c.eval(END, self.key(room, kind), vec![conn.to_string()])
                     .await
             })

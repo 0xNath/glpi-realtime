@@ -40,11 +40,21 @@ fn reject(status: StatusCode, reason: &'static str) -> Response {
     (status, reason).into_response()
 }
 
+struct HandshakeTimer(std::time::Instant);
+
+impl Drop for HandshakeTimer {
+    fn drop(&mut self) {
+        metrics::histogram!("rt_handshake_duration_seconds")
+            .record(self.0.elapsed().as_secs_f64());
+    }
+}
+
 pub async fn handler(
     State(app): State<AppState>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let _timer = HandshakeTimer(std::time::Instant::now());
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     if !auth::origin_allowed(origin, &app.cfg.security.allowed_origins) {
         return reject(StatusCode::FORBIDDEN, "origin");

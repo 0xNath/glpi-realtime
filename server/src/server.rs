@@ -14,7 +14,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
-use metrics_exporter_prometheus::PrometheusHandle;
+use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::info;
@@ -42,9 +42,29 @@ pub struct AppState {
     pub metrics: Option<PrometheusHandle>,
 }
 
+/// Latency histogram bucket boundaries (seconds): 0.5 ms to 5 s.
+pub const LATENCY_BUCKETS: &[f64] = &[
+    0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0,
+];
+
+/// Builds a Prometheus recorder with the server's latency histogram buckets.
+pub fn prometheus_builder() -> PrometheusBuilder {
+    PrometheusBuilder::new()
+        .set_buckets(LATENCY_BUCKETS)
+        .expect("valid latency buckets")
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/ws", get(ws::handler))
+        .route("/health", get(health))
+        .route("/metrics", get(metrics_page))
+        .with_state(state)
+}
+
+/// Router for the optional `[metrics]` TCP listener: only `/health` and `/metrics` (not `/ws`).
+pub fn metrics_router(state: AppState) -> Router {
+    Router::new()
         .route("/health", get(health))
         .route("/metrics", get(metrics_page))
         .with_state(state)
@@ -80,6 +100,8 @@ async fn metrics_page(State(app): State<AppState>) -> impl IntoResponse {
 pub struct Running {
     /// Bound address when listening on TCP (useful with port 0 in tests).
     pub local_addr: Option<SocketAddr>,
+    /// Bound address of the optional `[metrics]` HTTP listener (useful with port 0 in tests).
+    pub metrics_addr: Option<SocketAddr>,
     pub registry: Arc<Registry>,
     stop: watch::Sender<bool>,
     join: JoinHandle<anyhow::Result<()>>,
@@ -183,6 +205,29 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
         });
     }
 
+    let metrics_listener = match cfg.metrics.listen {
+        Some(addr) => {
+            let l = bind_tcp(addr, cfg.limits.listen_backlog)?;
+            let local = l.local_addr()?;
+            info!(%local, "listening for metrics (tcp)");
+            Some((l, local))
+        }
+        None => None,
+    };
+    let metrics_addr = metrics_listener.as_ref().map(|(_, a)| *a);
+    let metrics_join = metrics_listener.map(|(ml, _)| {
+        let m_app = metrics_router(state.clone());
+        let mut m_stop = stop_rx.clone();
+        tokio::spawn(async move {
+            axum::serve(ml, m_app)
+                .with_graceful_shutdown(async move {
+                    let _ = m_stop.changed().await;
+                })
+                .await
+                .context("metrics listener")
+        })
+    });
+
     let app = router(state);
     let grace = Duration::from_secs(cfg.shutdown.grace_secs);
     let shutdown = {
@@ -198,16 +243,7 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
     let (local_addr, join): (Option<SocketAddr>, JoinHandle<anyhow::Result<()>>) = match &cfg.listen
     {
         Listen::Tcp { addr } => {
-            let sock = if addr.is_ipv4() {
-                tokio::net::TcpSocket::new_v4()?
-            } else {
-                tokio::net::TcpSocket::new_v6()?
-            };
-            sock.set_reuseaddr(true)?;
-            sock.bind(*addr)
-                .with_context(|| format!("binding {addr}"))?;
-            // Rust's default backlog (128) drops connections in bursts.
-            let l = sock.listen(cfg.limits.listen_backlog)?;
+            let l = bind_tcp(*addr, cfg.limits.listen_backlog)?;
             let local = l.local_addr()?;
             info!(%local, "listening (tcp)");
             let reg = Arc::clone(&registry);
@@ -216,6 +252,9 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
                 tokio::spawn(async move {
                     axum::serve(l, app).with_graceful_shutdown(shutdown).await?;
                     drain(&reg, grace).await;
+                    if let Some(mj) = metrics_join {
+                        mj.await.context("metrics listener task panicked")??;
+                    }
                     Ok(())
                 }),
             )
@@ -230,6 +269,9 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
                 tokio::spawn(async move {
                     axum::serve(l, app).with_graceful_shutdown(shutdown).await?;
                     drain(&reg, grace).await;
+                    if let Some(mj) = metrics_join {
+                        mj.await.context("metrics listener task panicked")??;
+                    }
                     let _ = std::fs::remove_file(&path);
                     Ok(())
                 }),
@@ -239,10 +281,23 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
 
     Ok(Running {
         local_addr,
+        metrics_addr,
         registry,
         stop: stop_tx,
         join,
     })
+}
+
+fn bind_tcp(addr: SocketAddr, backlog: u32) -> anyhow::Result<tokio::net::TcpListener> {
+    let sock = if addr.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    sock.set_reuseaddr(true)?;
+    sock.bind(addr).with_context(|| format!("binding {addr}"))?;
+    // Rust's default backlog (128) drops connections in bursts.
+    Ok(sock.listen(backlog)?)
 }
 
 /// Upgraded WebSockets are not tracked by axum: wait for them explicitly.

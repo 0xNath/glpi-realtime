@@ -76,8 +76,8 @@ foreach ($docs as $name => $text) {
     // "[security] allowed_origins", "`[revocation] keyspace_events = true`"; not prose
     // such as "[security] in config.toml".
     preg_match_all("/\\[($alt)\\][ \\t]+`?(?!in\\b|of\\b|and\\b)([a-z_]+)\\b/", $text, $m1, PREG_SET_ORDER);
-    // "limits.idle_timeout_secs"; not file names (valkey.conf, valkey.sock, valkey.service).
-    preg_match_all("/(?<![\\w.\\/-])($alt)\\.(?!conf\\b|sock\\b|service\\b)(\\w+)/", $text, $m2, PREG_SET_ORDER);
+    // "limits.idle_timeout_secs"; not file names (valkey.conf, valkey.sock, valkey.service) or domain annotations (metrics.dynatrace.com).
+    preg_match_all("/(?<![\\w.\\/-])($alt)\\.(?!conf\\b|sock\\b|service\\b|dynatrace\\b)(\\w+)/", $text, $m2, PREG_SET_ORDER);
     preg_match_all('/GLPI_RT_([A-Z]+)__([A-Z_]+)/', $text, $m3, PREG_SET_ORDER);
     $named = [];
     foreach ([...$m1, ...$m2] as $m) {
