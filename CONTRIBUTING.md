@@ -90,12 +90,14 @@ comes with a test that fails without it.
 ## Translations
 
 - Plugin messages: GLPI's gettext, domain `realtime` (`plugin/locales/*.po`, compiled
-  `.mo`). After changing them, `python3 scripts/i18n.py` extracts the strings and
-  compiles; the French catalog must stay complete.
-- Browser texts: French and English are built in. Any other language:
-  `cd client && npm run i18n-template` writes `plugin/locales/client-template.json`; copy
-  it to `plugin/locales/client/<lang>.json` (`de_DE.json` or `de.json`, after GLPI's
-  language codes), translate the texts (`{0}`, `{1}`… are values), and deploy: no
-  rebuild.
+  `.mo`; French, Spanish, German, Brazilian Portuguese and Italian are shipped). After
+  changing them, `python3 scripts/i18n.py` extracts the strings and compiles; the French
+  catalog must stay complete.
+- Browser texts: French and English are built in; Spanish (`es_ES`), German (`de_DE`),
+  Brazilian Portuguese (`pt_BR`) and Italian (`it_IT`) ship in `plugin/locales/client/`.
+  Any other language: `cd client && npm run i18n-template` writes
+  `plugin/locales/client-template.json`; copy it to `plugin/locales/client/<lang>.json`
+  (`nl_NL.json` or `nl.json`, after GLPI's language codes), translate the texts (`{0}`,
+  `{1}`… are values), and deploy: no rebuild.
 
 Releases, packages and the project's automation: [docs/maintainers.md](docs/maintainers.md).

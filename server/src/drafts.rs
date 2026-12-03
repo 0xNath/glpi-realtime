@@ -300,7 +300,9 @@ impl Drafts {
     ) -> Result<Option<Draft>, DraftError> {
         let raw: Option<String> = self
             .store
-            .with(|c| async move { c.get(self.key(room, kind, draft_id)).await })
+            .with("draft", |c| async move {
+                c.get(self.key(room, kind, draft_id)).await
+            })
             .await
             .map_err(|_| DraftError::Unavailable)?;
         Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
@@ -310,7 +312,10 @@ impl Drafts {
     async fn list_keys(&self, room: &Room) -> Result<Vec<(Kind, String)>, DraftError> {
         let raw: HashMap<String, String> = self
             .store
-            .with(|c| async move { c.hgetall(self.index_key(room)).await })
+            .with(
+                "draft",
+                |c| async move { c.hgetall(self.index_key(room)).await },
+            )
             .await
             .map_err(|_| DraftError::Unavailable)?;
         let mut keys: Vec<(Kind, String)> = raw
@@ -387,7 +392,7 @@ impl Drafts {
         ];
         let res: Vec<String> = self
             .store
-            .with(|c| async move { c.eval(WRITE, keys, args).await })
+            .with("draft", |c| async move { c.eval(WRITE, keys, args).await })
             .await
             .map_err(|e| {
                 warn!(error = %e, %room, "drafts: write failed");
@@ -424,7 +429,7 @@ impl Drafts {
         let args = vec![d.writer.conn, Self::index_field(kind, draft_id)];
         let res: Result<i64, _> = self
             .store
-            .with(|c| async move { c.eval(END, keys, args).await })
+            .with("draft", |c| async move { c.eval(END, keys, args).await })
             .await;
         match res {
             Ok(1) => self.changed(room, kind, draft_id).await,

@@ -95,11 +95,6 @@ export function link(room: string, rootDoc: string): string | null {
   return r ? `${rootDoc}/front/${r.itemtype.toLowerCase()}.form.php?id=${r.id}` : null;
 }
 
-const CSS = `
-.glpi-rt-toasts { position:fixed; right:1rem; bottom:1rem; z-index:1090; display:flex; flex-direction:column; gap:.5rem; max-width:22rem; }
-.glpi-rt-toasts .toast { display:block; opacity:1; }
-`;
-
 export class Toasts {
   private readonly seen = new Set<string>();
   private readonly doc: Document;
@@ -162,9 +157,6 @@ export class Toasts {
   private container(): HTMLElement {
     let c = this.doc.querySelector<HTMLElement>(".glpi-rt-toasts");
     if (!c) {
-      const style = this.doc.createElement("style");
-      style.textContent = CSS;
-      this.doc.head.appendChild(style);
       c = this.doc.createElement("div");
       c.className = "glpi-rt-toasts";
       this.doc.body.appendChild(c);

@@ -34,8 +34,9 @@ notify-keyspace-events Kgx
 user default off resetkeys resetchannels -@all
 
 # GLPI: sessions and grants (hashes and sets with a TTL), events published to the server,
-# the configuration page's checks (INFO server: version; SCAN rt:srv:*: server instances).
-user rt-glpi on >CHANGE-ME-glpi resetkeys resetchannels ~rt:* &rt:* -@all +auth +hello +ping +select +info +client|setname +multi +exec +discard +get +del +exists +expire +ttl +hgetall +hset +hmset +sadd +srem +smembers +scan +publish
+# the configuration page's checks (INFO server: version; SCAN rt:srv:*: server instances),
+# and the draftpurge automatic action (SCAN/GET/DEL/HDEL/PUBLISH on shared drafts).
+user rt-glpi on >CHANGE-ME-glpi resetkeys resetchannels ~rt:* &rt:* -@all +auth +hello +ping +select +info +client|setname +multi +exec +discard +get +del +exists +expire +ttl +hgetall +hset +hmset +hdel +sadd +srem +smembers +scan +publish
 
 # The server: reads sessions and grants; writes presence (HSET, HEXPIRE), locks and drafts
 # (Lua scripts: GET, SET, DEL, PEXPIRE) and its status (SET with EX); listens to the

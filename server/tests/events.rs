@@ -382,3 +382,74 @@ async fn a_regrant_can_target_some_sessions_only() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn validations_are_filtered_with_see_validation_and_targets() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let allowed = session(&vk, 90, "Approver").await;
+    let reader = session(&vk, 91, "Reader").await;
+    let requester = session(&vk, 92, "Requester").await;
+    let group_member = session(&vk, 93, "GroupApprover").await;
+    let _: () = vk
+        .client
+        .hset(
+            format!("rt:s:{}", token_hash(&group_member)),
+            ("groups", "[7]"),
+        )
+        .await
+        .unwrap();
+
+    grant(
+        &vk,
+        &allowed,
+        "Ticket:30",
+        &[("read", "1"), ("see_validation", "1")],
+    )
+    .await;
+    grant(
+        &vk,
+        &reader,
+        "Ticket:30",
+        &[("read", "1"), ("see_validation", "0")],
+    )
+    .await;
+    // Older grant without see_validation must fail closed, unless user is requester/validator or target group member.
+    grant(&vk, &requester, "Ticket:30", &[("read", "1")]).await;
+    grant(&vk, &group_member, "Ticket:30", &[("read", "1")]).await;
+
+    let mut a = joined(addr, &allowed, "Ticket:30").await;
+    let mut r = joined(addr, &reader, "Ticket:30").await;
+    let mut q = joined(addr, &requester, "Ticket:30").await;
+    let mut g = joined(addr, &group_member, "Ticket:30").await;
+
+    publish(
+        &vk,
+        json!({"room":"Ticket:30","by":{"id":92,"name":"Requester"},"events":[
+            {"kind":"validation.add","item":{"type":"TicketValidation","id":60},
+             "vis":{"right":"validation","uids":[92],"groups":[7]}}
+        ]}),
+    )
+    .await;
+
+    assert_eq!(
+        next(&mut a).await.unwrap()["item"]["id"],
+        60,
+        "authorized user with see_validation sees the approval"
+    );
+    assert_eq!(
+        next(&mut q).await.unwrap()["item"]["id"],
+        60,
+        "requester sees their own approval request"
+    );
+    assert_eq!(
+        next(&mut g).await.unwrap()["item"]["id"],
+        60,
+        "member of the target group sees the approval request"
+    );
+    assert!(
+        next(&mut r).await.is_none(),
+        "reader without see_validation does not receive validation events"
+    );
+    srv.stop().await.unwrap();
+}

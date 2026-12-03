@@ -4,8 +4,9 @@ Two places, which must agree where they overlap (Valkey, key prefix, cookie name
 
 - **The server**: `/etc/glpi-realtime/config.toml`, from
   [`deploy/examples/config.toml.example`](../deploy/examples/config.toml.example), which
-  describes every setting (including `[drafts] ttl_secs`, 86400 s / 24 h by default). Each
-  one can be overridden with an environment variable
+  describes every setting (including `[drafts] ttl_secs`, 86400 s / 24 h by default, and
+  the optional `[metrics] listen` loopback endpoint for Prometheus/Dynatrace scraping).
+  Each one can be overridden with an environment variable
   `GLPI_RT_<SECTION>__<KEY>` (e.g. `GLPI_RT_VALKEY__URL`).
 - **The plugin**: **Setup > Plugins > Realtime**, "Settings". The page checks the values
   before saving them.
@@ -21,6 +22,7 @@ Two places, which must agree where they overlap (Valkey, key prefix, cookie name
 | `key_prefix` | `rt:` | prefix of every Valkey key and channel; the server's `[valkey] key_prefix` |
 | `cookie_name` | `glpi_rt` | the WebSocket session cookie; the server's `[security] cookie_name` |
 | `ws_path` | `/ws` | the web server's location for WebSockets |
+| `draft_ttl_minutes` | `1440` (24 hours) | shared draft expiration enforced by the `draftpurge` automatic action (5 to 43200 minutes; `0` disables automatic cleanup and relies solely on the server's `[drafts] ttl_secs`) |
 | `valkey_timeout` | `0.05` | how long GLPI waits for Valkey on each call, in seconds; command line only |
 
 From the command line (scripts, `valkey_timeout`), as the user running GLPI:

@@ -112,6 +112,7 @@ final class HealthValkey
                 'HSET'    => fn() => $r->hSet($key, 'probe', '1'),
                 'EXPIRE'  => fn() => $r->expire($key, 60),
                 'HGETALL' => fn() => $r->hGetAll($key),
+                'HDEL'    => fn() => $r->hDel($key, 'probe'),
                 'SADD'    => fn() => $r->sAdd($key . ':s', 'x'),
                 'PUBLISH' => fn() => $r->publish(Valkey::key('check'), '{}'),
                 'DEL'     => fn() => $r->del($key, $key . ':s'),

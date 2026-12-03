@@ -287,9 +287,19 @@ abstract class CommonITILValidation extends CommonDBTM
     public const WAITING = 2;
     public const ACCEPTED = 3;
     public const REFUSED = 4;
+    public const VALIDATE = 1024;
+    public static string $rightname = '';
+
+    public static function canView(): bool
+    {
+        return (bool) Session::haveRight(static::$rightname, static::VALIDATE);
+    }
 }
 
-final class ChangeValidation extends CommonITILValidation {}
+final class ChangeValidation extends CommonITILValidation
+{
+    public static string $rightname = 'changevalidation';
+}
 
 final class ChangeTask extends CommonDBTM {}
 
@@ -314,7 +324,10 @@ final class Supplier_Ticket extends CommonITILActor {}
 
 final class ITILSolution extends CommonDBTM {}
 
-final class TicketValidation extends CommonITILValidation {}
+final class TicketValidation extends CommonITILValidation
+{
+    public static string $rightname = 'ticketvalidation';
+}
 
 final class Change_User extends CommonITILActor {}
 

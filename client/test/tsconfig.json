@@ -5,5 +5,5 @@
   "compilerOptions": {
     "noUncheckedIndexedAccess": false
   },
-  "include": ["."]
+  "include": [".", "../src/globals.d.ts"]
 }

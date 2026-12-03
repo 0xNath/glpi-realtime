@@ -76,7 +76,7 @@ client asks GLPI for grants on the displayed rows (`ajax/grants.php`, `READ` che
 item), then sends `watch`. It receives `presence` for those items without being listed in
 them, and without events, locks or drafts; instead, `changed{room}` when one of them changed
 in a way anyone who may read it sees (an event without `vis.right`: fields, status, actors,
-solution, approval, document; not followups or tasks, whose visibility needs more than
+solution, document; not followups, tasks or approvals, whose visibility needs more than
 `read`; never on a regrant). The client marks the row and offers to refresh the list.
 
 `presence` lists everyone currently subscribed to the room, **one entry per user**
@@ -112,7 +112,7 @@ clients show "Bob added a followup" and the user reloads from GLPI.
 | `followup.add` / `.update` / `.delete` | `ITILFollowup` | public: `see_public_followup`; private: `see_private_followup`; always the author |
 | `task.add` / `.update` / `.delete` | `TicketTask` | public: `see_public_task`; private: `see_private_task`, or `see_private_task_groups` and a member of the technician group; always the author and the technician |
 | `solution.add` / `.update` | `ITILSolution` | `read` |
-| `validation.add` / `.update` / `.delete` | `TicketValidation` | `read` |
+| `validation.add` / `.update` / `.delete` | `TicketValidation` / `ChangeValidation` | `see_validation`; always the requester, the validator, and members of the target group |
 | `document.add` / `.delete` (attached to the ticket itself) | `Document` | `read` |
 | `actor.add` / `.update` / `.delete` | — | `read` |
 

@@ -16,8 +16,18 @@
 //! `--check` (CI): exit code 1 unless every connection, event and presence update went
 //! through, with every p99 under `--max-p99-ms` and the RSS under `--max-rss-mib`.
 //!
+//! Chaos / restart resilience flags:
+//! - `--restart-server`: stops and restarts the embedded server on the same address while
+//!   clients are connected, then reconnects, re-subscribes, and verifies 100% receive a
+//!   post-restart event (incompatible with `--addr`).
+//! - `--flush-valkey`: runs `FLUSHDB` on db 6 to simulate a Valkey restart without
+//!   persistence, verifies every client is revoked, re-seeds sessions and grants with
+//!   bounded jitter (`--recovery-jitter-ms`), reconnects, re-subscribes, and verifies
+//!   100% receive a post-recovery event.
+//!
 //! Keys it created are removed at the end.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -27,6 +37,8 @@ use futures_util::{SinkExt, StreamExt};
 use glpi_realtime::auth::token_hash;
 use glpi_realtime::config::{Config, Listen};
 use tokio::sync::Semaphore;
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -46,6 +58,13 @@ struct Args {
     check: bool,
     max_p99_ms: u64,
     max_rss_mib: u64,
+    /// Stop and restart the embedded server mid-run, then verify full recovery.
+    restart_server: bool,
+    /// Run `FLUSHDB` mid-run to simulate a Valkey restart without persistence, then verify
+    /// revocation and full recovery.
+    flush_valkey: bool,
+    /// Upper bound (ms) on per-client jitter before re-seeding/reconnecting after `--flush-valkey`.
+    recovery_jitter_ms: u64,
 }
 
 fn args() -> Args {
@@ -59,12 +78,26 @@ fn args() -> Args {
         check: false,
         max_p99_ms: 1_000,
         max_rss_mib: 1_024,
+        restart_server: false,
+        flush_valkey: false,
+        recovery_jitter_ms: 200,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
-        if k == "--check" {
-            a.check = true;
-            continue;
+        match k.as_str() {
+            "--check" => {
+                a.check = true;
+                continue;
+            }
+            "--restart-server" => {
+                a.restart_server = true;
+                continue;
+            }
+            "--flush-valkey" => {
+                a.flush_valkey = true;
+                continue;
+            }
+            _ => {}
         }
         let v = it.next().unwrap_or_default();
         match k.as_str() {
@@ -76,14 +109,49 @@ fn args() -> Args {
             "--concurrency" => a.concurrency = v.parse().expect("--concurrency N"),
             "--max-p99-ms" => a.max_p99_ms = v.parse().expect("--max-p99-ms N"),
             "--max-rss-mib" => a.max_rss_mib = v.parse().expect("--max-rss-mib N"),
+            "--recovery-jitter-ms" => {
+                a.recovery_jitter_ms = v.parse().expect("--recovery-jitter-ms N")
+            }
             _ => panic!("unknown argument {k}"),
         }
     }
     a
 }
 
-fn token(i: usize) -> String {
-    format!("{:064x}", 0x5eed_0000_0000_u64 + i as u64)
+fn token(generation: u64, i: usize) -> String {
+    format!(
+        "{:064x}",
+        0x5eed_0000_0000_u64 + (generation << 32) + i as u64
+    )
+}
+
+fn jitter_for(i: usize, max_ms: u64) -> Duration {
+    if max_ms == 0 {
+        return Duration::ZERO;
+    }
+    let h = (i as u64)
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407)
+        >> 33;
+    Duration::from_millis(h % (max_ms + 1))
+}
+
+fn make_server_config(a: &Args, addr: SocketAddr) -> Config {
+    let mut cfg = Config {
+        listen: Listen::Tcp { addr },
+        ..Config::default()
+    };
+    cfg.valkey.url = a.valkey.clone();
+    cfg.security.allowed_origins = vec![ORIGIN.into()];
+    cfg.limits.max_connections = a.connections + a.rooms + 1000;
+    cfg.limits.max_connections_per_user = 2;
+    cfg.limits.outbound_queue = 1024;
+    if a.flush_valkey {
+        // FLUSHDB does not emit keyspace delete events: keep the sweep short when we manage
+        // the server so `--flush-valkey` revokes clients promptly.
+        cfg.revocation.sweep_interval_secs = 1;
+    }
+    cfg
 }
 
 fn pct(v: &mut [Duration], p: f64) -> Duration {
@@ -156,9 +224,247 @@ async fn next_json(
     }
 }
 
+#[derive(Default)]
+struct CloseInfo {
+    bye_shutdown: bool,
+    bye_revoked: bool,
+    close_code: Option<u16>,
+}
+
+fn spawn_readers(
+    wss: Vec<Ws>,
+) -> (
+    Vec<JoinHandle<CloseInfo>>,
+    UnboundedReceiver<(&'static str, Instant)>,
+) {
+    let mut readers = Vec::with_capacity(wss.len());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(&'static str, Instant)>();
+    for mut ws in wss {
+        let tx = tx.clone();
+        readers.push(tokio::spawn(async move {
+            let mut info = CloseInfo::default();
+            while let Some(res) = ws.next().await {
+                match res {
+                    Ok(Message::Text(t)) => {
+                        if t.contains("\"t\":\"event\"") {
+                            let _ = tx.send(("event", Instant::now()));
+                        } else if t.contains("\"t\":\"presence\"") {
+                            let _ = tx.send(("presence", Instant::now()));
+                        } else if t.contains("\"t\":\"bye\"") {
+                            if t.contains("\"shutdown\"") {
+                                info.bye_shutdown = true;
+                            } else if t.contains("\"revoked\"") {
+                                info.bye_revoked = true;
+                            }
+                        }
+                    }
+                    Ok(Message::Close(frame)) => {
+                        if let Some(f) = frame {
+                            info.close_code = Some(f.code.into());
+                        }
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            info
+        }));
+    }
+    (readers, rx)
+}
+
+async fn drain_rx(rx: &mut UnboundedReceiver<(&'static str, Instant)>) {
+    while tokio::time::timeout(Duration::from_millis(500), rx.recv())
+        .await
+        .is_ok()
+    {}
+}
+
+async fn await_closes(readers: Vec<JoinHandle<CloseInfo>>, timeout: Duration) -> Vec<CloseInfo> {
+    let deadline = Instant::now() + timeout;
+    let mut closed = Vec::with_capacity(readers.len());
+    for mut r in readers {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            r.abort();
+            continue;
+        }
+        match tokio::time::timeout(rem, &mut r).await {
+            Ok(Ok(info)) => closed.push(info),
+            Ok(Err(_)) => {}
+            Err(_) => r.abort(),
+        }
+    }
+    closed
+}
+
+async fn wait_for_ev_subscriber(vk: &Client) -> anyhow::Result<()> {
+    for _ in 0..250 {
+        let reply: Vec<Value> = vk
+            .custom(fred::cmd!("PUBSUB"), vec!["NUMSUB", "rt:ev"])
+            .await?;
+        if reply.get(1).and_then(Value::as_i64).unwrap_or(0) > 0 {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    anyhow::bail!("server did not subscribe to rt:ev in time");
+}
+
+async fn connect_all(
+    addr: &str,
+    count: usize,
+    rooms: usize,
+    concurrency: usize,
+    generation: u64,
+    reseed_vk: Option<Client>,
+    jitter_ms: u64,
+) -> (Vec<(Ws, String)>, Vec<Duration>, usize) {
+    let sem = Arc::new(Semaphore::new(concurrency));
+    let failed = Arc::new(AtomicUsize::new(0));
+    let mut tasks = Vec::with_capacity(count);
+    for i in 0..count {
+        let (sem, failed, addr, vk) = (
+            Arc::clone(&sem),
+            Arc::clone(&failed),
+            addr.to_string(),
+            reseed_vk.clone(),
+        );
+        tasks.push(tokio::spawn(async move {
+            if vk.is_some() {
+                let d = jitter_for(i, jitter_ms);
+                if !d.is_zero() {
+                    tokio::time::sleep(d).await;
+                }
+            }
+            let Ok(_p) = sem.acquire().await else {
+                failed.fetch_add(1, Ordering::Relaxed);
+                return None;
+            };
+            let t = Instant::now();
+            let tok = token(generation, i);
+            let room = format!("Ticket:{}", i % rooms + 1);
+            if let Some(vk) = vk {
+                let h = token_hash(&tok);
+                let pipe = vk.pipeline();
+                let seed_ok = async {
+                    let _: () = pipe
+                        .hset(
+                            format!("rt:s:{h}"),
+                            [("uid", (i + 1).to_string()), ("name", format!("User {i}"))],
+                        )
+                        .await?;
+                    let _: () = pipe.expire(format!("rt:s:{h}"), 3600, None).await?;
+                    let _: () = pipe
+                        .hset(format!("rt:g:{h}:{room}"), [("read", "1")])
+                        .await?;
+                    let _: () = pipe.expire(format!("rt:g:{h}:{room}"), 3600, None).await?;
+                    let _: Vec<Value> = pipe.all().await?;
+                    Ok::<(), fred::error::Error>(())
+                }
+                .await
+                .is_ok();
+                if !seed_ok {
+                    failed.fetch_add(1, Ordering::Relaxed);
+                    return None;
+                }
+            }
+            let Ok(mut req) = format!("ws://{addr}/ws").into_client_request() else {
+                failed.fetch_add(1, Ordering::Relaxed);
+                return None;
+            };
+            req.headers_mut()
+                .insert("Origin", HeaderValue::from_static(ORIGIN));
+            let Ok(cookie) = HeaderValue::from_str(&format!("glpi_rt={tok}")) else {
+                failed.fetch_add(1, Ordering::Relaxed);
+                return None;
+            };
+            req.headers_mut().insert("Cookie", cookie);
+            let Ok((mut ws, _)) = tokio_tungstenite::connect_async(req).await else {
+                failed.fetch_add(1, Ordering::Relaxed);
+                return None;
+            };
+            if next_json(&mut ws, |m| m["t"] == "hello").await.is_none() {
+                failed.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            if ws
+                .send(Message::Text(
+                    serde_json::json!({"v":1,"t":"sub","room":room})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .is_err()
+            {
+                failed.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            if next_json(&mut ws, |m| m["t"] == "subscribed")
+                .await
+                .is_none()
+            {
+                failed.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            Some((ws, room, t.elapsed()))
+        }));
+    }
+    let mut conns = Vec::with_capacity(count);
+    let mut lat = Vec::with_capacity(count);
+    for t in tasks {
+        if let Ok(Some((ws, room, d))) = t.await {
+            lat.push(d);
+            conns.push((ws, room));
+        }
+    }
+    (conns, lat, failed.load(Ordering::Relaxed))
+}
+
+async fn publish_and_verify_events(
+    vk: &Client,
+    rooms: usize,
+    expected: usize,
+    rx: &mut UnboundedReceiver<(&'static str, Instant)>,
+    label: &str,
+    limit: Duration,
+    problems: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    let t = Instant::now();
+    for r in 1..=rooms {
+        let batch = serde_json::json!({"room": format!("Ticket:{r}"), "by": {"id": 0, "name": "load"}, "events": [{"kind":"item.update","fields":["status"]}]});
+        let _: i64 = vk.publish("rt:ev", batch.to_string()).await?;
+    }
+    let mut lat = Vec::with_capacity(expected);
+    while lat.len() < expected {
+        match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+            Ok(Some(("event", at))) => lat.push(at - t),
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
+    println!("{label}: {} of {expected} delivered", lat.len());
+    if lat.len() < expected {
+        problems.push(format!(
+            "{label}: {} of {expected} events delivered",
+            lat.len()
+        ));
+    }
+    if let Some(p) = report(&format!("{label} (from publish)"), &mut lat).filter(|&p| p > limit) {
+        problems.push(format!("{label} p99 {p:?} > {limit:?}"));
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let a = args();
+    if a.restart_server && a.addr.is_some() {
+        anyhow::bail!(
+            "--restart-server cannot be used with --addr (loadtest must manage the server)"
+        );
+    }
     let mut vcfg = if a.valkey.starts_with("unix://") {
         fred::prelude::Config::from_url_unix(&a.valkey)?
     } else {
@@ -169,20 +475,10 @@ async fn main() -> anyhow::Result<()> {
     vk.init().await?;
 
     // Server: ours, or the given one.
-    let (addr, server) = match &a.addr {
+    let (addr, mut server) = match &a.addr {
         Some(addr) => (addr.clone(), None),
         None => {
-            let mut cfg = Config {
-                listen: Listen::Tcp {
-                    addr: "127.0.0.1:0".parse()?,
-                },
-                ..Config::default()
-            };
-            cfg.valkey.url = a.valkey.clone();
-            cfg.security.allowed_origins = vec![ORIGIN.into()];
-            cfg.limits.max_connections = a.connections + a.rooms + 1000;
-            cfg.limits.max_connections_per_user = 2;
-            cfg.limits.outbound_queue = 1024;
+            let cfg = make_server_config(&a, "127.0.0.1:0".parse()?);
             let srv = glpi_realtime::server::start(cfg, None).await?;
             (srv.local_addr.unwrap().to_string(), Some(srv))
         }
@@ -193,14 +489,13 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Sessions and grants, as the plugin writes them.
+    let mut token_gen: u64 = 0;
+    let mut seeded_count = a.connections + a.rooms;
     let t0 = Instant::now();
-    for chunk in (0..a.connections + a.rooms)
-        .collect::<Vec<_>>()
-        .chunks(1000)
-    {
+    for chunk in (0..seeded_count).collect::<Vec<_>>().chunks(1000) {
         let pipe = vk.pipeline();
         for &i in chunk {
-            let h = token_hash(&token(i));
+            let h = token_hash(&token(token_gen, i));
             let _: () = pipe
                 .hset(
                     format!("rt:s:{h}"),
@@ -220,53 +515,21 @@ async fn main() -> anyhow::Result<()> {
 
     // Connections.
     let cpu_start = a.server_pid.and_then(cpu_time);
-    let sem = Arc::new(Semaphore::new(a.concurrency));
-    let failed = Arc::new(AtomicUsize::new(0));
     let started = Instant::now();
-    let mut tasks = Vec::with_capacity(a.connections);
-    for i in 0..a.connections {
-        let (sem, failed, addr) = (Arc::clone(&sem), Arc::clone(&failed), addr.clone());
-        let rooms = a.rooms;
-        tasks.push(tokio::spawn(async move {
-            let _p = sem.acquire().await.ok()?;
-            let t = Instant::now();
-            let mut req = format!("ws://{addr}/ws").into_client_request().ok()?;
-            req.headers_mut()
-                .insert("Origin", HeaderValue::from_static(ORIGIN));
-            req.headers_mut().insert(
-                "Cookie",
-                HeaderValue::from_str(&format!("glpi_rt={}", token(i))).ok()?,
-            );
-            let Ok((mut ws, _)) = tokio_tungstenite::connect_async(req).await else {
-                failed.fetch_add(1, Ordering::Relaxed);
-                return None;
-            };
-            next_json(&mut ws, |m| m["t"] == "hello").await?;
-            let room = format!("Ticket:{}", i % rooms + 1);
-            ws.send(Message::Text(
-                serde_json::json!({"v":1,"t":"sub","room":room})
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .ok()?;
-            next_json(&mut ws, |m| m["t"] == "subscribed").await?;
-            Some((ws, room, t.elapsed()))
-        }));
-    }
-    let mut conns = vec![];
-    let mut handshake = vec![];
-    for t in tasks {
-        if let Ok(Some((ws, room, d))) = t.await {
-            handshake.push(d);
-            conns.push((ws, room));
-        }
-    }
+    let (conns, mut handshake, failures) = connect_all(
+        &addr,
+        a.connections,
+        a.rooms,
+        a.concurrency,
+        token_gen,
+        None,
+        0,
+    )
+    .await;
     println!(
-        "connected: {} in {:?} ({} failed){}",
+        "connected: {} in {:?} ({failures} failed){}",
         conns.len(),
         started.elapsed(),
-        failed.load(Ordering::Relaxed),
         rss_mib()
             .map(|m| format!(", load test + server RSS {m} MiB"))
             .unwrap_or_default()
@@ -281,7 +544,6 @@ async fn main() -> anyhow::Result<()> {
     }
     let mut problems: Vec<String> = vec![];
     let limit = Duration::from_millis(a.max_p99_ms);
-    let failures = failed.load(Ordering::Relaxed);
     if failures > 0 || conns.len() < a.connections {
         problems.push(format!("{} of {} connections", conns.len(), a.connections));
     }
@@ -295,50 +557,21 @@ async fn main() -> anyhow::Result<()> {
     // Drain the presence lists that followed the subscriptions.
     tokio::time::sleep(Duration::from_secs(2)).await;
     let (wss, rooms): (Vec<Ws>, Vec<String>) = conns.into_iter().unzip();
-    let mut readers = vec![];
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(&'static str, Instant)>();
-    for mut ws in wss {
-        let tx = tx.clone();
-        readers.push(tokio::spawn(async move {
-            while let Some(Ok(m)) = ws.next().await {
-                if let Message::Text(t) = m {
-                    if t.contains("\"t\":\"event\"") {
-                        let _ = tx.send(("event", Instant::now()));
-                    } else if t.contains("\"t\":\"presence\"") {
-                        let _ = tx.send(("presence", Instant::now()));
-                    }
-                }
-            }
-        }));
-    }
-    drop(tx);
-    while tokio::time::timeout(Duration::from_millis(500), rx.recv())
-        .await
-        .is_ok()
-    {}
+    let (mut readers, mut rx) = spawn_readers(wss);
+    drain_rx(&mut rx).await;
 
     // One event per room, published at once.
-    let t = Instant::now();
-    for r in 1..=a.rooms {
-        let batch = serde_json::json!({"room": format!("Ticket:{r}"), "by": {"id": 0, "name": "load"}, "events": [{"kind":"item.update","fields":["status"]}]});
-        let _: i64 = vk.publish("rt:ev", batch.to_string()).await?;
-    }
-    let mut lat = vec![];
     let expected = rooms.len();
-    while lat.len() < expected {
-        match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
-            Ok(Some(("event", at))) => lat.push(at - t),
-            Ok(Some(_)) => {}
-            _ => break,
-        }
-    }
-    println!("events: {} of {expected} delivered", lat.len());
-    if lat.len() < expected {
-        problems.push(format!("{} of {expected} events delivered", lat.len()));
-    }
-    if let Some(p) = report("event delivery (from publish)", &mut lat).filter(|&p| p > limit) {
-        problems.push(format!("event p99 {p:?} > {limit:?}"));
-    }
+    publish_and_verify_events(
+        &vk,
+        a.rooms,
+        expected,
+        &mut rx,
+        "event delivery",
+        limit,
+        &mut problems,
+    )
+    .await?;
 
     // Presence fan-out: one newcomer per room.
     let t = Instant::now();
@@ -352,7 +585,7 @@ async fn main() -> anyhow::Result<()> {
                 .insert("Origin", HeaderValue::from_static(ORIGIN));
             req.headers_mut().insert(
                 "Cookie",
-                HeaderValue::from_str(&format!("glpi_rt={}", token(i))).ok()?,
+                HeaderValue::from_str(&format!("glpi_rt={}", token(token_gen, i))).ok()?,
             );
             let (mut ws, _) = tokio_tungstenite::connect_async(req).await.ok()?;
             next_json(&mut ws, |m| m["t"] == "hello").await?;
@@ -392,6 +625,163 @@ async fn main() -> anyhow::Result<()> {
     {
         problems.push(format!("presence p99 {p:?} > {limit:?}"));
     }
+    drop(keep);
+
+    // Chaos 1: server restart on the same address.
+    if a.restart_server {
+        let srv = server
+            .take()
+            .expect("server must be managed when --restart-server is set");
+        let chaos_t0 = Instant::now();
+        srv.stop().await?;
+        let closed = await_closes(readers, Duration::from_secs(10)).await;
+        let shutdown_ok = closed
+            .iter()
+            .filter(|c| c.bye_shutdown || c.close_code == Some(4000))
+            .count();
+        println!(
+            "restart-server: stopped, {} of {expected} clients closed ({shutdown_ok} with bye/4000) in {:?}",
+            closed.len(),
+            chaos_t0.elapsed()
+        );
+        if closed.len() < expected {
+            problems.push(format!(
+                "restart-server: {} of {expected} clients closed on shutdown",
+                closed.len()
+            ));
+        }
+
+        let listen_addr: SocketAddr = addr.parse()?;
+        let cfg = make_server_config(&a, listen_addr);
+        server = Some(glpi_realtime::server::start(cfg, None).await?);
+
+        let reconn_t0 = Instant::now();
+        let (reconn, mut reconn_lat, reconn_failed) = connect_all(
+            &addr,
+            a.connections,
+            a.rooms,
+            a.concurrency,
+            token_gen,
+            None,
+            0,
+        )
+        .await;
+        println!(
+            "restart-server recovered: {} of {} in {:?} (reconnect {:?}, {reconn_failed} failed)",
+            reconn.len(),
+            a.connections,
+            chaos_t0.elapsed(),
+            reconn_t0.elapsed()
+        );
+        if reconn_failed > 0 || reconn.len() < a.connections {
+            problems.push(format!(
+                "restart-server: {} of {} recovered ({reconn_failed} failed)",
+                reconn.len(),
+                a.connections
+            ));
+        }
+        if let Some(p) =
+            report("restart-server reconnect+sub", &mut reconn_lat).filter(|&p| p > limit)
+        {
+            problems.push(format!("restart-server reconnect p99 {p:?} > {limit:?}"));
+        }
+
+        let (wss, _): (Vec<Ws>, Vec<String>) = reconn.into_iter().unzip();
+        let (new_readers, new_rx) = spawn_readers(wss);
+        readers = new_readers;
+        rx = new_rx;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drain_rx(&mut rx).await;
+        wait_for_ev_subscriber(&vk).await?;
+        publish_and_verify_events(
+            &vk,
+            a.rooms,
+            a.connections,
+            &mut rx,
+            "restart-server post-event",
+            limit,
+            &mut problems,
+        )
+        .await?;
+    }
+
+    // Chaos 2: Valkey FLUSHDB (simulates restart without persistence).
+    if a.flush_valkey {
+        let chaos_t0 = Instant::now();
+        let _: Value = vk
+            .custom(fred::cmd!("FLUSHDB"), Vec::<String>::new())
+            .await?;
+        let closed = await_closes(readers, Duration::from_secs(25)).await;
+        let revoked = closed
+            .iter()
+            .filter(|c| c.bye_revoked || c.close_code == Some(4001))
+            .count();
+        println!(
+            "flush-valkey: {} of {} clients revoked ({} closed total) in {:?}",
+            revoked,
+            a.connections,
+            closed.len(),
+            chaos_t0.elapsed()
+        );
+        if revoked < a.connections {
+            problems.push(format!(
+                "flush-valkey: {revoked} of {} clients revoked",
+                a.connections
+            ));
+        }
+
+        token_gen += 1;
+        seeded_count = a.connections;
+        let reconn_t0 = Instant::now();
+        let (reconn, mut reconn_lat, reconn_failed) = connect_all(
+            &addr,
+            a.connections,
+            a.rooms,
+            a.concurrency,
+            token_gen,
+            Some(vk.clone()),
+            a.recovery_jitter_ms,
+        )
+        .await;
+        println!(
+            "flush-valkey recovered: {} of {} in {:?} (re-seed+reconnect {:?}, jitter 0..={}ms, {reconn_failed} failed)",
+            reconn.len(),
+            a.connections,
+            chaos_t0.elapsed(),
+            reconn_t0.elapsed(),
+            a.recovery_jitter_ms
+        );
+        if reconn_failed > 0 || reconn.len() < a.connections {
+            problems.push(format!(
+                "flush-valkey: {} of {} recovered ({reconn_failed} failed)",
+                reconn.len(),
+                a.connections
+            ));
+        }
+        if let Some(p) =
+            report("flush-valkey re-seed+reconnect+sub", &mut reconn_lat).filter(|&p| p > limit)
+        {
+            problems.push(format!("flush-valkey reconnect p99 {p:?} > {limit:?}"));
+        }
+
+        let (wss, _): (Vec<Ws>, Vec<String>) = reconn.into_iter().unzip();
+        let (new_readers, new_rx) = spawn_readers(wss);
+        readers = new_readers;
+        rx = new_rx;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drain_rx(&mut rx).await;
+        wait_for_ev_subscriber(&vk).await?;
+        publish_and_verify_events(
+            &vk,
+            a.rooms,
+            a.connections,
+            &mut rx,
+            "flush-valkey post-event",
+            limit,
+            &mut problems,
+        )
+        .await?;
+    }
 
     if let Some(pid) = a.server_pid {
         let p = pid.to_string();
@@ -407,17 +797,13 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Clean up.
-    drop(keep);
     for r in readers {
         r.abort();
     }
-    for chunk in (0..a.connections + a.rooms)
-        .collect::<Vec<_>>()
-        .chunks(1000)
-    {
+    for chunk in (0..seeded_count).collect::<Vec<_>>().chunks(1000) {
         let pipe = vk.pipeline();
         for &i in chunk {
-            let h = token_hash(&token(i));
+            let h = token_hash(&token(token_gen, i));
             let room = format!("Ticket:{}", i % a.rooms + 1);
             let _: () = pipe
                 .del(vec![format!("rt:s:{h}"), format!("rt:g:{h}:{room}")])

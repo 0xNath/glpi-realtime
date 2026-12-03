@@ -134,6 +134,12 @@ final class SettingsForm
         }
         $values['ws_path'] = $path;
 
+        $draftTtl = trim((string) ($post['draft_ttl_minutes'] ?? ''));
+        if (!preg_match('/^\d{1,5}$/', $draftTtl) || ((int) $draftTtl !== 0 && ((int) $draftTtl < 5 || (int) $draftTtl > 43200))) {
+            $errors[] = __('Draft expiration (minutes): 0 to disable, or a number from 5 to 43200 (30 days).', 'realtime');
+        }
+        $values['draft_ttl_minutes'] = (string) (int) $draftTtl;
+
         return ['values' => $errors === [] ? $values : [], 'errors' => $errors];
     }
 }

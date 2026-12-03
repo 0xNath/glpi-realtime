@@ -34,9 +34,10 @@ already prevents the cookie from being sent from another site).
   when GLPI displays the item, or on `ajax/grant.php` (same check).
 - Grants belong to one token: they cannot be reused by another session.
 - Grants expire with the session token. Flags (`see_public_followup`,
-  `see_private_followup`, `see_public_task`, `see_private_task`, `see_private_task_groups`)
-  filter item events with the rules of GLPI's `canViewItem()`: a session never learns
-  that a private followup or task exists unless GLPI would show it.
+  `see_private_followup`, `see_public_task`, `see_private_task`, `see_private_task_groups`,
+  `see_validation`) filter item events with the rules of GLPI's `canViewItem()` /
+  `canView()`: a session never learns that a private followup, task or approval exists
+  unless GLPI would show it.
 - Rights changes on an item (actor removed or demoted, entity moved) delete every grant on
   it. Members receive no further event until GLPI grants them again (`regrant`), and are
   removed from the item after 30 s otherwise. `ajax/grant.php` deletes the grant when
@@ -151,7 +152,7 @@ systemd sandbox: dedicated user, no capabilities, read-only system, no home, pri
   viewer's): with different settings per entity, the agent's entity decides.
 - During the regrant window (≤ 30 s) a member who lost access still appears in presence
   lists and sees them; they receive no event.
-- Approvals (`validation.*`) and documents are announced to every reader of the ticket
-  (kind and id only), even if their profile cannot open approvals.
+- Documents attached to the item are announced to every reader of the ticket (kind and
+  id only).
 - Logout revocation relies on `post_init` running for `/front/logout.php` (verified by the
   end-to-end tests, on GLPI 11.0 and 12.0); the session TTL is the fallback.
