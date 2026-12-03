@@ -14,6 +14,10 @@ Nothing to edit.
   banner instead. The client finds every element of GLPI's pages in one place
   (`client/src/glpi.ts`), and finds the fields form by the plugin's own hidden field rather
   than by GLPI's form id. docs/troubleshooting.md, "GLPI's pages".
+- The plugin setting "WebSocket path" (`ws_path`) works: browsers connected to `/ws`
+  whatever it said, while the session cookie was only sent to the configured path, so any
+  other value left every browser without real-time features. Pages now tell the client
+  the path (a `meta` tag in GLPI's page head).
 - Upgrades start from 0.9.1: `deploy/install.sh` refuses to upgrade an older version and
   says to install 0.9.1 first (whose upgrade brings older versions up to date). The
   migrations of earlier versions (item types of 0.3.0, avatars of sessions opened before

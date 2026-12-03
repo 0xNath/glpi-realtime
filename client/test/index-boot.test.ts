@@ -253,3 +253,15 @@ test("the bundle loaded after the page: it starts at once", async (t) => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
   assert.equal(FakeWs.all.length, count + 1);
 });
+
+test("the WebSocket path is the plugin setting ws_path, from the page's meta tag", async (t) => {
+  const head = (meta: string) => `<!doctype html><html><head>${meta}</head><body></body></html>`;
+  const { ws } = await boot(t, head(`<meta name="glpi-realtime-ws-path" content="/realtime/socket">`), { "inbox.php": inboxList });
+  assert.equal(ws().url, "wss://glpi.test/realtime/socket", "the setting, as the session cookie's Path");
+  // Anything that is not a path keeps the default (the setting's own check refuses it).
+  const { wsPath } = entry as unknown as { wsPath: (d: Document) => string };
+  assert.equal(wsPath(page(head("")).document), "/ws", "no meta tag (an older plugin): the default");
+  for (const bad of ["", "ws", "/ws?x=1", "/w s", "https://elsewhere/ws"]) {
+    assert.equal(wsPath(page(head(`<meta name="glpi-realtime-ws-path" content="${bad}">`)).document), "/ws", `"${bad}": the default`);
+  }
+});
