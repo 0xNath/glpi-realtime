@@ -126,6 +126,6 @@ final class Reads
     {
         global $DB;
         $DB->delete(self::TABLE, ['date_read' => ['<', date('Y-m-d H:i:s', time() - self::KEEP_DAYS * DAY_TIMESTAMP)]]);
-        return $DB->affectedRows();
+        return Compat::affectedRows($DB);
     }
 }

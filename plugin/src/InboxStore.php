@@ -296,7 +296,7 @@ final class InboxStore
     {
         global $DB;
         $res = $DB->update(Inbox::TABLE, ['is_read' => (int) $read, 'date_mod' => date('Y-m-d H:i:s')], ['id' => $id, 'users_id' => $uid, 'is_read' => (int) !$read]);
-        $changed = $res && $DB->affectedRows() > 0;
+        $changed = $res && Compat::affectedRows($DB) > 0;
         InboxBuffer::sync($uid);
         // Shared only when it was unread: reading again (another tab, a retry) shares nothing.
         $row = $read && $changed ? $DB->request(['SELECT' => ['itemtype', 'items_id', 'event'], 'FROM' => Inbox::TABLE, 'WHERE' => ['id' => $id, 'users_id' => $uid]])->current() : null;
@@ -337,7 +337,7 @@ final class InboxStore
             ['is_read' => 1, 'date_mod' => date('Y-m-d H:i:s')],
             ['users_id' => $uid, 'itemtype' => $type, 'items_id' => $id, 'is_read' => 0]
         );
-        $changed = $res && $DB->affectedRows() > 0;
+        $changed = $res && Compat::affectedRows($DB) > 0;
         if ($type === 'Ticket' && !$changed && self::isOffered($uid, $id)) {
             $now = date('Y-m-d H:i:s');
             $DB->insert(Inbox::TABLE, [
@@ -385,13 +385,13 @@ final class InboxStore
     {
         global $DB;
         $DB->delete(Inbox::TABLE, ['is_read' => 1, 'date_mod' => ['<', date('Y-m-d H:i:s', time() - $days * DAY_TIMESTAMP)]]);
-        $n = $DB->affectedRows();
+        $n = Compat::affectedRows($DB);
         $DB->delete(Inbox::TABLE, ['users_id' => new \Glpi\DBAL\QuerySubQuery([
             'SELECT' => 'id', 'FROM' => 'glpi_users', 'WHERE' => ['OR' => ['is_active' => 0, 'is_deleted' => 1]],
         ])]);
-        $n += $DB->affectedRows();
+        $n += Compat::affectedRows($DB);
         // Unread ones of users who never come back: bounded too.
         $DB->delete(Inbox::TABLE, ['date_creation' => ['<', date('Y-m-d H:i:s', time() - 6 * $days * DAY_TIMESTAMP)]]);
-        return $n + $DB->affectedRows();
+        return $n + Compat::affectedRows($DB);
     }
 }

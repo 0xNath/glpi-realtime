@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # After an e2e run: fails if GLPI's PHP error log mentions the plugin. A PHP error of the
-# plugin (a fatal one in a tab, a warning in a hook) may break nothing a test looks at.
+# plugin (a fatal one in a tab, a warning in a hook, a call GLPI deprecated: the disposable
+# GLPI logs deprecations, e2e/env/local_define.php) may break nothing a test looks at.
 # Copies the log to $1 when given (the CI uploads it with the test results).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

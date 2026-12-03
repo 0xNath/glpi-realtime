@@ -41,10 +41,14 @@ env/php-errors.sh                            # fails if GLPI's php-errors.log me
 env/down.sh
 ```
 
-The CI fails an e2e job whose GLPI logged a PHP error of the plugin (`env/php-errors.sh`,
-the log is uploaded with the test results), and runs the spec files a pull request
-changes 5 times each (`--repeat-each=5`). Tests wait on conditions, never for a fixed
-time: `scripts/test-all.sh` refuses `waitForTimeout`.
+The CI fails an e2e job whose GLPI logged a PHP error of the plugin, deprecations of GLPI
+included (`env/php-errors.sh`, the log is uploaded with the test results; the disposable
+GLPI logs at the info level, `env/local_define.php`). A test fails on any
+Content-Security-Policy violation of its pages (GLPI 13 sends a CSP; `tests/helpers.ts`);
+`E2E_BROWSER_LOG=<file>` appends every console error and warning of the pages to that
+file, with the test's name (to look for deprecations against a newer GLPI). The CI runs
+the spec files a pull request changes 5 times each (`--repeat-each=5`). Tests wait on
+conditions, never for a fixed time: `scripts/test-all.sh` refuses `waitForTimeout`.
 
 - `UPGRADE_FROM=v0.4.0`: installs that release's plugin first, creates data with it,
   upgrades with `deploy/install.sh`, and checks that the plugin is active, at the new

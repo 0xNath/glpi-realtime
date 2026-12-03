@@ -72,6 +72,7 @@ COPY e2e/env/apache.conf /etc/apache2/sites-enabled/000-default.conf
 COPY e2e/env/ports.conf /etc/apache2/ports.conf
 COPY e2e/env/supervisor-realtime.conf /etc/supervisor/conf.d/realtime.conf
 COPY e2e/env/config.toml /etc/glpi-realtime/config.toml
+COPY --chown=www-data e2e/env/local_define.php /var/www/glpi/config/local_define.php
 COPY --from=release /opt/release/ /opt/release/
 COPY --from=release /opt/release/bin/glpi-realtime /usr/local/bin/glpi-realtime
 COPY e2e/env/.old/ /opt/realtime-old/

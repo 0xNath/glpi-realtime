@@ -13,7 +13,7 @@ Session::checkLoginUser();
 header('Content-Type: application/json; charset=UTF-8');
 header('Cache-Control: private, max-age=3600');
 
-$lang = (string) ($_SESSION['glpilanguage'] ?? '');
+$lang = (string) Session::getLanguage();
 $dir = dirname(__DIR__) . '/locales/client/';
 $out = '{}';
 foreach (array_unique([$lang, substr($lang, 0, 2)]) as $name) {
