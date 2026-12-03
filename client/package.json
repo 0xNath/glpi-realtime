@@ -5,7 +5,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p test",
     "lint": "oxlint --type-aware --deny-warnings src test",
-    "build": "esbuild src/index.ts --bundle --format=iife --target=es2020 --minify --sourcemap --outfile=../plugin/public/realtime.js",
+    "build": "esbuild src/index.ts --bundle --format=iife --target=es2020 --minify --sourcemap --outfile=../plugin/public/realtime.js && esbuild src/realtime.css --bundle --minify --outfile=../plugin/public/realtime.css",
     "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
     "coverage": "node --experimental-strip-types --no-warnings --test --experimental-test-coverage --test-coverage-exclude='test/**' test/*.test.ts",
     "i18n-template": "node --experimental-strip-types --no-warnings scripts/i18n-template.ts"

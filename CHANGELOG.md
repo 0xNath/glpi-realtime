@@ -79,6 +79,9 @@ other changes are to the examples, for new installs: compare yours with them.
   installation (its configuration, unit and binary stay; the installation says so), and
   `deploy/install.sh` leaves a packaged server to its package (new setting `SERVER`,
   `auto` by default). docs/install.md, "With packages".
+- Browser client styles are now served from `plugin/public/realtime.css` (registered via
+  `Hooks::ADD_CSS`) instead of injected inline `<style>` tags, compatible with strict
+  Content-Security-Policy (`style-src 'self'`).
 - When a GLPI version changes its pages, the features that depend on them turn
   themselves off instead of misbehaving, and the plugin's checks say so: a new check,
   "GLPI's pages", lists what browsers did not find (which feature, what, on which page and

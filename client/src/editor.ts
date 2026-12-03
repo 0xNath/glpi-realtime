@@ -1,6 +1,6 @@
 import { register } from "./i18n.ts";
 import { h, icon } from "./dom.ts";
-import type { Holder, PresenceUser } from "./protocol.ts";
+import type { Holder, PresenceUser, ServerMsg, ServerMsgOf } from "./protocol.ts";
 import { noun } from "./updates.ts";
 import { itemtypeOf } from "./room.ts";
 import { MARK, SEL } from "./glpi.ts";
@@ -105,16 +105,6 @@ const TEXT = register("editor", {
 
 const CONTROLS = "input, select, textarea, [contenteditable=''], [contenteditable=true], .select2-selection, .edit-timeline-item";
 
-const CSS = `
-.glpi-rt-editor { margin:.5rem; padding:.5rem .75rem; border-radius:var(--tblr-border-radius, 4px); display:flex; gap:.5rem;
-  align-items:center; flex-wrap:wrap; font-size:.85rem; background:var(--tblr-warning-lt, #fdf3e3); border:1px solid var(--tblr-warning, #f59f00); }
-.glpi-rt-editor[hidden] { display:none; }
-.glpi-rt-editor .glpi-rt-editor-text { flex:1 1 12rem; }
-.glpi-rt-editor.is-flash { animation:glpi-rt-flash .6s; }
-@keyframes glpi-rt-flash { 50% { box-shadow:0 0 0 4px var(--tblr-warning, #f59f00); } }
-.glpi-rt-fields-locked .ITILContent .timeline-item-buttons { visibility:hidden; }
-`;
-
 /** The form whose fields have a single editor. */
 export interface FormTarget {
   form(): HTMLFormElement | null;
@@ -200,7 +190,7 @@ export interface EditorClient {
   lock(room: string, force?: boolean): void;
   unlock(room: string): void;
   lockOf(room: string): Holder | null;
-  on(type: string, h: (msg: any) => void): () => void;
+  on<K extends ServerMsg["t"]>(type: K, h: (msg: ServerMsgOf<K>) => void): () => void;
 }
 
 /** DOM side: intercepts edits, disables fields, shows who edits. */
@@ -227,9 +217,6 @@ export class FieldsEditor {
     const code = lang.slice(0, 2).toLowerCase() === "fr" ? "fr" : "en";
     this.t = TEXT[code];
     this.it = noun(itemtypeOf(room), code).this;
-    const style = doc.createElement("style");
-    style.textContent = CSS;
-    doc.head.appendChild(style);
     this.bar = h("div", { class: "glpi-rt-editor", role: "status", hidden: true });
     // The lock state may have arrived before the form did.
     this.state.conn = client.conn;

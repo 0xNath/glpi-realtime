@@ -77,14 +77,17 @@ fi
 
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
 [[ "$SERVER" == 0 || -x "$BIN" ]] || die "missing $BIN: run 'cargo build --release' in server/ first"
-[[ -f "$ROOT/plugin/public/realtime.js" ]] || die "missing client bundle: run 'npm run build' in client/ first"
+[[ -f "$ROOT/plugin/public/realtime.js" && -f "$ROOT/plugin/public/realtime.css" ]] || die "missing client bundle: run 'npm run build' in client/ first"
 [[ -f "$GLPI_DIR/bin/console" ]] || die "no GLPI in $GLPI_DIR (set GLPI_DIR)"
 # From the repository: refuse stale builds (sources newer than what would be installed).
 if [[ "$SERVER" == 1 && -d "$ROOT/server/src" ]] && [[ -n "$(find "$ROOT/server/src" "$ROOT/server/Cargo.toml" "$ROOT/server/Cargo.lock" -newer "$BIN" -print -quit)" ]]; then
     die "$BIN is older than server/ sources: run 'cargo build --release' in server/ first"
 fi
-if [[ -d "$ROOT/client/src" ]] && [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime.js" -print -quit)" ]]; then
-    die "plugin/public/realtime.js is older than client/src: run 'npm run build' in client/ first"
+if [[ -d "$ROOT/client/src" ]] && {
+    [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime.js" -print -quit)" ]] ||
+    [[ -n "$(find "$ROOT/client/src" -name '*.css' -newer "$ROOT/plugin/public/realtime.css" -print -quit)" ]]
+}; then
+    die "plugin/public/realtime.{js,css} is older than client/src: run 'npm run build' in client/ first"
 fi
 
 TODO=() # what is left for the user to do, said at the end

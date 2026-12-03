@@ -137,72 +137,6 @@ export function eventIcon(event: string): HTMLElement {
   return icon(EVENT_ICONS[event] ?? "bell");
 }
 
-const STYLE_ID = "glpi-rt-bell-style";
-const CSS = `
-.glpi-rt-bell { position:fixed; right:1rem; bottom:1rem; z-index:1040; font-size:.875rem; }
-.glpi-rt-bell-button { width:3rem; height:3rem; border-radius:50%; border:0; display:flex; align-items:center; justify-content:center;
-  background:var(--tblr-primary, #206bc4); color:#fff; box-shadow:0 2px 8px rgba(0,0,0,.25); position:relative; font-size:1.4rem; }
-.glpi-rt-bell.is-minimized .glpi-rt-bell-button { width:2rem; height:2rem; font-size:1rem; opacity:.7; }
-.glpi-rt-bell-badge { position:absolute; top:-.25rem; right:-.25rem; min-width:1.25rem; height:1.25rem; padding:0 .3rem; border-radius:.625rem;
-  background:var(--tblr-danger, #d63939); color:#fff; font-size:.7rem; font-weight:700; line-height:1.25rem; text-align:center; }
-.glpi-rt-bell-badge[hidden] { display:none; }
-.glpi-rt-sr { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
-.glpi-rt-bell.is-ringing .glpi-rt-bell-button { animation:glpi-rt-ring .8s ease-in-out 2; }
-@keyframes glpi-rt-ring { 0%,100% { transform:rotate(0) } 20% { transform:rotate(15deg) } 40% { transform:rotate(-12deg) } 60% { transform:rotate(8deg) } 80% { transform:rotate(-4deg) } }
-.glpi-rt-bell-panel { position:absolute; right:0; bottom:3.5rem; width:min(26rem, calc(100vw - 2rem)); max-height:min(36rem, calc(100vh - 6rem));
-  display:flex; flex-direction:column; background:var(--tblr-bg-surface, #fff); color:var(--tblr-body-color, #1d273b);
-  border:1px solid var(--tblr-border-color, #e6e7e9); border-radius:var(--tblr-border-radius-lg, 8px); box-shadow:0 8px 24px rgba(0,0,0,.2); }
-.glpi-rt-bell-panel[hidden] { display:none; }
-.glpi-rt-bell-head { display:flex; align-items:center; gap:.25rem; padding:.5rem .75rem; border-bottom:1px solid var(--tblr-border-color, #e6e7e9); }
-.glpi-rt-bell-head h2 { font-size:1rem; margin:0 auto 0 0; }
-.glpi-rt-icon-btn { border:0; background:none; color:inherit; padding:.25rem; border-radius:4px; line-height:1; }
-.glpi-rt-icon-btn:hover { background:var(--tblr-bg-surface-secondary, #f1f5f9); }
-.glpi-rt-tabs { display:flex; flex-wrap:wrap; gap:.25rem; padding:.5rem .75rem; border-bottom:1px solid var(--tblr-border-color, #e6e7e9); }
-.glpi-rt-tab { border:1px solid var(--tblr-border-color, #e6e7e9); background:none; color:inherit; border-radius:1rem; padding:.1rem .6rem; font-size:.8rem; }
-.glpi-rt-tab.is-active { background:var(--tblr-primary, #206bc4); border-color:var(--tblr-primary, #206bc4); color:var(--tblr-primary-fg, #fff); }
-/* Status of an item: readable on both themes (GLPI's -lt badges are too pale, WCAG AA). */
-.glpi-rt-status { background:var(--tblr-bg-surface-secondary, #f1f5f9); color:var(--tblr-body-color, #1d273b); border:1px solid var(--tblr-border-color, #e6e7e9); font-weight:500; }
-.glpi-rt-tab .glpi-rt-count { margin-left:.3rem; font-weight:700; }
-.glpi-rt-list { list-style:none; margin:0; padding:0; overflow-y:auto; flex:1; }
-.glpi-rt-empty { padding:2rem; text-align:center; color:var(--tblr-secondary, #667382); }
-.glpi-rt-n { display:flex; gap:.6rem; padding:.6rem .75rem; border-bottom:1px solid var(--tblr-border-color-translucent, #eee); align-items:flex-start; }
-.glpi-rt-n.is-unread { background:var(--tblr-primary-lt, #e9f0f9); }
-.glpi-rt-n > .ti { font-size:1.2rem; margin-top:.1rem; color:var(--tblr-primary, #206bc4); }
-.glpi-rt-n-body { flex:1; min-width:0; }
-.glpi-rt-n-title { display:block; font-weight:600; color:inherit; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.glpi-rt-n-text { margin:.1rem 0; }
-.glpi-rt-n-meta { font-size:.75rem; color:var(--tblr-secondary, #667382); display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; }
-.glpi-rt-n-sub { list-style:none; padding:0; margin:.3rem 0 0; font-size:.78rem; color:var(--tblr-secondary, #667382); }
-.glpi-rt-n-sub[hidden] { display:none; }
-.glpi-rt-n-actions { display:flex; flex-direction:column; gap:.2rem; }
-.glpi-rt-bell-foot { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; padding:.5rem .75rem; border-top:1px solid var(--tblr-border-color, #e6e7e9); }
-.glpi-rt-bell-foot .glpi-rt-view-all { margin-left:auto; }
-.glpi-rt-bell.is-docked { position:relative; right:auto; bottom:auto; z-index:auto; display:flex; align-items:center; margin:0 .5rem; }
-.glpi-rt-bell.is-docked .glpi-rt-bell-button { width:2.25rem; height:2.25rem; font-size:1.25rem; box-shadow:none;
-  background:transparent; color:inherit; border:1px solid var(--tblr-border-color, #e6e7e9); }
-.glpi-rt-bell.is-docked .glpi-rt-bell-button:hover { background:var(--tblr-bg-surface-secondary, rgba(0,0,0,.05)); }
-.navbar-dark .glpi-rt-bell.is-docked .glpi-rt-bell-button { border-color:rgba(255,255,255,.25); }
-.navbar-dark .glpi-rt-bell.is-docked .glpi-rt-bell-button:hover { background:rgba(255,255,255,.12); }
-.glpi-rt-bell.is-docked .glpi-rt-bell-panel { bottom:auto; top:calc(100% + .5rem); z-index:1045; }
-.glpi-rt-bell.is-docked .glpi-rt-minimize { display:none; }
-.glpi-rt-overlay { position:fixed; inset:0; z-index:1060; background:rgba(0,0,0,.4); display:flex; align-items:center; justify-content:center; padding:1rem; }
-.glpi-rt-prefs { background:var(--tblr-bg-surface, #fff); color:var(--tblr-body-color, #1d273b); border-radius:8px; width:min(32rem, 100%);
-  max-height:calc(100vh - 2rem); overflow-y:auto; padding:1rem 1.25rem; }
-.glpi-rt-prefs h3 { font-size:.9rem; margin:1rem 0 .4rem; }
-.glpi-rt-prefs table { width:100%; }
-.glpi-rt-prefs td, .glpi-rt-prefs th { padding:.15rem .3rem; }
-.glpi-rt-prefs label { display:flex; gap:.4rem; align-items:center; margin:.15rem 0; }
-.glpi-rt-prefs .glpi-rt-buttons { display:flex; justify-content:flex-end; gap:.5rem; margin-top:1rem; }
-`;
-
-export function ensureStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement("style");
-  style.id = STYLE_ID;
-  style.textContent = CSS;
-  doc.head.appendChild(style);
-}
-
 function storage(key: string, value?: string): string | null {
   try {
     if (value !== undefined) localStorage.setItem(key, value);
@@ -238,7 +172,6 @@ export class Bell {
   constructor(opts: BellOptions) {
     this.o = { go: (url) => (opts.doc.defaultView!.location.href = url), ...opts };
     const { doc, t } = this.o;
-    ensureStyle(doc);
     this.tab = (storage("glpi-rt-bell-tab") as Tab | null) ?? "all";
     this.badge = h("span", { class: "glpi-rt-bell-badge", hidden: true });
     const button = h(
@@ -500,7 +433,6 @@ export function dock(doc: Document, bell: HTMLElement): boolean {
 
 /** Preferences dialog (Notifier+'s set). */
 export function openPreferences(doc: Document, list: InboxList, t: Labels, save: (p: Partial<Preferences>) => Promise<void>): void {
-  ensureStyle(doc);
   const p = list.preferences;
   const helpdesk = list.interface === "helpdesk";
   const box = (key: string, label: string) =>

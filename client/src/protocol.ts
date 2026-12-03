@@ -48,6 +48,8 @@ export type ServerMsg =
   /** The user's notifications changed: refresh the bell. `alert`: ring in this tab. */
   | { v: 1; id?: number; t: "notification"; nid: string; kind: string; room: string; by: Actor; alert: boolean };
 
+export type ServerMsgOf<K extends ServerMsg["t"]> = Extract<ServerMsg, { t: K }>;
+
 /** `fields`: the item's fields panel; `solution`: writing a solution. */
 export type LockScope = "fields" | "solution";
 

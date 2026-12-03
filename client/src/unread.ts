@@ -19,21 +19,6 @@ const TEXT = register("unread", {
   en: { since: "New since your last visit", row: "Unread notifications" },
 });
 
-const STYLE = `
-.itil-timeline .timeline-item.glpi-rt-unread > .row { box-shadow: inset 3px 0 0 var(--tblr-primary, #206bc4); border-radius: .25rem; }
-.glpi-rt-unread-line { display:flex; align-items:center; gap:.5rem; margin:.25rem 0 .75rem; color:var(--tblr-primary, #206bc4); font-size:.8rem; font-weight:600; }
-.glpi-rt-unread-line::before, .glpi-rt-unread-line::after { content:""; flex:1; border-top:1px solid currentColor; }
-table.search-results tr.glpi-rt-row-unread td[data-searchopt-content-id='1'] a,
-table.search-results tr.glpi-rt-row-unread td[data-searchopt-content-id='1'] { font-weight:700; }
-.glpi-rt-row-dot { display:inline-block; width:.5rem; height:.5rem; border-radius:50%; margin-right:.35rem; vertical-align:middle;
-  background:var(--tblr-primary, #206bc4); }
-`;
-
-function style(doc: Document): void {
-  if (doc.getElementById("glpi-rt-unread-style")) return;
-  doc.head.append(h("style", { id: "glpi-rt-unread-style", text: STYLE }));
-}
-
 function lang(doc: Document): "fr" | "en" {
   return (doc.documentElement.lang || "en").slice(0, 2).toLowerCase() === "fr" ? "fr" : "en";
 }
@@ -67,7 +52,6 @@ export function markTimeline(doc: Document): Element[] {
   if (!Array.isArray(keys)) return [];
   const marked = keys.map((k) => (typeof k === "string" ? entryOf(timeline, k) : null)).filter((e): e is Element => e !== null);
   if (marked.length === 0) return [];
-  style(doc);
   for (const el of marked) el.classList.add("glpi-rt-unread");
   // In page order: the first new one (oldest first) or the last one (newest first).
   marked.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
@@ -91,6 +75,5 @@ export function markRows(doc: Document, list: InboxList): number {
     if (!on) dot?.remove();
     if (on) n++;
   }
-  if (n > 0) style(doc);
   return n;
 }

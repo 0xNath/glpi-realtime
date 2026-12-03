@@ -71,8 +71,9 @@ function plugin_init_realtime(): void
 {
     global $PLUGIN_HOOKS;
 
-    // Browser client (served from public/realtime.js).
+    // Browser client (served from public/realtime.js and public/realtime.css).
     $PLUGIN_HOOKS[Hooks::ADD_JAVASCRIPT]['realtime'] = ['realtime.js'];
+    $PLUGIN_HOOKS[Hooks::ADD_CSS]['realtime'] = ['realtime.css'];
 
     // Valkey password encrypted with GLPI's key (and re-encrypted by glpi:security:changekey).
     // Written here rather than read from a class: nothing may fail before the try below.
@@ -88,9 +89,9 @@ function plugin_init_realtime(): void
         // after it never run: what the mail collector or any task changed went unnoticed.
         Events::ensureFlush();
 
-        // Users whose profile lacks the right (Access) get no script: GLPI as without us.
+        // Users whose profile lacks the right (Access) get no script or stylesheet: GLPI as without us.
         if (!Access::allowed()) {
-            unset($PLUGIN_HOOKS[Hooks::ADD_JAVASCRIPT]['realtime']);
+            unset($PLUGIN_HOOKS[Hooks::ADD_JAVASCRIPT]['realtime'], $PLUGIN_HOOKS[Hooks::ADD_CSS]['realtime']);
         } else {
             // Where the client opens its WebSocket: the setting that is also the session
             // cookie's Path (SessionToken), so that the browser sends the cookie there.
