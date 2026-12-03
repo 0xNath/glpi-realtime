@@ -207,8 +207,8 @@ pub enum Delivery {
     /// Encoded `notification` frame, already targeted.
     Text(String),
     /// Encoded `draft_info` (who writes, no content): the connection checks it may join
-    /// that kind of draft, private or not.
-    DraftInfo(Room, Arc<String>, Kind, bool),
+    /// that kind of draft.
+    DraftInfo(Room, Arc<String>, Kind),
     /// Messages from GLPI may have been lost: tell the browser, re-read the grants.
     Resync,
 }
@@ -336,10 +336,10 @@ impl Hub {
 
     /// A `draft_info` to every local member; each connection checks it may follow that
     /// kind of draft, private or not.
-    pub fn broadcast_info(&self, room: &Room, msg: &ServerMsg, kind: Kind, private: bool) {
+    pub fn broadcast_info(&self, room: &Room, msg: &ServerMsg, kind: Kind) {
         let text = Arc::new(protocol::encode(msg, None));
         for (id, tx) in self.rooms.targets(room) {
-            let d = Delivery::DraftInfo(room.clone(), Arc::clone(&text), kind, private);
+            let d = Delivery::DraftInfo(room.clone(), Arc::clone(&text), kind);
             self.deliver(id, &tx, d);
         }
     }
