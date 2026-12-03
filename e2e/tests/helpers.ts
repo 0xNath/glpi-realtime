@@ -35,6 +35,8 @@ const kinds = {
   sharedTicket: { type: "Ticket", env: "RT_SHARED_TICKET_ID", observer: ["rt-alice", "rt-carol"] },
   /** Observed by rt-alice, with a followup: a notification in her bell. */
   notifiedTicket: { type: "Ticket", env: "", observer: ["rt-alice"], followup: "A followup of the end-to-end tests." },
+  /** Assigned to rt-alice, with a followup: a notification in her "mine" tab. */
+  aliceNotifiedTicket: { type: "Ticket", env: "", assign: ["rt-alice"], followup: "A followup of the end-to-end tests." },
   change: { type: "Change", env: "RT_CHANGE_ID" },
   problem: { type: "Problem", env: "RT_PROBLEM_ID" },
   computer: { type: "Computer", env: "RT_COMPUTER_ID" },
