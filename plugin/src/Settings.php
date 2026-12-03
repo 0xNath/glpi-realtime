@@ -38,8 +38,6 @@ final class Settings
         'enabled_itemtypes'  => '["Ticket","Change","Problem","Project","ProjectTask","Computer","Monitor","NetworkEquipment","Peripheral","Phone","Printer"]',
     ];
 
-    /** Default of versions before 0.3.0, replaced on upgrade (changes and problems). */
-    public const OLD_ITEMTYPES = '["Ticket"]';
 
     private static ?array $values = null;
 

@@ -211,7 +211,10 @@ pub fn http_status(err: &WsError) -> Option<u16> {
     }
 }
 
-/// Next JSON text message, skipping control frames, `presence` and `lock` broadcasts.
+/// Next JSON text message, skipping control frames and what the server sends on its own
+/// at any time: `presence` and `lock` broadcasts, and `resync` (sent when a pub/sub
+/// subscriber reconnects, which after a Valkey restart may come after a new connection's
+/// handshake). Tests about `resync` wait for it with [`recv_matching`].
 pub async fn recv(ws: &mut Ws) -> serde_json::Value {
     recv_within(ws, Duration::from_secs(3))
         .await
@@ -219,7 +222,10 @@ pub async fn recv(ws: &mut Ws) -> serde_json::Value {
 }
 
 pub async fn recv_within(ws: &mut Ws, d: Duration) -> Option<serde_json::Value> {
-    recv_matching(ws, d, |m| m["t"] != "presence" && m["t"] != "lock").await
+    recv_matching(ws, d, |m| {
+        m["t"] != "presence" && m["t"] != "lock" && m["t"] != "resync"
+    })
+    .await
 }
 
 /// Next `presence` message for `room`.

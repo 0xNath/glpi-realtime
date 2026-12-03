@@ -2,7 +2,8 @@
 
 Real-time layer for GLPI 11 and 12: Rust WebSocket server (`server/`), GLPI plugin
 (`plugin/`, PHP), browser client (`client/`, TypeScript bundled into
-`plugin/public/realtime.js`). README.md describes the features, install and layout;
+`plugin/public/realtime.js`). README.md presents the features; docs/install.md, docs/configuration.md and
+docs/operations.md are for administrators, CONTRIBUTING.md for building and testing;
 docs/security.md the trust model (GLPI is the only authority, Valkey a trust boundary).
 
 ## Working rules (the maintainer's)
@@ -107,7 +108,7 @@ a release archive), `PLUGIN_MAX_GLPI=99.99.99` (unreleased GLPI). Plain
 ## Releases
 
 Use the project skill `/release` (`.claude/skills/release/`): suites, e2e matrix,
-review in a fresh session, CHANGELOG and README "Upgrading", version bump, then the
+review in a fresh session, CHANGELOG, version bump, then the
 maintainer pushes the tag. The CI publishes archives and the image, then checks the
 published release.
 

@@ -20,7 +20,7 @@ crediting you (unless you prefer not to be named).
 ## Supported versions
 
 Security fixes go to the latest release only: upgrades never change your configuration
-(`deploy/install.sh`, see the README).
+(`deploy/install.sh`, see docs/install.md).
 
 ## Scope
 

@@ -365,7 +365,7 @@ jobs:
           done
           [ "$ok" = 1 ]
 
-  # The examples of deploy/ (and of the README), run through the software they are for:
+  # The examples of deploy/ (and of docs/install.md), run through the software they are for:
   # server configurations, Valkey, nginx, Apache httpd, Caddy, compose.
   examples:
     runs-on: ubuntu-24.04
@@ -594,7 +594,7 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
-  # What users get: the published archive, checked as the README says (checksum,
+  # What users get: the published archive, checked as docs/install.md says (checksum,
   # attestation), installed with deploy/install.sh in a disposable GLPI, then the
   # end-to-end tests; and the published image starts.
   release-check:

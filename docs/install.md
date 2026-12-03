@@ -1,0 +1,165 @@
+# Installing glpi-realtime
+
+Requirements: GLPI 11 or 12 with the PHP `redis` extension (phpredis), Valkey ≥ 9.0 (or
+Redis ≥ 7.4), systemd, nginx or Apache httpd ≥ 2.4.47, HTTPS. Linux on x86_64 or aarch64
+(the server is a static binary).
+
+The project never writes configuration: the files of steps 3 to 5 are yours, set up once
+from `deploy/examples/`, and upgrades never touch them.
+
+## 1. Download a release
+
+From [Releases](https://github.com/0xNath/glpi-realtime/releases):
+
+```bash
+VERSION=0.9.1 ARCH=$(uname -m)                  # x86_64 or aarch64
+BASE=https://github.com/0xNath/glpi-realtime/releases/download/v$VERSION
+curl -LO "$BASE/glpi-realtime-$VERSION-linux-$ARCH.tar.gz" -LO "$BASE/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+tar xzf "glpi-realtime-$VERSION-linux-$ARCH.tar.gz" && cd "glpi-realtime-$VERSION"
+```
+
+Archives are built by the CI, with a provenance attestation you can verify with GitHub's
+CLI: `gh attestation verify glpi-realtime-$VERSION-linux-$ARCH.tar.gz --repo 0xNath/glpi-realtime`.
+
+It holds the server (`bin/`), the GLPI plugin (`plugin/`), `deploy/` and the docs.
+`glpi-plugin-realtime-<version>.tar.bz2` is the plugin alone, for `<GLPI>/plugins/`.
+
+## 2. Install the files (also for every upgrade)
+
+```bash
+sudo GLPI_DIR=/var/www/glpi PHP=php8.4 RELOAD_PHP="systemctl reload php8.4-fpm" deploy/install.sh
+```
+
+It installs the binary in `/usr/local/bin`, copies the plugin into
+`$GLPI_DIR/plugins/realtime`, installs or upgrades it in GLPI (tables, cron task; settings
+are kept) and activates it, restarts the `glpi-realtime` service if there is one, and ends
+with the checks of step 6 (errors are expected on a first install, before steps 3 to 5).
+
+| Setting | Default | |
+|---|---|---|
+| `GLPI_DIR` | `/var/www/glpi` | GLPI's directory (holds `bin/console`) |
+| `PHP` | `php` | PHP command line, e.g. `php8.4` |
+| `RELOAD_PHP` | — | reloads GLPI's PHP after the copy, e.g. `systemctl reload php8.4-fpm` or `systemctl reload apache2` (mod_php); without it the script waits 65 s for PHP's opcache to see the new files |
+| `OPCACHE_WAIT` | `65` | seconds waited without `RELOAD_PHP` (`opcache.revalidate_freq` + 5; `0` when opcache revalidates on every request) |
+| `PREFIX` | `/usr/local` | the binary goes to `$PREFIX/bin` |
+| `CONFIG` | `/etc/glpi-realtime/config.toml` | only read: the new binary must accept it before it replaces the old one |
+| `GLPI_USER` | owner of `$GLPI_DIR/files` | user running GLPI's console |
+| `SERVICE` | `glpi-realtime` | systemd unit restarted (`""`: none) |
+| `SKIP_PLUGIN_UPGRADE` | `0` | `1`: copy the plugin files only, without GLPI's plugin install/upgrade (and without the checks) |
+| `CHECK` | `1` | `0`: skip the final checks |
+
+## 3. Server: user, configuration, service (once)
+
+```bash
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin glpi-realtime
+sudo install -d -m 750 -o root -g glpi-realtime /etc/glpi-realtime
+sudo install -m 640 -o root -g glpi-realtime deploy/examples/config.toml.example /etc/glpi-realtime/config.toml
+sudoedit /etc/glpi-realtime/config.toml      # allowed_origins, listen.group, valkey.url
+glpi-realtime --config /etc/glpi-realtime/config.toml --check
+
+sudo cp deploy/examples/glpi-realtime.service /etc/systemd/system/
+sudoedit /etc/systemd/system/glpi-realtime.service   # SupplementaryGroups
+sudo systemctl daemon-reload && sudo systemctl enable --now glpi-realtime
+```
+
+- `allowed_origins`: GLPI's address, e.g. `["https://glpi.example.org"]`.
+- The item types come from GLPI (the plugin's settings): nothing to keep in sync here.
+- `listen.group` and the unit's `SupplementaryGroups`: the web server's group
+  (Debian/Ubuntu: `www-data`, RHEL/Fedora: `nginx` or `apache`), so that only it can open
+  the socket (`0660`); add Valkey's socket group to `SupplementaryGroups`.
+- The unit is sandboxed (no capabilities, read-only system, syscall filter) and allows
+  20 000 connections.
+
+## 4. Valkey (once)
+
+Start from [`deploy/examples/valkey.conf.example`](../deploy/examples/valkey.conf.example):
+
+- a unix socket readable by its group: add the `glpi-realtime` user and the user running
+  PHP to that group;
+- `notify-keyspace-events Kgx`, for instant revocation at logout (without it, set
+  `revocation.keyspace_events = false` in `config.toml`: sessions are checked every 15 s);
+- an ACL user limited to the `rt:*` keys and channels: whoever can write to Valkey can
+  forge sessions.
+
+Give that user's password to the server (`config.toml`: `[valkey] username`, `password`)
+and to GLPI: **Setup > Plugins > Realtime**, "Settings" (stored encrypted with GLPI's
+key). The plugin's other settings (Valkey socket or host, database, key prefix, cookie
+name) default to the values of `config.toml.example`: change both sides together.
+
+## 5. Web server (once)
+
+The browser opens `wss://<glpi-host>/ws`: the GLPI vhost proxies that path to the
+server's unix socket, with WebSocket upgrade and long timeouts. Full examples:
+[`deploy/examples/nginx-glpi.conf`](../deploy/examples/nginx-glpi.conf) and
+[`deploy/examples/apache-glpi.conf`](../deploy/examples/apache-glpi.conf).
+
+nginx, inside the GLPI `server` block (plus the `upstream` and `limit_req_zone` at http
+level, see the example):
+
+```nginx
+location = /ws {
+    limit_req zone=glpi_ws burst=20 nodelay;
+    proxy_pass http://glpi_realtime;              # upstream: unix:/run/glpi-realtime/rt.sock
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade    $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host       $host;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+    proxy_buffering off;
+}
+```
+
+Apache httpd ≥ 2.4.47 (`proxy`, `proxy_http`), inside the GLPI `VirtualHost`:
+
+```apache
+ProxyPass "/ws" "unix:/run/glpi-realtime/rt.sock|http://localhost/ws" upgrade=websocket timeout=3600
+ProxyPreserveHost On
+```
+
+For 20 000 WebSockets, raise the web server's limits (nginx: `worker_rlimit_nofile`,
+`worker_connections`; Apache event MPM: `MaxRequestWorkers` and related), as noted in the
+examples.
+
+## 6. Check
+
+**Setup > Plugins > Realtime** (the plugin's configuration page, for users who may
+change GLPI's configuration) checks everything the real-time layer needs and says how to
+fix what is missing: PHP's redis extension, HTTPS, the plugin's tables and cron task, the
+client bundle; Valkey (connection, ACL login, version, permissions); the server instances
+(each publishes its status in Valkey: version, cookie name, allowed origins and item
+types, keyspace notifications), compared with GLPI's settings; and, from the browser, the
+web server's `/ws` location and a real WebSocket.
+
+The same checks from the command line, for scripts and monitoring (run as the user
+running GLPI; `deploy/install.sh` runs it at the end, `CHECK=0` to skip):
+
+```bash
+php bin/console plugins:realtime:check            # [--format=json] [--no-web]
+```
+
+The web server is checked through GLPI's URL (as browsers reach it): `/ws` must reach the
+server, and a WebSocket upgrade must get through with GLPI's origin. Exit code, as
+monitoring tools expect it: 0 everything works, 1 warnings, 2 errors.
+
+Something wrong? [docs/troubleshooting.md](troubleshooting.md) explains the usual
+causes.
+
+## With containers
+
+The server is also published as an image, `ghcr.io/0xnath/glpi-realtime:<version>` (amd64
+and arm64, a static binary as an unprivileged user, configured with
+`GLPI_RT_<SECTION>__<KEY>` variables, `--healthcheck` for the health check, signed with a
+build provenance attestation). [`deploy/examples/compose.yaml`](../deploy/examples/compose.yaml)
+runs GLPI's official image with it, Valkey, MariaDB and Caddy (HTTPS, `/ws` to the server,
+[`Caddyfile.example`](../deploy/examples/Caddyfile.example)); its header lists the steps.
+
+## Upgrading
+
+Download the new release (step 1) and run step 2 again. Configuration is never changed
+by an upgrade; [CHANGELOG.md](../CHANGELOG.md) says when you have to edit it (`install.sh`
+prints those notes).
+
+Upgrades start from 0.9.1: from an older version, install 0.9.1 first (its upgrade
+brings the older ones up to date), then this one. `install.sh` refuses otherwise.

@@ -58,7 +58,7 @@ msgid "Add \"%s\" to [security] allowed_origins in config.toml, then restart the
 msgstr ""
 
 #: front/config.php:158 src/Health.php:712
-msgid "Add the /ws location to the GLPI vhost (README, \"Web server\": nginx location or Apache ProxyPass), then reload the web server."
+msgid "Add the /ws location to the GLPI vhost (docs/install.md, \"Web server\": nginx location or Apache ProxyPass), then reload the web server."
 msgstr ""
 
 #: src/Health.php:578
@@ -771,7 +771,7 @@ msgid "live timeline"
 msgstr ""
 
 #: src/Health.php:733
-msgid "nginx: proxy_http_version 1.1, proxy_set_header Upgrade $http_upgrade and Connection \"upgrade\"; Apache: upgrade=websocket on the ProxyPass (README, \"Web server\")."
+msgid "nginx: proxy_http_version 1.1, proxy_set_header Upgrade $http_upgrade and Connection \"upgrade\"; Apache: upgrade=websocket on the ProxyPass (docs/install.md, \"Web server\")."
 msgstr ""
 
 #: src/Health.php:302
