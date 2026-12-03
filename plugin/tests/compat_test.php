@@ -31,4 +31,35 @@ foreach ($stubs as $glpi => $stub) {
         $failures += $ok ? 0 : 1;
     }
 }
+
+// Rows changed by a query: GLPI 12 and later deprecate DBmysql::affectedRows() (logged on
+// every call), GLPI 11 has nothing else.
+require_once __DIR__ . '/../src/Compat.php';
+$glpi11 = new class {
+    public function affectedRows(): int
+    {
+        return 3;
+    }
+};
+$glpi12 = new class {
+    public bool $deprecated = false;
+    public function affectedRows(): int
+    {
+        $this->deprecated = true;
+        return 3;
+    }
+    public function getAffectedRows(): int
+    {
+        return 4;
+    }
+};
+$checks = [
+    'affected rows on GLPI 11 (affectedRows())' => GlpiPlugin\Realtime\Compat::affectedRows($glpi11) === 3,
+    'affected rows on GLPI 12+ (getAffectedRows())' => GlpiPlugin\Realtime\Compat::affectedRows($glpi12) === 4,
+    'GLPI 12+: the deprecated affectedRows() is not called' => !$glpi12->deprecated,
+];
+foreach ($checks as $name => $ok) {
+    echo ($ok ? 'ok   ' : 'FAIL ') . "$name\n";
+    $failures += $ok ? 0 : 1;
+}
 exit($failures === 0 ? 0 : 1);

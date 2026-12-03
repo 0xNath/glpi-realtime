@@ -156,7 +156,7 @@ final class SessionToken
             if (Session::getCurrentInterface() !== 'central') {
                 return null;
             }
-            $entity = (int) ($_SESSION['glpiactive_entity'] ?? 0);
+            $entity = (int) Session::getActiveEntity();
             $name = \User::getAnonymizedNameForUser($uid, $entity);
             if ($name === null) {
                 return null;
@@ -199,7 +199,7 @@ final class SessionToken
                 return [];
             }
             $picture = $user->getThumbnailPicturePath();
-            $entity = (int) ($_SESSION['glpiactive_entity'] ?? 0);
+            $entity = (int) Session::getActiveEntity();
             if ($picture === null && !\Entity::getUsedConfig('display_users_initials', $entity)) {
                 $picture = $user->getPicturePath();
             }

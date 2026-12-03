@@ -24,6 +24,17 @@ final class Session
         return self::$uid;
     }
 
+    /** GLPI's getters, as GLPI 13 uses them instead of $_SESSION (same values). */
+    public static function getActiveEntity(): int
+    {
+        return (int) ($_SESSION['glpiactive_entity'] ?? 0);
+    }
+
+    public static function getLanguage(): ?string
+    {
+        return $_SESSION['glpilanguage'] ?? null;
+    }
+
     public static string $interface = 'central';
 
     public static function getCurrentInterface(): string

@@ -98,6 +98,10 @@ other changes are to the examples, for new installs: compare yours with them.
   client's own texts; a `__proto__` key reached every object of the page.
 - Bell: GLPI's answers are checked before the bell draws them; malformed rows are left
   out instead of breaking the list.
+- Plugin: no more call to GLPI's `DBmysql::affectedRows()`, deprecated since GLPI 12
+  (a deprecation logged at each notification read, with GLPI's log level at info or
+  debug); `getAffectedRows()` where GLPI has it. Session values read through GLPI's
+  getters (active entity, language), as GLPI 13 does.
 
 ## 0.9.1 (2026-12-01)
 

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -137,12 +137,41 @@ async function lock(exclusive: boolean, id: string): Promise<() => void> {
 }
 
 /**
+ * Content-Security-Policy violations of the running test's pages. GLPI 13 sends a CSP
+ * (scripts need the page's nonce): the plugin's script, and what it inserts (timeline items
+ * with GLPI's inline scripts), must run under it. GLPI 11 and 12 send none.
+ */
+const cspViolations: string[] = [];
+
+/**
+ * Watches the pages of a context: CSP violations (checked after each test), and with
+ * E2E_BROWSER_LOG=<file>, every console error and warning and uncaught error, appended
+ * to that file with the test's name (to look for deprecations against a newer GLPI).
+ */
+function watchBrowser(context: BrowserContext, who: Who): void {
+  const file = process.env.E2E_BROWSER_LOG;
+  const name = base.info().titlePath.join(" > ");
+  const watch = (p: Page) => {
+    p.on("console", (m) => {
+      if (m.type() === "error" && m.text().startsWith("CSP violation: ")) cspViolations.push(`${who}: ${m.text()}`);
+      if (file && (m.type() === "error" || m.type() === "warning")) {
+        appendFileSync(file, `[${name}] ${who} ${m.type()}: ${m.text()} @ ${JSON.stringify(m.location())}\n`);
+      }
+    });
+    if (file) p.on("pageerror", (e) => appendFileSync(file, `[${name}] ${who} pageerror: ${e.stack ?? e}\n`));
+  };
+  context.pages().forEach(watch);
+  context.on("page", watch);
+}
+
+/**
  * Playwright's test, with:
  * - `item(kind)` and `ticket`: an item of the test's own (its shared one on your GLPI);
  * - the sessions a test opened closed even when it fails or is skipped half-way (a tab left
  *   open on an item would show up in the next tests' presence); then its own items purged
  *   if it passed (nothing piles up in the bells run after run; a failed test's stay);
- * - exclusive tests run alone (see lock()).
+ * - exclusive tests run alone (see lock());
+ * - no Content-Security-Policy violation on the test's pages (see watchBrowser()).
  */
 export const test = base.extend<{ exclusive: boolean; lock: void; closeSessions: void; item: (kind: Kind) => Promise<Item>; ticket: Item }>({
   exclusive: [false, { option: true }],
@@ -163,6 +192,8 @@ export const test = base.extend<{ exclusive: boolean; lock: void; closeSessions:
       await use();
       for (const c of open) await c.close().catch(() => {});
       open.clear();
+      const violations = cspViolations.splice(0);
+      expect(violations, "Content-Security-Policy violations (GLPI 13 and later)").toEqual([]);
       const mine = created.splice(0);
       if (mine.length > 0 && (testInfo.status === "passed" || testInfo.status === "skipped")) {
         await seed(mine.flatMap((i) => ["--purge", i]));
@@ -292,6 +323,12 @@ export async function login(browser: Browser, who: Who, options: BrowserContextO
     open.delete(context);
     reusing.delete(context);
   });
+  watchBrowser(context, who);
+  await context.addInitScript(() =>
+    document.addEventListener("securitypolicyviolation", (e) =>
+      console.error(`CSP violation: ${e.effectiveDirective}, blocked ${e.blockedURI || "(inline)"} in ${e.sourceFile}:${e.lineNumber} ${e.sample}`),
+    ),
+  );
   const page = await focusedPage(context);
   const frames: Session["frames"] = [];
   const sent: Session["sent"] = [];
@@ -466,7 +503,8 @@ export async function typeAnswer(page: Page, cls: string, text: string): Promise
     const area = document.querySelector<HTMLTextAreaElement>(`#new-${cls}-block textarea[name='content']`)!;
     const ed = (window as any).tinymce.get(area.id);
     ed.setContent(`<p>${text}</p>`);
-    ed.fire("input");
+    // dispatch(): TinyMCE 6 and later (fire() is deprecated, removed in TinyMCE 9).
+    ed.dispatch("input");
   }, { cls, text });
 }
 
