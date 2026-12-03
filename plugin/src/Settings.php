@@ -36,6 +36,10 @@ final class Settings
         // needs a grant GLPI wrote; [security] allowed_itemtypes, when set, only restricts
         // it). Upgrades keep the list an install already has.
         'enabled_itemtypes'  => '["Ticket","Change","Problem","Project","ProjectTask","Computer","Monitor","NetworkEquipment","Peripheral","Phone","Printer"]',
+        // Shared draft expiration enforced by the "draftpurge" automatic action, in minutes
+        // (5..43200, default 1440 = 24 hours; 0 disables automatic cleanup and relies solely
+        // on the server's Valkey TTL).
+        'draft_ttl_minutes'  => '1440',
     ];
 
 
@@ -81,6 +85,20 @@ final class Settings
         }
         // Classes that exist and are GLPI items (a misspelt or removed one is ignored).
         return array_values(array_filter($list, static fn($t) => is_string($t) && is_a($t, \CommonDBTM::class, true)));
+    }
+
+    /** Shared draft expiration in minutes (0 = disabled; 5..43200). */
+    public static function draftTtlMinutes(): int
+    {
+        $raw = trim(self::get('draft_ttl_minutes'));
+        if (!preg_match('/^\d{1,5}$/', $raw)) {
+            return (int) self::DEFAULTS['draft_ttl_minutes'];
+        }
+        $n = (int) $raw;
+        if ($n === 0) {
+            return 0;
+        }
+        return max(5, min(43200, $n));
     }
 
     /** Lifetime of the token: the PHP session lifetime, slid on each GLPI request. */

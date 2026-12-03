@@ -6,6 +6,11 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+Configuration: if your Valkey ACL user `rt-glpi` comes from the previous
+`valkey.conf.example`, add `+hdel` (`ACL SETUSER rt-glpi +hdel`, and in `valkey.conf`)
+so the new `draftpurge` automatic action can remove expired shared drafts from room
+indexes (`rt:dl:*`). The plugin's health check ("Valkey permissions") now checks `HDEL`.
+
 Configuration: if your Valkey ACL user comes from the previous `valkey.conf.example`
 (`&__keyspace@*__:rt:*`), instant logout was silently off (sessions were checked every
 15 s): Valkey compares a subscribed pattern literally, and that rule did not allow the
@@ -13,6 +18,12 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
+- Shared draft expiration can now be configured in GLPI (**Setup > Plugins > Realtime**,
+  `draft_ttl_minutes`, default `1440` = 24 hours; `5`..`43200` minutes, or `0` to disable)
+  and is enforced by a new `draftpurge` GLPI automatic action (every 15 minutes). It scans
+  shared drafts in Valkey (both v1 and v2 formats), deletes those untouched past the
+  configured duration along with their index and pasted image keys, and notifies running
+  server instances on `dc` so open browsers clear them immediately.
 - A tab whose own connection dropped (network, server restart) now says so once
   reconnected: items show "Live updates were interrupted: ... may have changed" with
   *Refresh*, lists are marked, the bell reloads, as when the server loses messages.
