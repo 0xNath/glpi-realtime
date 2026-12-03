@@ -5,6 +5,9 @@ export type ErrorCode =
   | "bad_request"
   | "unsupported_version"
   | "forbidden"
+  | "locked"
+  | "too_large"
+  | "too_many_drafts"
   | "rate_limited"
   | "too_many_rooms"
   | "internal";
@@ -30,7 +33,22 @@ export type ServerMsg =
   /** Who edits the item's fields; null: nobody. */
   | { v: 1; id?: number; t: "lock"; room: string; scope: LockScope; holder: Holder | null }
   /** The user's notifications changed: refresh the bell. `alert`: ring in this tab. */
-  | { v: 1; id?: number; t: "notification"; nid: string; kind: string; room: string; by: Actor; alert: boolean };
+  | { v: 1; id?: number; t: "notification"; nid: string; kind: string; room: string; by: Actor; alert: boolean }
+  /** Metadata of a shared draft (no HTML body). */
+  | { v: 1; id?: number; t: "draft_info"; room: string; kind: string; draft_id: string; writer: Holder | null; private: boolean; updated: number | null; away: boolean; rev: number }
+  /** Body of a followed or taken-over shared draft; null when ended. */
+  | { v: 1; id?: number; t: "draft"; room: string; kind: string; draft_id: string; draft: DraftPayload | null }
+  /** Another member asks the active writer to hand off this draft. */
+  | { v: 1; id?: number; t: "draft_request"; room: string; kind: string; draft_id: string; by: { id: number; name: string; conn: string } };
+
+export interface DraftPayload {
+  writer: Holder;
+  html: string;
+  private: boolean;
+  meta?: Record<string, string>;
+  updated: number;
+  rev: number;
+}
 
 /** `fields`: the item's fields panel; `solution`: writing a solution. */
 export type LockScope = "fields" | "solution";
@@ -92,10 +110,12 @@ export type ClientMsg =
   | { t: "unlock"; room: string; scope?: LockScope }
   | { t: "compose"; room: string; kind: string | null }
   | { t: "watch"; rooms: string[] }
-  | { t: "draft"; room: string; kind: string; html: string; private: boolean }
-  | { t: "draft_end"; room: string; kind: string }
-  | { t: "draft_watch"; room: string; kind: string; on: boolean }
-  | { t: "draft_take"; room: string; kind: string };
+  | { t: "draft"; room: string; kind: string; draft_id: string; html: string; private: boolean; meta?: Record<string, string> }
+  | { t: "draft_end"; room: string; kind: string; draft_id: string }
+  | { t: "draft_watch"; room: string; kind: string; draft_id: string; on: boolean }
+  | { t: "draft_take"; room: string; kind: string; draft_id: string }
+  | { t: "draft_request"; room: string; kind: string; draft_id: string }
+  | { t: "draft_handoff"; room: string; kind: string; draft_id: string; to_conn?: string };
 
 /** Close code meaning "session revoked": do not reconnect before a new GLPI page load. */
 export const CLOSE_REVOKED = 4001;
