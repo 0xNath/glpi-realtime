@@ -7,9 +7,11 @@
  * @license GPL-3.0-or-later
  */
 
+use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\InboxPreferences;
 
 Session::checkLoginUser();
+Access::check();
 header('Content-Type: application/json; charset=UTF-8');
 header('Cache-Control: no-store');
 

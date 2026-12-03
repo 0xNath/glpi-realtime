@@ -81,6 +81,15 @@ interface Directory
     /** Name of a pending reason ('' when unknown). */
     public function pendingReasonName(int $id): string;
 
+    /**
+     * Of these users, those who may use the plugin: one of their profiles has the right
+     * (Access), whatever the entity. All of them when the right does not exist yet.
+     *
+     * @param list<int> $uids
+     * @return list<int>
+     */
+    public function withAccess(array $uids): array;
+
     /** Users who already have this notification (same item, event and detail). @return list<int> */
     public function notified(string $itemtype, int $id, string $event, string $detail): array;
 }

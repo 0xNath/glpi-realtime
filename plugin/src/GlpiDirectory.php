@@ -126,6 +126,34 @@ final class GlpiDirectory implements Directory
         ]];
     }
 
+    public function withAccess(array $uids): array
+    {
+        global $DB;
+        $uids = array_values(array_filter($uids, static fn(int $u) => $u > 0));
+        if ($uids === []) {
+            return [];
+        }
+        $exists = $DB->request(['COUNT' => 'cpt', 'FROM' => 'glpi_profilerights', 'WHERE' => ['name' => Access::RIGHT]])->current();
+        if ((int) ($exists['cpt'] ?? 0) === 0) {
+            return $uids; // plugin not upgraded yet: as before the right existed
+        }
+        $out = [];
+        foreach ($DB->request([
+            'SELECT'     => ['pu.users_id'],
+            'DISTINCT'   => true,
+            'FROM'       => 'glpi_profiles_users AS pu',
+            'INNER JOIN' => ['glpi_profilerights AS pr' => ['ON' => ['pr' => 'profiles_id', 'pu' => 'profiles_id']]],
+            'WHERE'      => [
+                'pu.users_id' => $uids,
+                'pr.name'     => Access::RIGHT,
+                new \Glpi\DBAL\QueryExpression('(' . $DB::quoteName('pr.rights') . ' & ' . Access::USE . ') = ' . Access::USE),
+            ],
+        ]) as $row) {
+            $out[] = (int) $row['users_id'];
+        }
+        return $out;
+    }
+
     public function technicians(int $entities_id): array
     {
         return $this->centralUsers($entities_id);

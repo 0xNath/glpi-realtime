@@ -37,6 +37,10 @@ final class SolutionGuard
         if (!$item instanceof \ITILSolution || !is_array($item->input)) {
             return;
         }
+        $uid = Session::getLoginUserID();
+        if (is_numeric($uid) && (int) $uid > 0 && !Access::allowed()) {
+            return; // a user without the plugin (Access); GLPI's own tasks keep the guard
+        }
         $type = (string) ($item->input['itemtype'] ?? '');
         $id = (int) ($item->input['items_id'] ?? 0);
         if ($id <= 0 || !is_a($type, CommonITILObject::class, true)) {

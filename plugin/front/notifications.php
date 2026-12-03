@@ -7,7 +7,10 @@
  * @license GPL-3.0-or-later
  */
 
+use GlpiPlugin\Realtime\Access;
+
 Session::checkLoginUser();
+Access::check();
 
 $helpdesk = Session::getCurrentInterface() === 'helpdesk';
 if ($helpdesk) {

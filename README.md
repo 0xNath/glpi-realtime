@@ -341,6 +341,24 @@ list), `valkey_socket`, `valkey_db`, `valkey_username`, `valkey_password`, `key_
 `cookie_name`, `ws_path`; and `valkey_timeout`, only there: how long GLPI waits for Valkey
 on each call, in seconds, `0.05` by default.)
 
+### Who has the plugin
+
+Administration > Profiles > a profile > **Realtime**, "Use": the users of the profiles
+with this right have the plugin (presence, live updates, single editor, drafts, the bell).
+Installing or upgrading gives it to every existing profile; profiles created afterwards
+start without it (copies keep the original's). Without it, GLPI behaves for that user as
+without the plugin: no script in their pages, no WebSocket, no bell, no notification
+recorded for them, and the single editor and "one solution at a time" do not apply to
+their saves; what they do still reaches the users who have it. A change applies to open
+sessions at their next GLPI request, without logging in again.
+
+The right follows the user's active profile. Notifications are recorded for a user when
+any of their profiles has it.
+
+To try the plugin on a few people first: remove the right from the profiles everyone
+uses, and give those people a copy of their profile (Administration > Profiles > a
+profile > Clone) that keeps it.
+
 ### Item types
 
 Chosen in the plugin's settings; the server follows them (a room needs a grant GLPI wrote

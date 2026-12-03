@@ -42,6 +42,10 @@ final class SessionToken
 
     public static function ensure(int $uid): void
     {
+        if (!Access::allowed()) {
+            self::revoke(); // their profile lost the right, or they switched to one without it
+            return;
+        }
         $state = $_SESSION[self::SESSION_KEY] ?? null;
         $ttl = Settings::sessionTtl();
 

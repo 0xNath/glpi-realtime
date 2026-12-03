@@ -12,10 +12,12 @@
  */
 
 use Glpi\Plugin\Hooks;
+use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\EntityTab;
 use GlpiPlugin\Realtime\ConcurrencyGuard;
 use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\Grants;
+use GlpiPlugin\Realtime\ProfileTab;
 use GlpiPlugin\Realtime\SessionToken;
 use GlpiPlugin\Realtime\Settings;
 use GlpiPlugin\Realtime\SolutionGuard;
@@ -86,6 +88,11 @@ function plugin_init_realtime(): void
         // after it never run: what the mail collector or any task changed went unnoticed.
         Events::ensureFlush();
 
+        // Users whose profile lacks the right (Access) get no script: GLPI as without us.
+        if (!Access::allowed()) {
+            unset($PLUGIN_HOOKS[Hooks::ADD_JAVASCRIPT]['realtime']);
+        }
+
         // Session token: issued, slid and revoked on regular GLPI requests (no extra request).
         $PLUGIN_HOOKS[Hooks::POST_INIT]['realtime'] = [SessionToken::class, 'onPostInit'];
 
@@ -110,6 +117,8 @@ function plugin_init_realtime(): void
 
         // Administration > Entities > Realtime: shared reading of notifications.
         Plugin::registerClass(EntityTab::class, ['addtabon' => ['Entity']]);
+        // Administration > Profiles > Realtime: who has the plugin.
+        Plugin::registerClass(ProfileTab::class, ['addtabon' => ['Profile']]);
 
         // Setup > Plugins > Realtime: health checks (everything needed, and how to fix it).
         if (Session::haveRight('config', UPDATE)) {

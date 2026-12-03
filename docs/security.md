@@ -94,6 +94,12 @@ every grant of that user's sessions (indexes `rt:us:{uid}`, `rt:gs:{hash}`); the
 tabs are told to regrant (only theirs). Deactivating, trashing or purging a user revokes
 their sessions: the server closes their connections.
 
+The right to use the plugin (`plugin_realtime`, Administration > Profiles > Realtime) is
+checked on every GLPI request: a session whose active profile lacks it has its token
+revoked (the server closes its connections), gets no new one, no grant, and a 403 from
+the plugin's pages and AJAX endpoints. It decides who has the plugin, not what anyone may
+see: every item is still checked by GLPI's own rights.
+
 ## Saving the fields
 
 The fields form carries the item's `date_mod` as displayed; GLPI (plugin

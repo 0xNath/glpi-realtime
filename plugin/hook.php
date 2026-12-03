@@ -4,6 +4,7 @@
  * @license GPL-3.0-or-later
  */
 
+use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\Inbox;
 use GlpiPlugin\Realtime\Reads;
 use GlpiPlugin\Realtime\SharedRead;
@@ -24,6 +25,10 @@ function plugin_realtime_install(): bool
     if (($current['enabled_itemtypes'] ?? null) === Settings::OLD_ITEMTYPES) {
         Config::setConfigurationValues(Settings::CONTEXT, ['enabled_itemtypes' => Settings::DEFAULTS['enabled_itemtypes']]);
     }
+
+    // The right to use the plugin, given to every existing profile when it is created
+    // (Access); later upgrades keep what administrators chose.
+    Access::install();
 
     $charset   = DBConnection::getDefaultCharset();
     $collation = DBConnection::getDefaultCollation();
@@ -109,6 +114,7 @@ function plugin_realtime_uninstall(): bool
         }
     }
     CronTask::unregister('Realtime');
+    Access::uninstall();
     // Valkey keys expire by themselves (session TTL).
     return true;
 }

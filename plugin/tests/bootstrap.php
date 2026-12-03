@@ -11,6 +11,8 @@ define('READ', 1);
 define('UPDATE', 2);
 define('ERROR', 1);
 
+require_once __DIR__ . '/glpi_exceptions.php';
+
 final class Session
 {
     public static mixed $uid = false;
@@ -433,6 +435,14 @@ final class FakeDirectory implements Directory
     public function pendingReasonName(int $id): string
     {
         return $this->pendingReasons[$id] ?? '';
+    }
+
+    /** @var list<int>|null users with the right (null: everyone) */
+    public ?array $access = null;
+
+    public function withAccess(array $uids): array
+    {
+        return $this->access === null ? $uids : array_values(array_intersect($uids, $this->access));
     }
 
     public function notified(string $itemtype, int $id, string $event, string $detail): array

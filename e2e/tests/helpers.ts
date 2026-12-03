@@ -378,6 +378,17 @@ export async function useProfile(s: Session, name: string): Promise<void> {
   await expect(s.page.locator("body")).toContainText(name);
 }
 
+/**
+ * GLPI 12 asks for the password again before sensitive pages (profiles, for instance):
+ * answers it when the page asks. GLPI 11 never does.
+ */
+export async function confirmIdentity(s: Session): Promise<void> {
+  if (!new URL(s.page.url()).pathname.includes("/ReAuth/")) return;
+  await s.page.locator("input[type=password]").fill(password(s.who));
+  await Promise.all([s.page.waitForEvent("load"), s.page.locator("form button[type=submit]", { hasText: /Verify|Vérifier/ }).click()]);
+  await expect(s.page).not.toHaveURL(/\/ReAuth\//);
+}
+
 /** Opens a ticket; returns the HTTP status of the page. */
 export async function openTicket(s: Session, t: Item): Promise<number> {
   return openItem(s, "Ticket", t.id);

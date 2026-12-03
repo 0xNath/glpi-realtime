@@ -13,12 +13,14 @@
  * @license GPL-3.0-or-later
  */
 
+use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\Grants;
 use GlpiPlugin\Realtime\SessionToken;
 use GlpiPlugin\Realtime\Settings;
 use GlpiPlugin\Realtime\Valkey;
 
 Session::checkLoginUser();
+Access::check();
 header('Content-Type: application/json; charset=UTF-8');
 header('Cache-Control: no-store');
 

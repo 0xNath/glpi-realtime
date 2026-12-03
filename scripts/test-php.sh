@@ -28,6 +28,7 @@ sleep 0.3
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/guard_test.php"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/compat_test.php"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/rights_test.php" "$PORT"
+"$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/access_test.php" "$PORT"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/health_test.php" "$PORT"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/failopen_test.php" "$PORT"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/settings_test.php"
