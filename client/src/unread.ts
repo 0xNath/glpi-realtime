@@ -71,8 +71,8 @@ export function markTimeline(doc: Document): Element[] {
   // In page order: the first new one (oldest first) or the last one (newest first).
   marked.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   const line = h("div", { class: "glpi-rt-unread-line", role: "separator", text: TEXT[lang(doc)].since });
-  if (isReversed(timeline)) marked[marked.length - 1].after(line);
-  else marked[0].before(line);
+  if (isReversed(timeline)) marked[marked.length - 1]?.after(line);
+  else marked[0]?.before(line);
   return marked;
 }
 

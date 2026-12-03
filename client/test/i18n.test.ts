@@ -18,6 +18,20 @@ test("a catalog replaces English for other languages, French stays", () => {
   assert.equal(t.fr.hello("Anna"), "Bonjour Anna", "built-in French untouched");
 });
 
+test("a catalog only replaces the tables' own texts, never Object.prototype", () => {
+  const toString = Object.prototype.toString;
+  const t = register("test.proto", { fr: { title: "Titre" }, en: { title: "Title" } });
+  try {
+    // As JSON.parse gives it: "__proto__" is then an own key of the catalog.
+    applyCatalog(JSON.parse('{"test.proto": {"__proto__": {"toString": "polluted"}, "toString": "x", "title": "Titel"}}'));
+    assert.equal(Object.prototype.toString, toString, "Object.prototype untouched");
+    assert.equal(Object.prototype.hasOwnProperty.call(t.en, "toString"), false, "inherited names are not texts");
+    assert.equal(t.en.title, "Titel");
+  } finally {
+    Object.prototype.toString = toString;
+  }
+});
+
 test("which languages need a catalog", () => {
   assert.equal(needsCatalog("de_DE"), true);
   assert.equal(needsCatalog("fr_FR"), false);

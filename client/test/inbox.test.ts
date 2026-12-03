@@ -188,14 +188,15 @@ test("InboxApi: the plugin's endpoints, GET to read and POST to act, failures as
   assert.equal(labelsFor("fr-FR"), LABELS.fr);
   assert.equal(labelsFor("de"), LABELS.en);
   const calls: { url: string; method: string; body?: unknown }[] = [];
-  let reply: { ok: boolean; status: number; json: () => Promise<unknown> } = { ok: true, status: 200, json: async () => ({ enabled: true, items: [] }) };
+  const empty = list([]);
+  let reply: { ok: boolean; status: number; json: () => Promise<unknown> } = { ok: true, status: 200, json: async () => empty };
   const fetchFn = (async (url: string, init: RequestInit) => {
-    calls.push({ url, method: String(init.method), body: init.body ? JSON.parse(String(init.body)) : undefined });
+    calls.push({ url, method: String(init.method), body: typeof init.body === "string" ? JSON.parse(init.body) : undefined });
     return reply;
   }) as unknown as typeof fetch;
   (globalThis as any).document = { querySelector: () => null };
   const api = new InboxApi("/glpi", fetchFn);
-  assert.deepEqual(await api.list({ read: true, full: true }), { enabled: true, items: [] });
+  assert.deepEqual(await api.list({ read: true, full: true }), empty);
   await api.act({ action: "read_item", item: "Ticket:1" });
   await api.savePreferences({ sound_enabled: false });
   await api.assign("Ticket:2");
@@ -215,4 +216,42 @@ test("InboxApi: the plugin's endpoints, GET to read and POST to act, failures as
   reply = { ok: true, status: 200, json: async () => { throw new Error("not JSON"); } };
   assert.equal(await api.list(), null, "a login page instead of JSON");
   delete (globalThis as any).document;
+});
+
+test("parseList: what ajax/inbox.php answers, checked before the bell draws it", async () => {
+  const { parseList } = await import("../src/inbox.ts");
+  const ok = list([item({})]);
+  assert.deepEqual(parseList(JSON.parse(JSON.stringify(ok))), ok);
+  // PHP encodes an empty associative array as [].
+  assert.deepEqual(parseList({ ...ok, items: [], objects: [], users: [], counts: [] }), { ...ok, items: [], objects: {}, users: {}, counts: {} });
+  // ... and one keyed 0, 1...: the users of a list whose only author is GLPI (uid 0, the
+  // unassigned tickets a technician sees) come as [""].
+  assert.deepEqual(parseList({ ...ok, users: [""] })?.users, { "0": "" });
+  assert.deepEqual(parseList({ ...ok, users: ["", "Alice"] })?.users, { "0": "", "1": "Alice" });
+  assert.equal(parseList({ enabled: false }), null, "the bell disabled");
+  assert.equal(parseList({ ...ok, preferences: undefined }), null);
+  assert.equal(parseList({ ...ok, preferences: { ...prefs, update_message_style: "loud" } }), null);
+  assert.equal(parseList({ ...ok, items: {} }), null);
+  assert.equal(parseList("<html>"), null);
+  // Rows that are not what the bell draws are left out; their detail is narrowed.
+  const parsed = parseList({
+    ...ok,
+    items: [
+      item({ id: 2 }),
+      { ...item({}), queue: "elsewhere" },
+      { ...item({}), ts: "yesterday" },
+      null,
+      { ...item({ id: 3 }), detail: { fields: { 0: "name" }, actors: [7, "8"], status: "4", count: 2 } },
+    ],
+    objects: { ...ok.objects, "Ticket:9": { type: "Ticket", id: "9" } },
+    users: { "7": "Alice", "8": 8 },
+    interface: "kiosk",
+  });
+  assert.deepEqual(parsed?.items.map((i) => i.id), [2, 3]);
+  assert.deepEqual(parsed?.items[1]?.detail, { actors: [7], count: 2 });
+  assert.deepEqual(Object.keys(parsed?.objects ?? {}), ["Ticket:1"]);
+  assert.deepEqual(parsed?.users, { "7": "Alice" });
+  assert.equal(parsed && "interface" in parsed, false);
+  // Rendering the narrowed list works ("fields" was not a list: generic text).
+  assert.equal(eventText({ ...item({ event: "updated" }), detail: { fields: [] } }, "priority", en), "Item updated");
 });
