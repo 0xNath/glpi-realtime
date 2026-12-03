@@ -62,8 +62,8 @@ impl Connection {
             }
         }
         // Shared drafts in progress (or left), for those who may follow them.
-        for (kind, msg, private) in self.app.drafts.infos(&r).await {
-            if kind.allows(&grant, private) {
+        for (kind, msg) in self.app.drafts.infos(&r).await {
+            if kind.allows(&grant) {
                 self.out.send(&msg, None)?;
             }
         }
@@ -174,12 +174,9 @@ impl Connection {
         match d {
             Delivery::Room(room, batch) => self.deliver_batch(&room, &batch),
             Delivery::Text(text) => self.out.text(text),
-            Delivery::DraftInfo(room, text, kind, private) => {
+            Delivery::DraftInfo(room, text, kind) => {
                 // Only to members who could follow it.
-                let ok = self
-                    .rooms
-                    .get(&room)
-                    .is_some_and(|j| kind.allows(&j.grant, private));
+                let ok = self.rooms.get(&room).is_some_and(|j| kind.allows(&j.grant));
                 if ok {
                     self.out.text((*text).clone())
                 } else {

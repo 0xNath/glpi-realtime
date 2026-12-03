@@ -117,7 +117,7 @@ async fn followers_see_the_draft_live_members_only_who_writes() {
 }
 
 #[tokio::test]
-async fn private_drafts_stay_with_those_who_see_private_followups() {
+async fn drafts_stay_with_those_who_see_private_followups() {
     let vk = valkey_or_skip!();
     let (srv, addr) = start(config(&vk)).await;
     let alice = session(&vk, 20, "Alice").await;
@@ -127,7 +127,13 @@ async fn private_drafts_stay_with_those_who_see_private_followups() {
     let mut a = member(addr, &alice, "Ticket:5").await;
     let mut q = member(addr, &req, "Ticket:5").await;
 
-    send(&mut a, write("<p>interne</p>", true)).await;
+    // Not marked private yet: the box is often ticked after the text is typed, and what
+    // has been sent cannot be taken back. A draft may always become private.
+    send(
+        &mut a,
+        write("<p>interne, case pas encore cochée</p>", false),
+    )
+    .await;
     assert!(
         quiet(&mut q, "draft_info").await,
         "the requester does not learn about it"
@@ -138,24 +144,20 @@ async fn private_drafts_stay_with_those_who_see_private_followups() {
     )
     .await;
     assert_eq!(next_t(&mut q, "error").await.unwrap()["code"], "forbidden");
-
-    // A draft that becomes private stops reaching followers who cannot see it.
-    send(&mut a, write("<p>public</p>", false)).await;
-    assert_eq!(
-        next_t(&mut q, "draft_info").await.unwrap()["private"],
-        false
+    send(&mut a, write("<p>interne</p>", true)).await;
+    assert!(
+        quiet(&mut q, "draft").await,
+        "nothing reaches the requester"
     );
+
+    // Nor do they share theirs: a technician could take it over and send it as their own,
+    // and it would hold the item's shared followup draft.
     send(
         &mut q,
-        json!({"v":1,"id":2,"t":"draft_watch","room":"Ticket:5","kind":"followup","on":true}),
+        json!({"v":1,"id":2,"t":"draft","room":"Ticket:5","kind":"followup","html":"<p>x</p>","private":false}),
     )
     .await;
-    assert_eq!(
-        next_t(&mut q, "draft").await.unwrap()["draft"]["html"],
-        "<p>public</p>"
-    );
-    send(&mut a, write("<p>finalement interne</p>", true)).await;
-    assert!(quiet(&mut q, "draft").await);
+    assert_eq!(next_t(&mut q, "error").await.unwrap()["code"], "forbidden");
     srv.stop().await.unwrap();
 }
 
@@ -221,7 +223,12 @@ async fn limits_and_rights() {
     let vk = valkey_or_skip!();
     let (srv, addr) = start(config(&vk)).await;
     let alice = session(&vk, 40, "Alice").await;
-    grant(&vk, &alice, "Ticket:5", REQUESTER).await;
+    let no_solve = &[
+        ("read", "1"),
+        ("add_followup", "1"),
+        ("see_private_followup", "1"),
+    ];
+    grant(&vk, &alice, "Ticket:5", no_solve).await;
     let mut a = member(addr, &alice, "Ticket:5").await;
     send(
         &mut a,

@@ -4,7 +4,9 @@
 //! the editor's HTML as they type; members who joined (`draft_watch`) see it live,
 //! read-only, and may take over when the writer is inactive or gone. This is the only
 //! content that travels on the WebSocket: only to members with GLPI's right to add that
-//! kind of answer (and to see private ones when the draft is private), never logged.
+//! kind of answer and to see private ones, never logged. Whether a draft is private is
+//! only known when it is sent (the box is often ticked after the text is typed, and what
+//! was pushed cannot be taken back): every draft is treated as private.
 //!
 //! - Valkey key `rt:d:{room}:{kind}`: JSON [`Draft`], kept `ttl` after the last change so
 //!   that a draft left by a closed tab can be taken over. Written atomically (Lua): only
@@ -50,8 +52,8 @@ impl Kind {
         }
     }
 
-    /// Grant flag needed to write or follow this kind of draft.
-    pub fn right(self) -> &'static str {
+    /// Grant flag needed to answer this way (with `private_right`, to share the draft).
+    fn right(self) -> &'static str {
         match self {
             Kind::Followup => "add_followup",
             Kind::Task => "add_task",
@@ -59,7 +61,7 @@ impl Kind {
         }
     }
 
-    /// Grant flag needed when the draft is private.
+    /// Grant flag needed to see the private answers of this kind.
     fn private_right(self) -> Option<&'static str> {
         match self {
             Kind::Followup => Some("see_private_followup"),
@@ -68,9 +70,10 @@ impl Kind {
         }
     }
 
-    /// May this session follow (or take over) a draft?
-    pub fn allows(self, grant: &Grant, private: bool) -> bool {
-        grant.has(self.right()) && (!private || self.private_right().is_none_or(|r| grant.has(r)))
+    /// May this session share, follow or take over a draft of this kind? Its answer may
+    /// become private until it is sent: only those who would see it then.
+    pub fn allows(self, grant: &Grant) -> bool {
+        grant.has(self.right()) && self.private_right().is_none_or(|r| grant.has(r))
     }
 }
 
@@ -244,7 +247,7 @@ impl Drafts {
         let Some(mut d) = self.get(room, kind).await? else {
             return Ok(None);
         };
-        if !kind.allows(grant, d.private) {
+        if !kind.allows(grant) {
             return Ok(None);
         }
         if d.writer.conn != me.conn && !self.writer_away(room, &d.writer.conn).await {
@@ -329,12 +332,7 @@ impl Drafts {
             .get(&(room.clone(), kind))
             .map(|m| {
                 m.values()
-                    .map(|w| {
-                        let ok = draft
-                            .as_ref()
-                            .is_none_or(|d| kind.allows(&w.grant, d.private));
-                        (w.tx.clone(), ok)
-                    })
+                    .map(|w| (w.tx.clone(), kind.allows(&w.grant)))
                     .collect()
             })
             .unwrap_or_default();
@@ -348,18 +346,17 @@ impl Drafts {
             Some(d) => self.writer_away(room, &d.writer.conn).await,
             None => false,
         };
-        let private = draft.as_ref().is_some_and(|d| d.private);
         self.hub
-            .broadcast_info(room, &info(room, kind, draft.as_ref(), away), kind, private);
+            .broadcast_info(room, &info(room, kind, draft.as_ref(), away), kind);
     }
 
     /// What a member sees after subscribing: who writes each kind (no content).
-    pub async fn infos(&self, room: &Room) -> Vec<(Kind, ServerMsg, bool)> {
+    pub async fn infos(&self, room: &Room) -> Vec<(Kind, ServerMsg)> {
         let mut out = vec![];
         for kind in Kind::ALL {
             if let Ok(Some(d)) = self.get(room, kind).await {
                 let away = self.writer_away(room, &d.writer.conn).await;
-                out.push((kind, info(room, kind, Some(&d), away), d.private));
+                out.push((kind, info(room, kind, Some(&d), away)));
             }
         }
         out
@@ -367,10 +364,10 @@ impl Drafts {
 
     /// The content for one connection that just joined.
     pub async fn content(&self, room: &Room, kind: Kind, grant: &Grant) -> Option<String> {
-        let d = self.get(room, kind).await.ok()?;
-        if d.as_ref().is_some_and(|d| !kind.allows(grant, d.private)) {
+        if !kind.allows(grant) {
             return None;
         }
+        let d = self.get(room, kind).await.ok()?;
         Some(draft_msg(room, kind, d.as_ref()))
     }
 
@@ -440,7 +437,7 @@ fn draft_msg(room: &Room, kind: Kind, d: Option<&Draft>) -> String {
 }
 
 /// Who writes (no content), whether they left (the draft can be taken over), and
-/// whether it is private (for filtering).
+/// whether it is private so far.
 fn info(room: &Room, kind: Kind, d: Option<&Draft>, away: bool) -> ServerMsg {
     ServerMsg::DraftInfo {
         room: room.to_string(),
@@ -464,17 +461,16 @@ mod tests {
     fn rights_per_kind_and_privacy() {
         let tech = grant(&["read", "add_followup", "see_private_followup", "add_task"]);
         let requester = grant(&["read", "add_followup"]);
-        assert!(Kind::Followup.allows(&tech, true));
-        assert!(Kind::Followup.allows(&requester, false));
+        assert!(Kind::Followup.allows(&tech));
         assert!(
-            !Kind::Followup.allows(&requester, true),
-            "private followups"
+            !Kind::Followup.allows(&requester),
+            "any followup may become private before it is sent"
         );
+        assert!(!Kind::Task.allows(&tech), "tasks need see_private_task");
+        assert!(!Kind::Solution.allows(&tech), "solutions need solve");
         assert!(
-            !Kind::Task.allows(&tech, true),
-            "private tasks need see_private_task"
+            Kind::Solution.allows(&grant(&["solve"])),
+            "solutions are never private"
         );
-        assert!(!Kind::Solution.allows(&tech, false), "solutions need solve");
-        assert!(Kind::Solution.allows(&grant(&["solve"]), true));
     }
 }

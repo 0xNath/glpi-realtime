@@ -8,8 +8,8 @@
    works as without the plugin (50 ms timeout, then Valkey is skipped for the request).
    If a check cannot be made, the server refuses (401/503, `forbidden`, `internal`).
 3. **No content in transit** except shared answer drafts (step 5), only to members GLPI
-   allows to add that kind of answer (and to see private ones when the draft is private),
-   never logged, shown in a sandboxed frame. Item events carry kinds, ids and changed field names;
+   allows to add that kind of answer and to see private ones (a draft may become private
+   until it is sent: every draft is treated as private), never logged, shown in a sandboxed frame. Item events carry kinds, ids and changed field names;
    browsers reload the content from GLPI.
 
 ## Session token
@@ -84,7 +84,10 @@ MariaDB `GET_LOCK`), whatever the browsers do.
 A draft's HTML comes from another user's editor: followers render it in an
 `<iframe sandbox>` (no scripts, opaque origin) whose CSP forbids any load, so it can
 neither run code in their page nor reveal them to a remote host. The server checks the
-writer's and each follower's grant flags; drafts are capped at 48 KiB and expire 15 min
+writer's and each follower's grant flags, as for a private answer whatever the "Private"
+box says: it is often ticked after the text is typed, and what was pushed cannot be taken
+back. Requesters (who may add followups but not see private ones) neither follow nor
+share drafts; drafts are capped at 48 KiB and expire 15 min
 after their last change.
 
 ## Rights changes during a session
