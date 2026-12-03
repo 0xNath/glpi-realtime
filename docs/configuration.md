@@ -1,14 +1,32 @@
 # Configuration
 
-Server: [`deploy/examples/config.toml.example`](../deploy/examples/config.toml.example);
-each value can be overridden with `GLPI_RT_<SECTION>__<KEY>`. Plugin: **Setup > Plugins >
-Realtime**, "Settings" (item types; Valkey socket or host, database, user, password; key
-prefix, cookie name, WebSocket path), checked before they are saved; Valkey, key prefix
-and cookie name must match the server. (Scripts: `bin/console config:set
---context=plugin:realtime <name> <value>`, with the names `enabled_itemtypes` (a JSON
-list), `valkey_socket`, `valkey_db`, `valkey_username`, `valkey_password`, `key_prefix`,
-`cookie_name`, `ws_path`; and `valkey_timeout`, only there: how long GLPI waits for Valkey
-on each call, in seconds, `0.05` by default.)
+Two places, which must agree where they overlap (Valkey, key prefix, cookie name):
+
+- **The server**: `/etc/glpi-realtime/config.toml`, from
+  [`deploy/examples/config.toml.example`](../deploy/examples/config.toml.example), which
+  describes every setting. Each one can be overridden with an environment variable
+  `GLPI_RT_<SECTION>__<KEY>` (e.g. `GLPI_RT_VALKEY__URL`).
+- **The plugin**: **Setup > Plugins > Realtime**, "Settings". The page checks the values
+  before saving them.
+
+## Plugin settings
+
+| Setting | Default | |
+|---|---|---|
+| `enabled_itemtypes` | tickets, changes, problems, projects, project tasks, computers, monitors, network devices, peripherals, phones, printers | the items with real-time features (see [Item types](#item-types)); a JSON list of class names |
+| `valkey_socket` | `/run/valkey/valkey.sock` | Valkey's unix socket, or `host[:port]` (port 6379 by default); the server's `[valkey] url` |
+| `valkey_db` | `6` | Valkey database; the server's `[valkey] db` |
+| `valkey_username`, `valkey_password` | empty (no `AUTH`) | Valkey ACL user; the password is stored encrypted with GLPI's key |
+| `key_prefix` | `rt:` | prefix of every Valkey key and channel; the server's `[valkey] key_prefix` |
+| `cookie_name` | `glpi_rt` | the WebSocket session cookie; the server's `[security] cookie_name` |
+| `ws_path` | `/ws` | the web server's location for WebSockets |
+| `valkey_timeout` | `0.05` | how long GLPI waits for Valkey on each call, in seconds; command line only |
+
+From the command line (scripts, `valkey_timeout`), as the user running GLPI:
+
+```bash
+php bin/console config:set --context=plugin:realtime valkey_timeout 0.1
+```
 
 ## Who has the plugin
 
