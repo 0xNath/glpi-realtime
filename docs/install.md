@@ -76,7 +76,26 @@ sudo systemctl daemon-reload && sudo systemctl enable --now glpi-realtime
 
 ## 4. Valkey (once)
 
-Start from [`deploy/examples/valkey.conf.example`](../deploy/examples/valkey.conf.example):
+Presence relies on hash field expiry (`HEXPIRE`), which requires **Valkey ≥ 9.0** or
+**Redis ≥ 7.4**. Stable distribution repositories often ship older versions (for instance
+Redis 7.0 on Debian 12 / Ubuntu 24.04, or Redis 6.2 on RHEL 9): if yours does, either
+install from upstream Valkey/Redis packages or run a dedicated `valkey:9.0` container
+bound to a local unix socket with
+[`deploy/examples/valkey-compose.yaml`](../deploy/examples/valkey-compose.yaml) (read-only
+root, no capabilities, `network_mode: none`, using `valkey.conf.example` as-is):
+
+```bash
+sudo groupadd --system valkey
+sudo install -d -m 750 -o 999 -g valkey /run/valkey
+echo 'd /run/valkey 0750 999 valkey -' | sudo tee /etc/tmpfiles.d/valkey-glpi.conf
+sudo install -d -m 755 -o root -g root /etc/valkey
+sudo install -m 600 -o 999 -g root deploy/examples/valkey.conf.example /etc/valkey/valkey.conf
+sudoedit /etc/valkey/valkey.conf                 # replace the two ACL passwords
+VALKEY_GID=$(getent group valkey | cut -d: -f3) docker compose -f deploy/examples/valkey-compose.yaml up -d
+```
+
+With the container or a native package, start from
+[`deploy/examples/valkey.conf.example`](../deploy/examples/valkey.conf.example):
 
 - a unix socket readable by its group: add the `glpi-realtime` user and the user running
   PHP to that group;

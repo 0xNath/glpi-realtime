@@ -13,6 +13,12 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
+- Docs: multi-instance and high-availability guidance in `docs/operations.md` (load
+  balancing without sticky sessions, per-instance limits and metrics, Sentinel failover
+  via a single primary endpoint, why Cluster is not supported), and a hardened
+  `deploy/examples/valkey-compose.yaml` example (referenced from `docs/install.md`) for
+  running Valkey 9.0 on a local unix socket on hosts whose distribution ships an older
+  Redis.
 - A tab whose own connection dropped (network, server restart) now says so once
   reconnected: items show "Live updates were interrupted: ... may have changed" with
   *Refresh*, lists are marked, the bell reloads, as when the server loses messages.
