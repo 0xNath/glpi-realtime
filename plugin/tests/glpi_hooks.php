@@ -8,6 +8,7 @@ namespace Glpi\Plugin;
 
 final class Hooks
 {
+    public const ADD_CSS         = 'add_css';
     public const ADD_JAVASCRIPT  = 'add_javascript';
     public const ADD_HEADER_TAG  = 'add_header_tag';
     public const SECURED_CONFIGS = 'secured_configs';

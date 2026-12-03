@@ -1,7 +1,9 @@
 import { own, register } from "./i18n.ts";
 import { h, icon } from "./dom.ts";
-import type { Holder } from "./protocol.ts";
+import type { ClientMsg, DraftKind, Holder, ServerMsg, ServerMsgOf } from "./protocol.ts";
 import { SEL } from "./glpi.ts";
+
+export type { DraftKind };
 
 /**
  * Shared answer drafts (step 5): one per item and kind (followup, task, solution).
@@ -14,8 +16,6 @@ import { SEL } from "./glpi.ts";
  * - "Take over" is offered when the writer's tab is inactive or closed: the draft opens
  *   in one's own answer form, which then becomes the shared one.
  */
-
-export type DraftKind = "followup" | "task" | "solution";
 
 /** GLPI answer blocks (`#new-{Class}-block`) whose drafts are shared. */
 export const DRAFT_BLOCKS: Record<string, DraftKind> = {
@@ -136,18 +136,11 @@ const TEXT = register("drafts", {
   },
 });
 
-const STYLE = `
-.glpi-rt-draft-view { margin-top:.5rem; }
-.glpi-rt-draft-view iframe { width:100%; height:12rem; border:1px solid var(--tblr-border-color, #e6e7e9); border-radius:4px; background:#fff; }
-.glpi-rt-draft-actions { display:flex; gap:.4rem; margin-top:.4rem; flex-wrap:wrap; }
-.glpi-rt-draft-note { font-size:.8rem; color:var(--tblr-warning, #f59f00); margin:.25rem 0; }
-`;
-
 export interface DraftClient {
   conn: string | null;
   user: { id: number } | null;
-  send(msg: any): number;
-  on(type: string, h: (msg: any) => void): () => void;
+  send(msg: ClientMsg): number;
+  on<K extends ServerMsg["t"]>(type: K, h: (msg: ServerMsgOf<K>) => void): () => void;
 }
 
 export interface Editor {
@@ -160,12 +153,12 @@ export interface Editor {
  * The TinyMCE editor of an answer block. Looks at least once (timeout 0: right now), then
  * every 200 ms until `timeoutMs`, since GLPI loads the form and starts TinyMCE late.
  */
-export async function findEditor(block: Element, timeoutMs: number, tm: any = (globalThis as any).tinymce): Promise<Editor | null> {
+export async function findEditor(block: Element, timeoutMs: number, tm: TinyMceGlobal | undefined = globalThis.tinymce): Promise<Editor | null> {
   const started = Date.now();
   for (;;) {
     const area = block.querySelector<HTMLTextAreaElement>("textarea[name='content']");
-    const ed = area?.id ? (tm ?? (globalThis as any).tinymce)?.get?.(area.id) : null;
-    if (ed && ed.initialized !== false) return ed as Editor;
+    const ed = area?.id ? (tm ?? globalThis.tinymce)?.get?.(area.id) : null;
+    if (ed && ed.initialized !== false) return ed;
     if (Date.now() - started >= timeoutMs) return null;
     await new Promise((r) => setTimeout(r, 200));
   }
@@ -191,9 +184,6 @@ export class SharedDrafts {
     this.client = client;
     this.room = room;
     this.lang = lang.slice(0, 2).toLowerCase() === "fr" ? "fr" : "en";
-    const style = doc.createElement("style");
-    style.textContent = STYLE;
-    doc.head.appendChild(style);
 
     doc.addEventListener("shown.bs.collapse", (e) => void this.opened(e.target as Element));
     doc.addEventListener("hidden.bs.collapse", (e) => {
@@ -242,7 +232,7 @@ export class SharedDrafts {
     client.on("error", (m) => {
       const kind = m.id !== undefined ? this.pending.get(m.id) : undefined;
       if (!kind || !this.writing || this.writing.kind !== kind) return;
-      this.pending.delete(m.id);
+      if (m.id !== undefined) this.pending.delete(m.id);
       if (m.code === "locked") {
         this.writing.shared = false;
         this.note(this.writing.block, TEXT[this.lang].shared(this.infos.get(kind)?.writer?.name ?? "?"));
@@ -377,7 +367,7 @@ export class SharedDrafts {
     if (this.watching === kind) this.unwatch();
     const block = this.blockOf(kind);
     if (!block) return;
-    const bs = (globalThis as any).bootstrap;
+    const bs = globalThis.bootstrap;
     bs?.Collapse?.getOrCreateInstance?.(block, { toggle: false })?.show?.();
     const ed = await this.editorIn(block);
     if (!ed) return;

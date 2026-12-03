@@ -1,7 +1,7 @@
 import { h } from "./dom.ts";
 import { own, register } from "./i18n.ts";
 import { labels, look, others } from "./presence.ts";
-import type { PresenceUser } from "./protocol.ts";
+import type { PresenceUser, ServerMsg, ServerMsgOf } from "./protocol.ts";
 import { itemtypeOf } from "./room.ts";
 import { SEL } from "./glpi.ts";
 
@@ -58,21 +58,10 @@ const TEXT = register("list", {
   },
 });
 
-const STYLE = `
-.glpi-rt-row-presence { display:inline-flex; gap:.15rem; margin-left:.4rem; vertical-align:middle; }
-.glpi-rt-row-presence .glpi-rt-mini { width:1.35rem; height:1.35rem; border-radius:50%; display:inline-flex; align-items:center;
-  justify-content:center; font-size:.55rem; font-weight:700; background-size:cover; background-position:center;
-  box-shadow:0 0 0 2px var(--tblr-bg-surface, #fff), 0 0 0 3px var(--tblr-green, #2fb344); }
-.glpi-rt-row-presence .glpi-rt-mini.is-inactive { opacity:.55; box-shadow:0 0 0 2px var(--tblr-bg-surface, #fff), 0 0 0 3px var(--tblr-gray-400, #9ba9be); }
-.glpi-rt-row-presence .glpi-rt-mini.is-more { background:var(--tblr-secondary, #667382); color:#fff; box-shadow:none; }
-tr.glpi-rt-row-changed > td:first-child { box-shadow:inset 3px 0 var(--tblr-warning, #f59f00); }
-.glpi-rt-list-changed { display:flex; align-items:center; gap:.75rem; margin:.5rem 0; }
-`;
-
 export interface ListClient {
   user: { id: number } | null;
   watch(rooms: string[]): void;
-  on(type: string, h: (msg: any) => void): () => void;
+  on<K extends ServerMsg["t"]>(type: K, h: (msg: ServerMsgOf<K>) => void): () => void;
 }
 
 export class ListPresence {
@@ -95,9 +84,6 @@ export class ListPresence {
     this.grant = grant;
     this.lang = lang;
     this.reload = reload ?? (() => doc.defaultView?.location.reload());
-    const style = doc.createElement("style");
-    style.textContent = STYLE;
-    doc.head.appendChild(style);
     client.on("presence", (m) => {
       this.users.set(m.room, m.users);
       this.paint(m.room);

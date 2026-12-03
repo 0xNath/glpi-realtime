@@ -91,41 +91,6 @@ export function labels(lang: string, itemtype = "Ticket"): Labels {
   return { ...l, also: l.also.replace("%", n), active: l.active.replace("%", n) };
 }
 
-const STYLE_ID = "glpi-rt-presence-style";
-const CSS = `
-.glpi-rt-presence { display:flex; align-items:center; gap:.35rem; padding:0 .5rem; }
-/* GLPI's title bar orders its children (1..3): stay after the navigation buttons. */
-#navigationheader > .glpi-rt-presence { order:4; }
-.glpi-rt-presence[hidden] { display:none !important; }
-.glpi-rt-presence .glpi-rt-label { font-size:.75rem; color:var(--tblr-secondary, #667382); white-space:nowrap; }
-.glpi-rt-presence .glpi-rt-avatars { display:flex; gap:.45rem; padding:3px; }
-.glpi-rt-presence .glpi-rt-avatar { width:1.75rem; height:1.75rem; border-radius:50%; display:inline-flex;
-  align-items:center; justify-content:center; font-size:.7rem; font-weight:600; color:#fff;
-  background-size:cover; background-position:center;
-  box-shadow:0 0 0 2px var(--tblr-bg-surface, #fff); cursor:default; transition:box-shadow .15s, opacity .15s; }
-/* Ring: green = active on their tab, grey = inactive. */
-.glpi-rt-presence .glpi-rt-avatar.is-active { box-shadow:0 0 0 2px var(--tblr-bg-surface, #fff), 0 0 0 4px var(--tblr-green, #2fb344); }
-.glpi-rt-presence .glpi-rt-avatar.is-inactive { opacity:.55; box-shadow:0 0 0 2px var(--tblr-bg-surface, #fff), 0 0 0 4px var(--tblr-gray-400, #9ba9be); }
-.glpi-rt-presence .glpi-rt-more { background:var(--tblr-secondary, #667382); }
-/* The link's status: green live, amber connecting, red lost or offline, grey unavailable. */
-.glpi-rt-presence .glpi-rt-status { width:.6rem; height:.6rem; border-radius:50%; flex:none; background:var(--tblr-gray-400, #9ba9be); }
-.glpi-rt-presence .glpi-rt-status.is-live { background:var(--tblr-green, #2fb344); box-shadow:0 0 0 3px color-mix(in srgb, var(--tblr-green, #2fb344) 25%, transparent); }
-.glpi-rt-presence .glpi-rt-status.is-connecting { background:var(--tblr-yellow, #f59f00); }
-.glpi-rt-presence .glpi-rt-status.is-retrying, .glpi-rt-presence .glpi-rt-status.is-offline { background:var(--tblr-red, #d63939); }
-@media (prefers-reduced-motion: no-preference) {
-  .glpi-rt-presence .glpi-rt-status.is-connecting { animation:glpi-rt-blink 1.2s ease-in-out infinite; }
-}
-@keyframes glpi-rt-blink { 50% { opacity:.35; } }
-`;
-
-function ensureStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement("style");
-  style.id = STYLE_ID;
-  style.textContent = CSS;
-  doc.head.appendChild(style);
-}
-
 /** Where to show the bar: GLPI's item title bar, else above the item. */
 function anchor(doc: Document): { parent: Element; before: Node | null } | null {
   const header = doc.getElementById(SEL.titleBar);
@@ -161,8 +126,8 @@ const cards = new Map<number, Promise<string>>();
 function cardHtml(id: number): Promise<string> {
   let p = cards.get(id);
   if (!p) {
-    const $ = (globalThis as any).jQuery;
-    const root: string = (globalThis as any).CFG_GLPI?.root_doc ?? "";
+    const $ = globalThis.jQuery;
+    const root: string = globalThis.CFG_GLPI?.root_doc ?? "";
     p = $
       ? Promise.resolve($.ajax({ url: `${root}/ajax/comments.php`, type: "POST", data: { itemtype: "User", value: id } }))
           .then((html: unknown) => (typeof html === "string" ? html : ""))
@@ -176,10 +141,10 @@ function cardHtml(id: number): Promise<string> {
 }
 
 function attachCard(el: HTMLElement, id: number): void {
-  const bs = (globalThis as any).bootstrap;
-  if (!bs?.Popover) return;
+  const Popover = globalThis.bootstrap?.Popover;
+  if (!Popover) return;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
-  let popover: any = null;
+  let popover: BootstrapPopoverInstance | null = null;
   const overCard = () => !!popover?.tip?.matches(":hover");
   const scheduleHide = () => {
     clearTimeout(hideTimer);
@@ -193,7 +158,7 @@ function attachCard(el: HTMLElement, id: number): void {
     const html = await cardHtml(id);
     if (!html || !el.isConnected || !el.matches(":hover, :focus")) return;
     if (!popover) {
-      popover = new bs.Popover(el, {
+      popover = new Popover(el, {
         html: true,
         sanitize: false, // GLPI's own HTML, as in GLPI's helper
         content: html,
@@ -201,7 +166,7 @@ function attachCard(el: HTMLElement, id: number): void {
         placement: "bottom",
         container: "body",
         customClass: "glpi-rt-card",
-        popperConfig: (config: any) => ({
+        popperConfig: (config) => ({
           ...config,
           modifiers: [
             ...(config.modifiers ?? []),
@@ -211,9 +176,10 @@ function attachCard(el: HTMLElement, id: number): void {
         }),
       });
     }
-    document.querySelectorAll(".popover").forEach((p) => p !== popover.tip && p.classList.contains("glpi-rt-card") && p.remove());
-    popover.show();
-    popover.tip?.addEventListener("mouseleave", scheduleHide);
+    const active = popover;
+    document.querySelectorAll(".popover").forEach((p) => p !== active.tip && p.classList.contains("glpi-rt-card") && p.remove());
+    active.show();
+    active.tip?.addEventListener("mouseleave", scheduleHide);
   };
   el.tabIndex = 0;
   el.addEventListener("mouseenter", () => void show());
@@ -223,7 +189,7 @@ function attachCard(el: HTMLElement, id: number): void {
 }
 
 function disposeCard(el: Element): void {
-  const bs = (globalThis as any).bootstrap;
+  const bs = globalThis.bootstrap;
   bs?.Popover?.getInstance?.(el)?.dispose?.();
 }
 
@@ -264,7 +230,6 @@ export function render(doc: Document, room: string, users: PresenceUser[], selfI
   if (!bar) {
     const at = anchor(doc);
     if (!at) return;
-    ensureStyle(doc);
     bar = doc.createElement("div");
     bar.id = id;
     bar.className = "glpi-rt-presence";

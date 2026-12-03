@@ -1,4 +1,4 @@
-import { eventIcon, ensureStyle, type InboxController, openPreferences } from "./bell.ts";
+import { eventIcon, type InboxController, openPreferences } from "./bell.ts";
 import { h, icon, safeHref } from "./dom.ts";
 import { authors, eventText, type Group, groups, groupText, type InboxApi, type InboxList, type Labels, type Tab, tabs } from "./inbox.ts";
 
@@ -10,13 +10,6 @@ export function inPeriod(ts: number, period: string, now: Date): boolean {
   const days = period === "week" ? 7 : 30;
   return now.getTime() - d.getTime() <= days * 86400_000;
 }
-
-const CSS = `
-.glpi-rt-page .glpi-rt-tabs { border:0; padding:0; margin:.5rem 0; }
-.glpi-rt-page table td { vertical-align:middle; }
-.glpi-rt-page tr.is-unread { font-weight:600; }
-.glpi-rt-page tr.is-unread td:first-child { box-shadow:inset 3px 0 var(--tblr-primary, #206bc4); }
-`;
 
 /** Every notification, as a table (front/notifications.php). */
 export class InboxPage {
@@ -33,10 +26,6 @@ export class InboxPage {
     this.ctl = ctl;
     this.api = api;
     this.t = t;
-    ensureStyle(root.ownerDocument);
-    const style = root.ownerDocument.createElement("style");
-    style.textContent = CSS;
-    root.ownerDocument.head.appendChild(style);
     root.classList.add("glpi-rt-page");
     ctl.onChange((list) => this.render(list));
   }
