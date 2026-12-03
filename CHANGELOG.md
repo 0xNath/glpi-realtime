@@ -1,7 +1,8 @@
 # Changelog
 
-Server and plugin share one version number. Upgrades never change your configuration:
-"Configuration" lists what to edit yourself.
+Server and plugin share one version number, with the date of its release. Upgrades never
+change your configuration: "Configuration" lists what to edit yourself. Entries marked
+**Security** fix what someone could see or do beyond their rights in GLPI.
 
 ## Unreleased
 
@@ -13,6 +14,13 @@ Nothing to edit.
   installation (its configuration, unit and binary stay; the installation says so), and
   `deploy/install.sh` leaves a packaged server to its package (new setting `SERVER`,
   `auto` by default). docs/install.md, "With packages".
+- When a GLPI version changes its pages, the features that depend on them turn
+  themselves off instead of misbehaving, and the plugin's checks say so: a new check,
+  "GLPI's pages", lists what browsers did not find (which feature, what, on which page and
+  GLPI version). A ticket whose timeline cannot be followed live shows the "Refresh"
+  banner instead. The client finds every element of GLPI's pages in one place
+  (`client/src/glpi.ts`), and finds the fields form by the plugin's own hidden field rather
+  than by GLPI's form id. docs/troubleshooting.md, "GLPI's pages".
 - The plugin setting "WebSocket path" (`ws_path`) works: browsers connected to `/ws`
   whatever it said, while the session cookie was only sent to the configured path, so any
   other value left every browser without real-time features. Pages now tell the client
@@ -21,7 +29,7 @@ Nothing to edit.
   says to install 0.9.1 first (whose upgrade brings older versions up to date). The
   migrations of earlier versions (item types of 0.3.0, avatars of sessions opened before
   they existed) are gone. docs/install.md, "Upgrading".
-- Shared drafts no longer reach requesters. A followup or task draft is only shared with,
+- **Security**: shared drafts no longer reach requesters. A followup or task draft is only shared with,
   and followed by, those who may see private answers, whatever its "Private" box says:
   the box is often ticked after the text is typed, and what had been pushed live could
   not be taken back (a requester following a ticket could read an internal note being
@@ -57,7 +65,7 @@ Nothing to edit.
 - Bell: a ticket, change or problem put in the trash by an update that also removes
   actors (one API call, for instance) now leaves every bell; only the removed actors'
   notifications about it went.
-- Shared drafts: a followed draft's pictures are fetched only from GLPI's document
+- **Security**: shared drafts: a followed draft's pictures are fetched only from GLPI's document
   endpoint (`front/document.send.php`); other same-origin addresses in a draft's HTML are
   no longer requested with the follower's session.
 - Plugin: "Valkey unavailable" is logged again (`files/_log/realtime.log`) where APCu is
@@ -65,19 +73,19 @@ Nothing to edit.
   once-a-minute throttle took the disabled cache for "already logged".
 - Avatars: the initials of names that start with a letter outside Unicode's basic plane
   (𠮷, used in Japanese and Chinese names) showed half a character.
-- Translations: a client catalog (`plugin/locales/client/*.json`) can only replace the
+- **Security**: translations: a client catalog (`plugin/locales/client/*.json`) can only replace the
   client's own texts; a `__proto__` key reached every object of the page.
 - Bell: GLPI's answers are checked before the bell draws them; malformed rows are left
   out instead of breaking the list.
 
-## 0.9.1
+## 0.9.1 (2026-12-01)
 
 Nothing to edit.
 
 - Bell: in GLPI's header also when the global search is off (left of the user menu, with
   either menu layout); it was floating at the bottom right.
 
-## 0.9.0
+## 0.9.0 (2026-12-01)
 
 Nothing to edit: the upgrade (`deploy/install.sh`) creates the plugin's two new tables.
 
@@ -119,7 +127,7 @@ Nothing to edit: the upgrade (`deploy/install.sh`) creates the plugin's two new 
   `task_updated`, `task_deleted`, `planning_recall`, `validation_reminder`), shown by
   older clients as "Item updated".
 
-## 0.8.1
+## 0.8.1 (2026-11-30)
 
 - Release: the plugin archive (`glpi-plugin-realtime-<version>.tar.bz2`) of 0.8.0 was
   damaged and could not be unpacked; use 0.8.1's (or the plugin in the server archive).
@@ -141,7 +149,7 @@ Nothing to edit: the upgrade (`deploy/install.sh`) creates the plugin's two new 
   return, and the browser's connection handled nothing else meanwhile. A command now
   waits at most 3 seconds for Valkey.
 
-## 0.8.0
+## 0.8.0 (2026-11-25)
 
 - Lists of tickets, changes, problems and assets: a row someone else changed since the
   list was displayed (fields, status, assignment, solution, approval, document) is
@@ -213,7 +221,7 @@ Nothing to edit: the upgrade (`deploy/install.sh`) creates the plugin's two new 
 Configuration: remove `allowed_itemtypes` from `[security]` in `config.toml` (or keep it
 to restrict the item types), then restart the server.
 
-## 0.6.0
+## 0.6.0 (2026-11-24)
 
 - Mentions: a user mentioned with "@" (GLPI's mentions) in a description, followup, task,
   solution or approval is notified at once in the bell (and on the desktop), whatever
@@ -233,7 +241,7 @@ php bin/console config:set --context=plugin:realtime enabled_itemtypes \
 and the same list in `config.toml`, `[security] allowed_itemtypes` (restart the server).
 The plugin's checks warn while the two differ.
 
-## 0.5.0
+## 0.5.0 (2026-11-24)
 
 - GLPI 11 is supported (11.0.0 or later). Fixed for it: list presence, the bell's actions,
   notification preferences and "assign to me" were refused by GLPI 11's CSRF check (the
@@ -262,7 +270,7 @@ The plugin's checks warn while the two differ.
   problems, draft takeover, the second solution refused by GLPI, accessibility.
 - CI: actions pinned to commits, Dependabot for Cargo, npm and actions.
 
-## 0.4.0
+## 0.4.0 (2026-11-24)
 
 - GLPI refuses to save a ticket/change/problem fields form older than the database
   (optimistic concurrency, `date_mod`), whatever the browsers do.
@@ -291,7 +299,7 @@ Configuration: optional new keys `limits.listen_backlog` (4096),
 `limits.max_watched_rooms` (200), `valkey.username`/`password`. Valkey ACL users need
 the channels `rt:*` and `__keyspace@*__:rt:*` (see `deploy/examples/valkey.conf.example`).
 
-## 0.3.0
+## 0.3.0 (2026-11-24)
 
 - Changes and problems get every feature of tickets.
 - Single editor also when a solution or a "put on hold" answer is being written.
@@ -302,12 +310,12 @@ the channels `rt:*` and `__keyspace@*__:rt:*` (see `deploy/examples/valkey.conf.
 
 Configuration: add `"Change", "Problem"` to `security.allowed_itemtypes`.
 
-## 0.2.0
+## 0.2.0 (2026-11-24)
 
 - Live ticket events and timeline; one solution at a time (GLPI-side guard).
 - Notification bell (Notifier+ feature set): queues, preferences, sound, full page.
 - Single editor for ticket fields (step 4).
 
-## 0.1.0
+## 0.1.0 (2026-11-24)
 
 - WebSocket server, session tokens and per-item grants, presence.

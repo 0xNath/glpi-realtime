@@ -116,6 +116,51 @@ test("a draft left by a closed tab can be taken over, with its text", async ({ b
   await closeAnswer(bob.page, "ITILFollowup");
 });
 
+test("a draft's HTML is sanitized when taken over: a writer's script never runs in the taker's page", async ({ browser, ticket }) => {
+  const alice = await login(browser, "alice");
+  const bob = await login(browser, "bob");
+  await openTicketAsAllowed(alice, ticket);
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "subscribed");
+
+  // A writer may send any HTML through the WebSocket, not only what her editor produces.
+  const marker = `reprise piégée ${Date.now()}`;
+  const html =
+    `<p>${marker}</p><img src="x" onerror="window.top.__rtPwned = 'img'">` +
+    `<script>window.top.__rtPwned = 'script'</script><a href="javascript:window.top.__rtPwned='link'">lien</a>`;
+  await waitForFrame(alice, (f) => f.t === "subscribed" && f.room === ticket.room, "alice subscribed");
+  await alice.page.evaluate(([room, html]) => {
+    (window as any).glpiRealtime.send({ t: "draft", room, kind: "followup", html, private: false });
+  }, [ticket.room, html] as const);
+  await waitForFrame(bob, (f) => f.t === "draft_info" && f.room === ticket.room && f.kind === "followup" && f.writer != null, "bob: alice's draft");
+  expect(alice.frames.filter((f) => f.t === "error"), "the server took the draft").toEqual([]);
+
+  await alice.context.close();
+  const left = bob.page.locator(".itil-timeline > .glpi-rt-draft-left[data-kind='followup']");
+  await left.getByRole("button", { name: /take over|prendre la suite/i }).click();
+  const content = () =>
+    bob.page.evaluate(() => {
+      const area = document.querySelector<HTMLTextAreaElement>("#new-ITILFollowup-block textarea[name='content']");
+      try {
+        return area ? ((window as any).tinymce?.get(area.id)?.getContent() ?? "") : "";
+      } catch {
+        return ""; // editor not initialized yet
+      }
+    });
+  await expect.poll(content).toContain(marker);
+  // GLPI's editor (TinyMCE, DOMPurify) dropped what could run; nothing ran meanwhile.
+  const taken = await content();
+  expect(taken).not.toMatch(/onerror|<script|javascript:/i);
+  // The same broken image, loaded by the test: once it failed, the editor's had too.
+  await bob.page.evaluate(() => new Promise((done) => {
+    const probe = new Image();
+    probe.onerror = probe.onload = () => done(null);
+    probe.src = "x";
+  }));
+  expect(await bob.page.evaluate(() => (window as any).__rtPwned ?? null)).toBeNull();
+  await closeAnswer(bob.page, "ITILFollowup");
+});
+
 test("GLPI refuses a second solution, whatever the browser does", async ({ browser, item }) => {
   const ticket = await item("solutionTicket");
   test.skip(!ticket.id, "RT_SOLUTION_TICKET_ID is not set (a ticket rt-alice and rt-bob may solve, which the test solves)");

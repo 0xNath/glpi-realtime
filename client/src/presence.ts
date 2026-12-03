@@ -39,6 +39,7 @@ export function hue(id: number): number {
 
 import { noun } from "./updates.ts";
 import { itemtypeOf } from "./room.ts";
+import { SEL } from "./glpi.ts";
 
 interface Labels {
   also: string;
@@ -127,9 +128,9 @@ function ensureStyle(doc: Document): void {
 
 /** Where to show the bar: GLPI's item title bar, else above the item. */
 function anchor(doc: Document): { parent: Element; before: Node | null } | null {
-  const header = doc.getElementById("navigationheader");
+  const header = doc.getElementById(SEL.titleBar);
   if (header) return { parent: header, before: null };
-  const container = doc.getElementById("itil-object-container");
+  const container = doc.getElementById(SEL.itilContainer);
   if (container) return { parent: container, before: container.firstChild };
   return null;
 }

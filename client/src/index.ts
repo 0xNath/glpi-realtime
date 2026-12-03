@@ -5,7 +5,8 @@ import { Bell, InboxController } from "./bell.ts";
 import { InboxApi, type InboxList, labelsFor } from "./inbox.ts";
 import { FieldsEditor, targetFor } from "./editor.ts";
 import { applyCatalog, needsCatalog } from "./i18n.ts";
-import { ListPresence } from "./list.ts";
+import { ListPresence, rowKey } from "./list.ts";
+import { AnchorReporter, bellProblems, checkPage, listProblems, MARK, SEL, timelineProblems } from "./glpi.ts";
 import { LiveTimeline, TIMELINE_EVENTS } from "./timeline.ts";
 import { Toasts } from "./notifications.ts";
 import { InboxPage } from "./page.ts";
@@ -21,7 +22,10 @@ declare global {
   }
 }
 
-const ROOM_ATTR = "data-glpi-realtime-room";
+const ROOM_ATTR = MARK.room;
+
+/** What GLPI's pages lack (see glpi.ts), told to the plugin's checks. */
+let anchors: AnchorReporter | null = null;
 
 /** Rooms are announced by the plugin in the item forms (`post_item_form` hook). */
 function roomsIn(root: ParentNode): string[] {
@@ -43,6 +47,7 @@ function roomsIn(root: ParentNode): string[] {
 let inbox: InboxList | null = null;
 
 function startInbox(client: RealtimeClient, rootDoc: string): void {
+  const report = anchors;
   const api = new InboxApi(rootDoc);
   const t = labelsFor(document.documentElement.lang || navigator.language || "en");
   void api.list().then((first) => {
@@ -61,7 +66,8 @@ function startInbox(client: RealtimeClient, rootDoc: string): void {
       new InboxPage(pageRoot, ctl, api, t);
     } else {
       const chime = new Chime(window);
-      new Bell({ doc: document, ctl, api, t, rootDoc, ring: () => chime.play() });
+      const bell = new Bell({ doc: document, ctl, api, t, rootDoc, ring: () => chime.play() });
+      report?.report(bellProblems(document, bell.docked));
       // Lists: the rows of items with unread notifications, kept in step with the bell.
       ctl.onChange((l) => {
         inbox = l;
@@ -127,6 +133,16 @@ function boot(): void {
     },
   });
   window.glpiRealtime = client;
+  anchors = new AnchorReporter(
+    (m) =>
+      fetch(`${rootDoc}/plugins/realtime/ajax/anchors.php`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: glpiHeaders(document, true),
+        body: JSON.stringify(m),
+      }),
+    location.pathname,
+  );
 
   const activity = new ActivityTracker({ doc: document, win: window, onChange: (a) => client.setActive(a) });
   client.setActive(activity.reported);
@@ -156,7 +172,9 @@ function boot(): void {
   // Lists of tickets, changes and problems: who is on each row.
   let list: ListPresence | null = null;
   const followList = () => {
-    if (!document.querySelector("table.search-results")) return;
+    if (!document.querySelector(SEL.results)) return;
+    const rows = Array.from(document.querySelectorAll(SEL.resultRows));
+    anchors?.report(listProblems(rows, rows.filter((r) => rowKey(r)).length));
     list ??= new ListPresence(
       document,
       client,
@@ -176,13 +194,14 @@ function boot(): void {
     list.scan();
   };
   followList();
+  let timeline: LiveTimeline | null = null;
   const banner = new UpdatesBanner(document);
   client.on("event", (msg) => {
     if (msg.t !== "event") return;
     // Our own change made from this very tab: the page already shows it.
     if (msg.by.id === client.user?.id && document.hasFocus()) return;
     // Followups, tasks, solutions... are added to the timeline live: no "refresh" banner.
-    if (document.querySelector(".itil-timeline") && TIMELINE_EVENTS.test(msg.kind)) return;
+    if (timeline && TIMELINE_EVENTS.test(msg.kind)) return;
     banner.add(msg.room, msg, client.user?.id);
   });
   // The server may have missed changes (its link to Valkey was cut): the items shown may
@@ -206,10 +225,12 @@ function boot(): void {
   // again when the tab reloads): created when it appears, then follows it. GLPI's own lock,
   // when enabled, removes the Save button: nothing to coordinate then.
   let editor: FieldsEditor | null = null;
-  let timeline: LiveTimeline | null = null;
   const followForm = () => {
-    // The timeline of the same tab: placeholders of who is writing, items added live.
-    if (!timeline && document.querySelector(".itil-timeline")) {
+    anchors?.report(checkPage(document));
+    // The timeline of the same tab: placeholders of who is writing, items added live. If
+    // GLPI's markup is not what it follows, it stays off: the "refresh" banner instead.
+    const tl = timeline ? null : document.querySelector(SEL.timeline);
+    if (tl && timelineProblems(document, tl).length === 0) {
       const room = roomsIn(document)[0];
       if (room) timeline = new LiveTimeline(document, client, room, document.documentElement.lang || navigator.language || "en");
     }
@@ -219,7 +240,7 @@ function boot(): void {
     // Tickets, changes, problems: the fields panel; other items: their main form.
     const target = targetFor(document, room);
     const form = target.form();
-    const save = form && (form.querySelector("button[name='update'], input[name='update']") ?? target.outside().find((b) => b.matches("[name='update']")));
+    const save = form && (form.querySelector(SEL.saveButton) ?? target.outside().find((b) => b.matches("[name='update']")));
     if (!save) return;
     editor = new FieldsEditor(document, client, room, document.documentElement.lang || navigator.language || "en", target);
   };

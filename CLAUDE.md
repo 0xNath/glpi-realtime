@@ -9,9 +9,12 @@ docs/security.md the trust model (GLPI is the only authority, Valkey a trust bou
 ## Working rules (the maintainer's)
 
 - Answer the maintainer in French; code, comments, docs, commit messages in English.
-- Never write system configuration (vhosts, units, /etc): the project ships examples in
-  `deploy/examples/`, users set things up themselves. `deploy/install.sh` only installs
-  the project's own files.
+- Nothing may break an installation an administrator made by hand. `deploy/install.sh`
+  only installs the project's own files, never system configuration (vhosts, units,
+  /etc); the project ships examples in `deploy/examples/`. Distribution packages (.deb,
+  .rpm) may install the server cleanly as packages do (its unit, system user, a default
+  configuration created only when none exists), so that the project can be distributed
+  on the common distributions; the web server and Valkey stay the administrator's.
 - No `sudo` here. The maintainer deploys their instance (Arch, uWSGI) with:
   `sudo PHP="env PHP_INI_SCAN_DIR=:/etc/webapps/glpi/php-cli php-legacy" RELOAD_PHP="systemctl reload uwsgi@glpi" deploy/install.sh`
 - Do not commit the project to anything on the maintainer's behalf (response times,
