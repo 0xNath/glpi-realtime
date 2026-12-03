@@ -140,8 +140,8 @@ foreach ($docs as $name => $text) {
         $expect(in_array($metric, $metrics, true), "$name: the metric $metric exists");
     }
 }
-// Handshake results: the README's list is what ws.rs counts.
-preg_match_all('/reject\(StatusCode::\w+, "(\w+)"\)/', $read('server/src/ws.rs'), $m);
+// Handshake results: the README's list is what the handshake (server/src/ws/mod.rs) counts.
+preg_match_all('/reject\(StatusCode::\w+, "(\w+)"\)/', $read('server/src/ws/mod.rs'), $m);
 $results = [...array_unique($m[1]), 'ok'];
 preg_match('/`rt_handshakes_total` \| `result`: ([^|]+)\|/', $readme, $row);
 preg_match_all('/`(\w+)`/', $row[1] ?? '', $listed);
