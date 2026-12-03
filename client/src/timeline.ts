@@ -5,6 +5,7 @@ import { noun } from "./updates.ts";
 import { look } from "./presence.ts";
 import type { Holder, PresenceUser } from "./protocol.ts";
 import { itemtypeOf } from "./room.ts";
+import { SEL, tabUrl } from "./glpi.ts";
 
 /**
  * The ticket timeline, live:
@@ -67,7 +68,7 @@ export function langOf(raw: string): Lang {
   return raw.slice(0, 2).toLowerCase() === "fr" ? "fr" : "en";
 }
 
-const ITEM_SEL = ":scope > .timeline-item[data-itemtype][data-items-id]";
+const ITEM_SEL = SEL.timelineItem;
 
 export function itemKey(el: Element): string {
   return `${el.getAttribute("data-itemtype")}:${el.getAttribute("data-items-id")}`;
@@ -80,15 +81,15 @@ function entries(timeline: Element): Element[] {
 
 /** Newest first (user preference "reverse"): GLPI then puts the answer forms on top. */
 export function isReversed(timeline: Element): boolean {
-  const answer = timeline.querySelector(":scope > #new-itilobject-form");
-  const content = timeline.querySelector(":scope > .ITILContent");
+  const answer = timeline.querySelector(`:scope > ${SEL.answerForm}`);
+  const content = timeline.querySelector(`:scope > ${SEL.itilContent}`);
   return !!answer && !!content && !!(answer.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING);
 }
 
 /** Where new items appear: [parent, before]. */
 function newItemsPlace(timeline: Element): [Element, Node | null] {
   const list = entries(timeline);
-  const content = timeline.querySelector(":scope > .ITILContent");
+  const content = timeline.querySelector(`:scope > ${SEL.itilContent}`);
   if (isReversed(timeline)) {
     const first = list[0] ?? content;
     return [timeline, first ?? null];
@@ -161,7 +162,7 @@ export function syncTimeline(
     const k = itemKey(el);
     els.set(k, el);
     localKeys.push(k);
-    if (el.querySelector(".edit-content.show")) editing.add(k);
+    if (el.querySelector(SEL.editing)) editing.add(k);
     if (el.classList.contains("ITILContent")) fixed.add(k);
   }
   const html = new Map<string, string>();
@@ -307,7 +308,7 @@ export class LiveTimeline {
   }
 
   private timeline(): Element | null {
-    return this.doc.querySelector(".itil-timeline");
+    return this.doc.querySelector(SEL.timeline);
   }
 
   private kindOf(block: Element | null): string | null {
@@ -357,7 +358,7 @@ export class LiveTimeline {
   /** The Solution button while someone else writes one, or once one was proposed. */
   private onClick(e: Event): void {
     const btn = (e.target as Element).closest?.("[data-bs-target='#new-ITILSolution-block']");
-    if (!btn || this.solutionFree() || btn.closest("#new-ITILSolution-block")) return;
+    if (!btn || this.solutionFree() || btn.closest(SEL.solutionBlock)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     this.applySolution();
@@ -391,7 +392,7 @@ export class LiveTimeline {
   /** The "Put on hold" switch of a followup or task being written. */
   private onPending(el: Element | null): void {
     if (!(el instanceof HTMLInputElement) || el.name !== "pending" || el.type !== "checkbox") return;
-    const block = el.closest("[id^='new-'][id$='-block']");
+    const block = el.closest(SEL.anyAnswerBlock);
     if (!block) return;
     if (el.checked) {
       if (!this.holdFields("pending")) {
@@ -409,7 +410,7 @@ export class LiveTimeline {
   }
 
   private blockNote(block: Element, text: string): void {
-    const body = block.querySelector(".card-body") ?? block;
+    const body = block.querySelector(SEL.cardBody) ?? block;
     let el = body.querySelector<HTMLElement>(".glpi-rt-solution-note");
     if (!el) {
       el = h("div", { class: "glpi-rt-solution-note", role: "status" });
@@ -419,8 +420,8 @@ export class LiveTimeline {
   }
 
   private note(text: string): void {
-    const block = this.doc.getElementById("new-ITILSolution-block");
-    const target = block?.querySelector(".card-body") ?? null;
+    const block = this.doc.querySelector(SEL.solutionBlock);
+    const target = block?.querySelector(SEL.cardBody) ?? null;
     let el = this.doc.getElementById("glpi-rt-solution-note");
     if (!text) return el?.remove();
     if (!el) el = h("div", { id: "glpi-rt-solution-note", class: "glpi-rt-solution-note", role: "status" });
@@ -440,7 +441,7 @@ export class LiveTimeline {
           ? this.t.fieldsBusy(fields, this.it)
           : "";
     this.doc.querySelectorAll<HTMLElement>("[data-bs-target='#new-ITILSolution-block']").forEach((b) => {
-      if (b.closest("#new-ITILSolution-block")) return; // its own close button
+      if (b.closest(SEL.solutionBlock)) return; // its own close button
       b.classList.toggle("disabled", !!why);
       b.setAttribute("aria-disabled", String(!!why));
       if (why) b.title = why;
@@ -529,15 +530,13 @@ export class LiveTimeline {
   /** Fetches the tab as GLPI renders it now and merges its timeline into the page. */
   async refresh(): Promise<SyncResult | null> {
     const timeline = this.timeline();
-    const pane = timeline?.closest(".tab-pane");
-    const link = pane?.id ? this.doc.querySelector<HTMLElement>(`a[data-bs-target="#${CSS.escape(pane.id)}"][data-glpi-ajax-content]`) : null;
-    const url = link?.dataset.glpiAjaxContent;
+    const url = timeline ? tabUrl(this.doc, timeline) : null;
     if (!timeline || !url) return null;
     const changed = this.pending;
     this.pending = new Set();
     const resp = await fetch(url, { credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" } }).catch(() => null);
     if (!resp?.ok) return null;
-    const remote = new DOMParser().parseFromString(await resp.text(), "text/html").querySelector(".itil-timeline");
+    const remote = new DOMParser().parseFromString(await resp.text(), "text/html").querySelector(SEL.timeline);
     if (!remote) return null;
     const $ = (globalThis as any).jQuery;
     const res = syncTimeline(timeline, remote, changed, (html, where) => {

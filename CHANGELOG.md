@@ -8,6 +8,13 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 Nothing to edit.
 
+- When a GLPI version changes its pages, the features that depend on them turn
+  themselves off instead of misbehaving, and the plugin's checks say so: a new check,
+  "GLPI's pages", lists what browsers did not find (which feature, what, on which page and
+  GLPI version). A ticket whose timeline cannot be followed live shows the "Refresh"
+  banner instead. The client finds every element of GLPI's pages in one place
+  (`client/src/glpi.ts`), and finds the fields form by the plugin's own hidden field rather
+  than by GLPI's form id. docs/troubleshooting.md, "GLPI's pages".
 - The plugin setting "WebSocket path" (`ws_path`) works: browsers connected to `/ws`
   whatever it said, while the session cookie was only sent to the configured path, so any
   other value left every browser without real-time features. Pages now tell the client

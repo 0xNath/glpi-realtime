@@ -1,5 +1,6 @@
 import { desktopEnabled, desktopSupported, notifyDesktop, setDesktop } from "./desktop.ts";
 import { h, icon, safeHref } from "./dom.ts";
+import { SEL } from "./glpi.ts";
 import {
   authors,
   arrivals,
@@ -192,6 +193,8 @@ export interface BellOptions {
 /** The bell of the technician interface: left of the global search, else bottom right. */
 export class Bell {
   readonly root: HTMLElement;
+  /** In GLPI's header (false: floating, bottom right). */
+  readonly docked: boolean;
   private readonly o: Required<BellOptions>;
   private tab: Tab;
   private readonly badge: HTMLElement;
@@ -243,7 +246,8 @@ export class Bell {
       ),
     );
     this.root = h("div", { class: "glpi-rt-bell" }, button, this.panel);
-    if (!dock(doc, this.root)) {
+    this.docked = dock(doc, this.root);
+    if (!this.docked) {
       // No GLPI header (popups, pages without GLPI's layout): floating, bottom right.
       this.root.replaceChildren(this.panel, button);
       if (storage("glpi-rt-bell-min") === "1") this.root.classList.add("is-minimized");
@@ -426,9 +430,9 @@ export class Bell {
  * the header. Returns false when there is no GLPI header (popups).
  */
 export function dock(doc: Document, bell: HTMLElement): boolean {
-  for (const selector of ["body > div.page > header > div", "body > div.page > div.secondary-bar > div"]) {
+  for (const selector of [SEL.headerBar, SEL.secondaryBar]) {
     const bar = doc.querySelector(selector);
-    const form = bar?.querySelector("form[role=search]");
+    const form = bar?.querySelector(SEL.search);
     if (!bar || !form) continue;
     let search: Element = form;
     while (search.parentElement && search.parentElement !== bar) search = search.parentElement;
@@ -447,8 +451,8 @@ export function dock(doc: Document, bell: HTMLElement): boolean {
   // the right goes to the bell, or the space would be split between the two. The
   // horizontal layout has two user menus, for small screens (before the menu) and large
   // ones (at the end): the one shown when the page loads.
-  const bar = doc.querySelector("body > div.page > header > div");
-  const users = bar ? Array.from(bar.children).filter((c) => c.querySelector(".user-menu")) : [];
+  const bar = doc.querySelector(SEL.headerBar);
+  const users = bar ? Array.from(bar.children).filter((c) => c.querySelector(SEL.userMenu)) : [];
   const style = doc.defaultView?.getComputedStyle?.bind(doc.defaultView);
   const user = users.filter((c) => !style || style(c).display !== "none").pop() ?? users.pop();
   if (!bar || !user) return false;
