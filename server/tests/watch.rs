@@ -151,8 +151,12 @@ async fn a_list_is_told_its_items_changed_and_nothing_more() {
     assert_eq!(next_non_presence(&mut b).await, None, "followup: nothing");
 
     // An approval's visibility needs more than `read`: the list is not told either.
-    publish(&vk, json!({"room":"Ticket:5","by":by,"events":[{"kind":"validation.add",
-        "item":{"type":"TicketValidation","id":6},"vis":{"right":"validation","uids":[10]}}]})).await;
+    publish(
+        &vk,
+        json!({"room":"Ticket:5","by":by,"events":[{"kind":"validation.add",
+        "item":{"type":"TicketValidation","id":6},"vis":{"right":"validation","uids":[10]}}]}),
+    )
+    .await;
     assert_eq!(next_non_presence(&mut b).await, None, "validation: nothing");
 
     // Rights on the item may be gone: nothing either.

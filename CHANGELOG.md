@@ -19,6 +19,11 @@ other changes are to the examples, for new installs: compare yours with them.
   Readers whose profile cannot view approvals no longer receive `validation.*` events (and
   list pages are no longer notified of them). Grants written before the upgrade lack
   `see_validation` and fail closed until refreshed.
+- Recovery AJAX calls to GLPI after a server or Valkey restart (`resync` / reconnection
+  bell reloads on `ajax/inbox.php`, `regrant` on `ajax/grant.php`, session refreshes on
+  `ajax/session.php`) are spread with bounded random jitter (up to 5 s for the bell, up
+  to 3 s for regrant and session refresh) so thousands of tabs do not hit PHP-FPM and
+  MariaDB at once. Initial page load and live notifications are not delayed.
 - A tab whose own connection dropped (network, server restart) now says so once
   reconnected: items show "Live updates were interrupted: ... may have changed" with
   *Refresh*, lists are marked, the bell reloads, as when the server loses messages.
@@ -82,6 +87,8 @@ other changes are to the examples, for new installs: compare yours with them.
   *Refresh*, and the bell reloads. Protocol: new server message `resync`.
 - Configuration (optional): `[valkey] pubsub_buffer`, messages waiting for the server
   before the oldest are lost (4096; it was fred's default of 32).
+- Docs: `docs/configuration.md` now includes a Role × Object type feature matrix
+  (linked from `README.md`).
 - Docs: the README is now a short presentation; installing, upgrading, configuration and
   operations moved to docs/install.md, docs/configuration.md and docs/operations.md,
   building and testing to CONTRIBUTING.md, releases, packages and the CI's schedule to
