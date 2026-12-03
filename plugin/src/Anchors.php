@@ -85,11 +85,11 @@ final class Anchors
             $v = json_decode((string) $json, true);
             if (in_array($feature, self::FEATURES, true) && is_array($v) && is_array($v['missing'] ?? null)) {
                 $out[(string) $feature] = [
-                    'missing' => array_values(array_map('strval', $v['missing'])),
-                    'page'    => (string) ($v['page'] ?? ''),
-                    'glpi'    => (string) ($v['glpi'] ?? ''),
-                    'plugin'  => (string) ($v['plugin'] ?? ''),
-                    'at'      => (int) ($v['at'] ?? 0),
+                    'missing' => array_values(array_map(self::text(...), $v['missing'])),
+                    'page'    => self::text($v['page'] ?? ''),
+                    'glpi'    => self::text($v['glpi'] ?? ''),
+                    'plugin'  => self::text($v['plugin'] ?? ''),
+                    'at'      => is_int($v['at'] ?? null) ? $v['at'] : 0,
                 ];
             }
         }
@@ -108,6 +108,12 @@ final class Anchors
         if (self::$glpiVersion !== null) {
             return self::$glpiVersion;
         }
-        return defined('GLPI_VERSION') ? (string) GLPI_VERSION : '';
+        return defined('GLPI_VERSION') ? self::text(constant('GLPI_VERSION')) : '';
+    }
+
+    /** A stored value as text: what is not a scalar (a report written by hand) is empty. */
+    private static function text(mixed $v): string
+    {
+        return is_scalar($v) ? (string) $v : '';
     }
 }
