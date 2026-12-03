@@ -7,6 +7,12 @@ Server and plugin share one version number. Upgrades never change your configura
 
 Nothing to edit.
 
+- The server is published as packages too (.deb for Debian and Ubuntu, .rpm for RHEL and
+  its derivatives; x86_64 and aarch64): binary, unit, system user, and a configuration
+  created from the example only when there is none. They change nothing of a manual
+  installation (its configuration, unit and binary stay; the installation says so), and
+  `deploy/install.sh` leaves a packaged server to its package (new setting `SERVER`,
+  `auto` by default). docs/install.md, "With packages".
 - Upgrades start from 0.9.1: `deploy/install.sh` refuses to upgrade an older version and
   says to install 0.9.1 first (whose upgrade brings older versions up to date). The
   migrations of earlier versions (item types of 0.3.0, avatars of sessions opened before

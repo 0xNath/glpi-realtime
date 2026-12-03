@@ -47,6 +47,7 @@ with the checks of step 6 (errors are expected on a first install, before steps 
 | `GLPI_USER` | owner of `$GLPI_DIR/files` | user running GLPI's console |
 | `SERVICE` | `glpi-realtime` | systemd unit restarted (`""`: none) |
 | `SKIP_PLUGIN_UPGRADE` | `0` | `1`: copy the plugin files only, without GLPI's plugin install/upgrade (and without the checks) |
+| `SERVER` | `auto` | the server binary: installed unless a distribution package provides it ([packages](#with-packages-deb-rpm)); `1` always, `0` never |
 | `CHECK` | `1` | `0`: skip the final checks |
 
 ## 3. Server: user, configuration, service (once)
@@ -155,9 +156,52 @@ build provenance attestation). [`deploy/examples/compose.yaml`](../deploy/exampl
 runs GLPI's official image with it, Valkey, MariaDB and Caddy (HTTPS, `/ws` to the server,
 [`Caddyfile.example`](../deploy/examples/Caddyfile.example)); its header lists the steps.
 
+## With packages (.deb, .rpm)
+
+Each release also publishes the server as packages for Debian, Ubuntu, RHEL and their
+derivatives (x86_64 and aarch64): `glpi-realtime_<version>_amd64.deb`,
+`glpi-realtime-<version>-1.x86_64.rpm` and their `arm64` / `aarch64` versions, in
+`SHA256SUMS` and with a provenance attestation like the archives. They replace step 3; the
+plugin, Valkey and the web server (steps 2, 4 to 6) stay the same.
+
+```bash
+sudo apt install ./glpi-realtime_<version>_amd64.deb        # or: sudo dnf install ./glpi-realtime-<version>-1.x86_64.rpm
+```
+
+The package installs `/usr/bin/glpi-realtime`, its unit
+(`/usr/lib/systemd/system/glpi-realtime.service`), its system user (`sysusers.d`), the
+examples and docs under `/usr/share/doc/glpi-realtime/`, and creates
+`/etc/glpi-realtime/config.toml` from the example **only when there is none**. It never
+starts the server on installation (the configuration must be adapted first) and restarts
+it on upgrade if it runs. Then:
+
+1. Adapt `/etc/glpi-realtime/config.toml` (`allowed_origins`, `listen.group`, `[valkey]`)
+   and check it: `glpi-realtime --config /etc/glpi-realtime/config.toml --check`.
+2. Give the server its groups without editing the package's unit, with a drop-in
+   (`sudo systemctl edit glpi-realtime`):
+
+   ```ini
+   [Service]
+   SupplementaryGroups=www-data valkey
+   ```
+
+   The web server's group (`listen.group`) and Valkey's socket group, as in step 3.
+3. `sudo systemctl enable --now glpi-realtime`.
+
+The plugin: step 2 as usual. `deploy/install.sh` sees that a package provides the server
+(`SERVER=auto`) and installs the plugin only.
+
+Over a manual installation, the package changes nothing you set up: your configuration
+stays, and so does a unit in `/etc/systemd/system/` (it overrides the package's, and may
+still start `/usr/local/bin/glpi-realtime`); the installation says so. To switch to the
+package's: remove `/etc/systemd/system/glpi-realtime.service` and
+`/usr/local/bin/glpi-realtime`, then `systemctl daemon-reload` and restart the service.
+Removing the package keeps `/etc/glpi-realtime` and the user.
+
 ## Upgrading
 
-Download the new release (step 1) and run step 2 again. Configuration is never changed
+Download the new release (step 1) and run step 2 again (with packages: install the new
+package too). Configuration is never changed
 by an upgrade; [CHANGELOG.md](../CHANGELOG.md) says when you have to edit it (`install.sh`
 prints those notes).
 

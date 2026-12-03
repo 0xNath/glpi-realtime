@@ -1,0 +1,62 @@
+# Distribution packages of the server (.deb, .rpm), built by scripts/package.sh with nfpm.
+# The package installs what a package may: the binary, its systemd unit, its system user, a
+# default configuration created only when there is none. It never touches the web server,
+# Valkey, nor an existing configuration or unit (docs/install.md, "With packages").
+name: glpi-realtime
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+section: net
+priority: optional
+maintainer: glpi-realtime contributors
+description: |-
+  Real-time layer for GLPI 11 and 12: WebSocket server.
+  Presence, a single editor, live timeline and notifications for GLPI. Needs the GLPI
+  plugin "realtime", Valkey (or Redis) and a web server proxying /ws to it.
+vendor: glpi-realtime
+homepage: https://github.com/0xNath/glpi-realtime
+license: GPL-3.0-or-later
+
+overrides:
+  deb:
+    suggests:
+      - valkey-server | redis-server
+  rpm:
+    suggests:
+      - valkey
+
+contents:
+  - src: ${BIN}
+    dst: /usr/bin/glpi-realtime
+    file_info:
+      mode: 0755
+  - src: ${BUILD}/glpi-realtime.service
+    dst: /usr/lib/systemd/system/glpi-realtime.service
+    file_info:
+      mode: 0644
+  - src: deploy/examples/sysusers.conf
+    dst: /usr/lib/sysusers.d/glpi-realtime.conf
+    file_info:
+      mode: 0644
+  # Copied to /etc/glpi-realtime/config.toml by the post-install script when there is none:
+  # not a configuration file of the package, so that an existing one is never touched.
+  - src: deploy/examples/config.toml.example
+    dst: /usr/share/glpi-realtime/config.toml.example
+    file_info:
+      mode: 0644
+  - src: deploy/examples/
+    dst: /usr/share/doc/glpi-realtime/examples/
+    type: tree
+  - src: docs/
+    dst: /usr/share/doc/glpi-realtime/docs/
+    type: tree
+  - src: CHANGELOG.md
+    dst: /usr/share/doc/glpi-realtime/CHANGELOG.md
+  - src: README.md
+    dst: /usr/share/doc/glpi-realtime/README.md
+
+scripts:
+  preinstall: packaging/preinstall.sh
+  postinstall: packaging/postinstall.sh
+  preremove: packaging/preremove.sh
+  postremove: packaging/postremove.sh

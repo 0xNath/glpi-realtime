@@ -58,8 +58,8 @@ systemd, nginx or Apache httpd ≥ 2.4.47, and HTTPS, on Linux x86_64 or aarch64
 3. Check everything in **Setup > Plugins > Realtime**, or with
    `php bin/console plugins:realtime:check`.
 
-The steps are in [docs/install.md](docs/install.md), with a container setup and how to
-upgrade.
+The steps are in [docs/install.md](docs/install.md), with packages for Debian, Ubuntu and
+RHEL (.deb, .rpm), a container setup, and how to upgrade.
 
 ## Documentation
 
