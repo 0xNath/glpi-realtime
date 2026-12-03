@@ -19,6 +19,12 @@ other changes are to the examples, for new installs: compare yours with them.
   Readers whose profile cannot view approvals no longer receive `validation.*` events (and
   list pages are no longer notified of them). Grants written before the upgrade lack
   `see_validation` and fail closed until refreshed.
+- Docs: multi-instance and high-availability guidance in `docs/operations.md` (load
+  balancing without sticky sessions, per-instance limits and metrics, Sentinel failover
+  via a single primary endpoint, why Cluster is not supported), and a hardened
+  `deploy/examples/valkey-compose.yaml` example (referenced from `docs/install.md`) for
+  running Valkey 9.0 on a local unix socket on hosts whose distribution ships an older
+  Redis.
 - Recovery AJAX calls to GLPI after a server or Valkey restart (`resync` / reconnection
   bell reloads on `ajax/inbox.php`, `regrant` on `ajax/grant.php`, session refreshes on
   `ajax/session.php`) are spread with bounded random jitter (up to 5 s for the bell, up
