@@ -13,7 +13,10 @@ use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\Grants;
 use GlpiPlugin\Realtime\Inbox;
 use GlpiPlugin\Realtime\InboxBuffer;
+use GlpiPlugin\Realtime\RequestState;
+use GlpiPlugin\Realtime\RightsWatch;
 use GlpiPlugin\Realtime\SessionToken;
+use GlpiPlugin\Realtime\SolutionGuard;
 use GlpiPlugin\Realtime\Valkey;
 
 $r = test_valkey((string) ($argv[1] ?? '6379'));
@@ -206,5 +209,42 @@ check($r->sIsMember(Valkey::key('gi:Ticket:5'), $mine) === false, 'and unindexed
 $_SESSION['glpigroups'] = [8, 3, 3];
 SessionToken::ensure(7);
 check($r->hGet(SessionToken::sessionKey($mine), 'groups') === '[3,8]', 'session carries the user groups');
+
+// --- Per-request state reset -----------------------------------------------------------------
+Events::onUpdate(new Ticket(['id' => 5], ['status']));
+check(Events::pending() !== [], 'event buffered before reset');
+Events::reset();
+check(Events::pending() === [], 'Events::reset() clears pending events');
+
+RightsWatch::record(new Profile_User(['id' => 1, 'users_id' => 7, 'profiles_id' => 4]), 'add');
+check(RightsWatch::pending()['regrant'] === [7], 'regrant buffered before reset');
+RightsWatch::reset();
+check(RightsWatch::pending() === ['regrant' => [], 'revoke' => []], 'RightsWatch::reset() clears pending sets');
+
+$released = [];
+SolutionGuard::$counter = static fn(): int => 0;
+SolutionGuard::$mutex = static function (string $name, bool $take) use (&$released): bool {
+    if (!$take) {
+        $released[] = $name;
+    }
+    return true;
+};
+$sol = new ITILSolution(['itemtype' => 'Ticket', 'items_id' => 5]);
+$sol->input = ['itemtype' => 'Ticket', 'items_id' => 5];
+SolutionGuard::onPreAdd($sol);
+Events::onUpdate(new Ticket(['id' => 5], ['priority']));
+InboxBuffer::sync(7);
+RightsWatch::record(new User(['id' => 7, 'is_active' => 0], ['is_active']), 'update');
+RequestState::reset();
+check(
+    Events::pending() === []
+        && InboxBuffer::flush() === []
+        && RightsWatch::pending() === ['regrant' => [], 'revoke' => []]
+        && $released === ['glpi_rt_solution_Ticket_5']
+        && Valkey::$override === $r,
+    'RequestState::reset() clears all per-request buffers/locks while keeping test doubles'
+);
+SolutionGuard::$counter = null;
+SolutionGuard::$mutex = null;
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

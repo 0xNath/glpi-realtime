@@ -133,4 +133,11 @@ final class RightsWatch
     {
         return ['regrant' => array_keys(self::$regrant), 'revoke' => array_keys(self::$revoke)];
     }
+
+    /** Clears per-request pending regrant and revocation sets. */
+    public static function reset(): void
+    {
+        self::$regrant = [];
+        self::$revoke = [];
+    }
 }

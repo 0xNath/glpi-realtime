@@ -12,6 +12,7 @@ declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 
 use GlpiPlugin\Realtime\Grants;
+use GlpiPlugin\Realtime\RequestState;
 use GlpiPlugin\Realtime\SessionToken;
 use GlpiPlugin\Realtime\Settings;
 use GlpiPlugin\Realtime\Valkey;
@@ -114,8 +115,7 @@ register_shutdown_function(static function () use ($proc, $sock, $dir): void {
 $settings = ['valkey_socket' => $sock, 'valkey_db' => '3', 'valkey_username' => 'glpi-rt', 'valkey_timeout' => '0.5'];
 $use = static function (array $values): void {
     Config::$values = $values;
-    Settings::reset();
-    Valkey::reset();
+    RequestState::reset();
     Valkey::$override = null;
     $_SESSION = [];
     Toolbox::$logs = [];
