@@ -90,6 +90,15 @@ function reducedMotion(): void {
   document.head.appendChild(style);
 }
 
+/**
+ * The web server's location to the server: the plugin setting `ws_path`, which the plugin
+ * writes in every page's head (and as the session cookie's Path). "/ws" without it.
+ */
+export function wsPath(doc: Document): string {
+  const path = doc.querySelector<HTMLMetaElement>('meta[name="glpi-realtime-ws-path"]')?.content ?? "";
+  return /^\/[A-Za-z0-9_/.-]*$/.test(path) ? path : "/ws";
+}
+
 function boot(): void {
   if (window.glpiRealtime || !("WebSocket" in window)) return;
   reducedMotion();
@@ -97,7 +106,7 @@ function boot(): void {
   const debug = localStorage?.getItem?.("glpi-realtime-debug") === "1" ? console.debug.bind(console) : undefined;
   const rootDoc: string = (window as any).CFG_GLPI?.root_doc ?? "";
   const client = new RealtimeClient({
-    url: `${scheme}//${location.host}/ws`,
+    url: `${scheme}//${location.host}${wsPath(document)}`,
     ...(debug ? { debug } : {}),
     // Rights on the item may have changed: GLPI recomputes our grant (or removes it).
     regrant: (room) => {

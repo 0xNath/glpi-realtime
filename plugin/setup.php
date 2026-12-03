@@ -91,6 +91,13 @@ function plugin_init_realtime(): void
         // Users whose profile lacks the right (Access) get no script: GLPI as without us.
         if (!Access::allowed()) {
             unset($PLUGIN_HOOKS[Hooks::ADD_JAVASCRIPT]['realtime']);
+        } else {
+            // Where the client opens its WebSocket: the setting that is also the session
+            // cookie's Path (SessionToken), so that the browser sends the cookie there.
+            $PLUGIN_HOOKS[Hooks::ADD_HEADER_TAG]['realtime'] = [[
+                'tag'        => 'meta',
+                'properties' => ['name' => 'glpi-realtime-ws-path', 'content' => Settings::get('ws_path')],
+            ]];
         }
 
         // Session token: issued, slid and revoked on regular GLPI requests (no extra request).
