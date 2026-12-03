@@ -224,6 +224,10 @@ test("parseList: what ajax/inbox.php answers, checked before the bell draws it",
   assert.deepEqual(parseList(JSON.parse(JSON.stringify(ok))), ok);
   // PHP encodes an empty associative array as [].
   assert.deepEqual(parseList({ ...ok, items: [], objects: [], users: [], counts: [] }), { ...ok, items: [], objects: {}, users: {}, counts: {} });
+  // ... and one keyed 0, 1...: the users of a list whose only author is GLPI (uid 0, the
+  // unassigned tickets a technician sees) come as [""].
+  assert.deepEqual(parseList({ ...ok, users: [""] })?.users, { "0": "" });
+  assert.deepEqual(parseList({ ...ok, users: ["", "Alice"] })?.users, { "0": "", "1": "Alice" });
   assert.equal(parseList({ enabled: false }), null, "the bell disabled");
   assert.equal(parseList({ ...ok, preferences: undefined }), null);
   assert.equal(parseList({ ...ok, preferences: { ...prefs, update_message_style: "loud" } }), null);

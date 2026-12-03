@@ -447,10 +447,13 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** A PHP associative array (an object, or `[]` when empty), its values parsed; invalid ones left out. */
+/**
+ * A PHP associative array, its values parsed; invalid ones left out. json_encode() makes
+ * it a JSON array when its keys are 0, 1... (`[]` when empty, `[""]` for the users of a
+ * list whose only author is uid 0): the indexes are then the keys.
+ */
 function phpMap<V>(v: unknown, parse: (x: unknown) => V | null): Record<string, V> | null {
-  if (Array.isArray(v)) return v.length === 0 ? {} : null;
-  if (!isObject(v)) return null;
+  if (!Array.isArray(v) && !isObject(v)) return null;
   const out: Array<[string, V]> = [];
   for (const [k, x] of Object.entries(v)) {
     const parsed = parse(x);
