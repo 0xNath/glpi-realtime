@@ -15,6 +15,7 @@ test("GLPI's pages hold what every feature needs: nothing reported", async ({ br
   expect(await openItem(alice, "Ticket", ticket.id)).toBe(200);
   await waitForFrame(alice, (f) => f.t === "subscribed" && f.room === ticket.room, "subscribed");
   await expect(alice.page.locator(".itil-timeline")).toBeVisible();
+  await expect(alice.page.locator(`.glpi-rt-presence[data-room="${ticket.room}"]`)).toBeVisible();
   await expect(alice.page.locator(".glpi-rt-bell.is-docked")).toBeVisible();
   // The tickets list: rows read for presence and unread marks.
   await goto(alice.page, listUrl(ticket));
@@ -23,9 +24,9 @@ test("GLPI's pages hold what every feature needs: nothing reported", async ({ br
   if (computer.id) {
     expect(await openItem(alice, "Computer", computer.id)).toBe(200);
     await waitForFrame(alice, (f) => f.t === "subscribed" && f.room === computer.room, "subscribed");
+    // Drawn once the item's form arrived, which is when the page is checked.
+    await expect(alice.page.locator(`.glpi-rt-presence[data-room="${computer.room}"]`)).toBeVisible();
   }
-  // Checks run when GLPI's tabs arrive, after the page: give them a moment.
-  await alice.page.waitForTimeout(1_000);
   expect(reports, "features GLPI's pages broke (client/src/glpi.ts)").toEqual([]);
 
   // And the plugin's checks agree (disposable environment: GLPI's console).
