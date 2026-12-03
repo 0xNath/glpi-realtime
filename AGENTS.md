@@ -18,9 +18,12 @@ in progress left by the previous agent: read it next.
   Push with `git -c credential.helper= -c credential.helper='!gh auth git-credential' push -u origin <branch>`
   (do not touch git's configuration). CLAUDE.md names agent branches `claude/<topic>`;
   its rules about them (e.g. deleting them once merged) apply to your own prefix too.
-- Never without the maintainer: tags and releases, secrets, repository settings, deleting
-  unmerged branches, rewriting published history, force pushes, deploying to their
-  server (`sudo`), spending money, speaking publicly for the project.
+- Tags and releases: allowed once the release pull request is merged into `master` and
+  `master` CI is green — create and push `v<version>` with
+  `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin v<version>`.
+- Never without the maintainer: secrets, repository settings, deleting unmerged branches,
+  rewriting published history, force pushes, deploying to their server (`sudo`), spending
+  money, speaking publicly for the project.
 - Changes of defaults, of configuration users must edit, of upgrade behaviour or of the
   protocol: allowed, but say so in the pull request (decision and alternatives) and in
   CHANGELOG.md (a "Configuration:" paragraph when users must edit something).

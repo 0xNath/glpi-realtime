@@ -1,12 +1,13 @@
 ---
 name: release
-description: Prepare a glpi-realtime release (version bump, CHANGELOG, upgrade notes, full verification, review in a fresh session) up to the point where the maintainer pushes the tag. Use when asked to prepare, cut or check a release.
+description: Prepare and publish a glpi-realtime release (version bump, CHANGELOG, upgrade notes, full verification, review in a fresh session, and tagging v<version> once the release PR is merged and master CI is green). Use when asked to prepare, cut or check a release.
 ---
 
 # Preparing a release
 
-The maintainer pushes and tags; this prepares everything before that, and reports what
-was verified with the actual outputs. Stop and ask when a step fails or a decision is
+Prepare everything for the release, report what was verified with the actual outputs,
+and once the release pull request is merged into `master` and `master` CI is green,
+create and push the `v<version>` tag. Stop and ask when a step fails or a decision is
 needed (e.g. whether a change is breaking).
 
 ## 1. What changed
@@ -58,16 +59,18 @@ new Claude Code session, on `<previous>..HEAD`:
 
 Fix what they find (with a test that fails before the fix), then verify again.
 
-## 5. Hand over
+## 5. Publish tag
 
-Commit when the maintainer asks, then give them:
+Open the release pull request and wait for it to merge into `master` and for `master` CI
+to be green. Once `master` CI is green, create and push the release tag directly:
 
 ```bash
-git push origin master
-# once the CI is green:
-git tag v<version> && git push origin v<version>
+git fetch origin
+git tag v<version> origin/master
+git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin v<version>
 ```
 
-The tag publishes the archives (x86_64, aarch64), the image and their attestations, then
-the `release-check` job installs the published archive and runs the end-to-end tests:
-it must pass before announcing the release.
+Watch the triggered tag workflow (e.g. `gh run watch`) until it finishes. The tag
+publishes the archives (x86_64, aarch64), the image and their attestations, then the
+`release-check` job installs the published archive and runs the end-to-end tests: it
+must pass before announcing the release.
