@@ -9,7 +9,7 @@
 //!   of tabs), only when it changes. A joining connection always gets it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::Message;
@@ -74,6 +74,7 @@ struct Changed {
     from: String,
 }
 
+#[derive(Default)]
 struct LocalRoom {
     members: HashMap<Uuid, mpsc::Sender<Message>>,
     /// Connections that only look at the list (search results): they receive the list but
@@ -85,13 +86,8 @@ struct LocalRoom {
 }
 
 impl LocalRoom {
-    fn new() -> Self {
-        Self {
-            members: HashMap::new(),
-            watchers: HashMap::new(),
-            last_sent: None,
-            refresh_lock: Arc::default(),
-        }
+    fn is_empty(&self) -> bool {
+        self.members.is_empty() && self.watchers.is_empty()
     }
 }
 
@@ -149,60 +145,45 @@ impl Presence {
         })
     }
 
+    fn rooms(&self) -> MutexGuard<'_, HashMap<Room, LocalRoom>> {
+        self.rooms.lock().expect("presence poisoned")
+    }
+
     pub async fn join(&self, room: &Room, conn: Uuid, entry: Entry, tx: mpsc::Sender<Message>) {
-        {
-            let mut rooms = self.rooms.lock().expect("presence poisoned");
-            rooms
-                .entry(room.clone())
-                .or_insert_with(LocalRoom::new)
-                .members
-                .insert(conn, tx);
-        }
-        let json = serde_json::to_string(&entry).expect("entry serializes");
-        if let Err(e) = self
-            .store
-            .presence_set(room, &conn.to_string(), &json, self.ttl_secs)
-            .await
-        {
-            warn!(error = %e, %room, "presence: cannot record join");
-        }
+        self.rooms()
+            .entry(room.clone())
+            .or_default()
+            .members
+            .insert(conn, tx);
+        self.record(room, conn, &entry).await;
         self.announce(room).await;
         self.refresh(room, Some(conn)).await;
     }
 
     /// Replaces the entry of a connection already in the room (activity change).
     pub async fn update(&self, room: &Room, conn: Uuid, entry: Entry) {
-        if !self.has_room(room) {
+        if !self.has_room(room) || !self.record(room, conn, &entry).await {
             return;
-        }
-        let json = serde_json::to_string(&entry).expect("entry serializes");
-        if let Err(e) = self
-            .store
-            .presence_set(room, &conn.to_string(), &json, self.ttl_secs)
-            .await
-        {
-            return warn!(error = %e, %room, "presence: cannot record update");
         }
         self.announce(room).await;
         self.refresh(room, None).await;
     }
 
+    /// Writes this connection's entry, with the field TTL the heartbeat renews.
+    async fn record(&self, room: &Room, conn: Uuid, entry: &Entry) -> bool {
+        let json = serde_json::to_string(entry).expect("entry serializes");
+        let res = self
+            .store
+            .presence_set(room, &conn.to_string(), &json, self.ttl_secs)
+            .await;
+        if let Err(e) = &res {
+            warn!(error = %e, %room, "presence: cannot record entry");
+        }
+        res.is_ok()
+    }
+
     pub async fn leave(&self, room: &Room, conn: Uuid) {
-        let still_local = {
-            let mut rooms = self.rooms.lock().expect("presence poisoned");
-            match rooms.get_mut(room) {
-                Some(r) => {
-                    r.members.remove(&conn);
-                    if r.members.is_empty() && r.watchers.is_empty() {
-                        rooms.remove(room);
-                        false
-                    } else {
-                        true
-                    }
-                }
-                None => false,
-            }
-        };
+        let still_local = self.remove(room, |r| r.members.remove(&conn));
         if let Err(e) = self.store.presence_del(room, &conn.to_string()).await {
             warn!(error = %e, %room, "presence: cannot record leave");
         }
@@ -214,24 +195,31 @@ impl Presence {
 
     /// Follows a room's list without being in it (list pages). The current list is sent.
     pub async fn watch(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Message>) {
-        self.rooms
-            .lock()
-            .expect("presence poisoned")
+        self.rooms()
             .entry(room.clone())
-            .or_insert_with(LocalRoom::new)
+            .or_default()
             .watchers
             .insert(conn, tx);
         self.refresh(room, Some(conn)).await;
     }
 
     pub fn unwatch(&self, room: &Room, conn: Uuid) {
-        let mut rooms = self.rooms.lock().expect("presence poisoned");
-        if let Some(r) = rooms.get_mut(room) {
-            r.watchers.remove(&conn);
-            if r.members.is_empty() && r.watchers.is_empty() {
-                rooms.remove(room);
-            }
+        self.remove(room, |r| r.watchers.remove(&conn));
+    }
+
+    /// Removes a connection with `remove`, then the room once nobody here follows it.
+    /// Whether the room is still followed locally.
+    fn remove<T>(&self, room: &Room, remove: impl FnOnce(&mut LocalRoom) -> T) -> bool {
+        let mut rooms = self.rooms();
+        let Some(r) = rooms.get_mut(room) else {
+            return false;
+        };
+        remove(r);
+        if r.is_empty() {
+            rooms.remove(room);
+            return false;
         }
+        true
     }
 
     async fn announce(&self, room: &Room) {
@@ -253,8 +241,7 @@ impl Presence {
     /// (and to `force` in any case).
     pub async fn refresh(&self, room: &Room, force: Option<Uuid>) {
         let lock = {
-            let rooms = self.rooms.lock().expect("presence poisoned");
-            match rooms.get(room) {
+            match self.rooms().get(room) {
                 Some(r) => Arc::clone(&r.refresh_lock),
                 None => return,
             }
@@ -271,7 +258,7 @@ impl Presence {
         );
 
         let targets: Vec<(Uuid, mpsc::Sender<Message>)> = {
-            let mut rooms = self.rooms.lock().expect("presence poisoned");
+            let mut rooms = self.rooms();
             let Some(r) = rooms.get_mut(room) else { return };
             let changed = r.last_sent.as_ref() != Some(&users);
             if changed {
@@ -305,9 +292,9 @@ impl Presence {
         }
     }
 
+    /// Rooms followed here, with the connections that are in them.
     fn local_rooms(&self) -> Vec<(Room, Vec<String>)> {
-        let rooms = self.rooms.lock().expect("presence poisoned");
-        rooms
+        self.rooms()
             .iter()
             .map(|(room, r)| {
                 (
@@ -319,10 +306,7 @@ impl Presence {
     }
 
     fn has_room(&self, room: &Room) -> bool {
-        self.rooms
-            .lock()
-            .expect("presence poisoned")
-            .contains_key(room)
+        self.rooms().contains_key(room)
     }
 
     /// Keeps this instance's fields alive and notices entries that expired elsewhere.
@@ -355,30 +339,32 @@ impl Presence {
             return;
         };
         loop {
-            tokio::select! {
+            let text = tokio::select! {
                 _ = stop.changed() => break,
-                m = sub.recv() => {
-                    let text = match m {
-                        Received::Message(text) => text,
-                        // Changes may have been missed: every local room is read again.
-                        Received::Gap => {
-                            for (room, _) in self.local_rooms() {
-                                self.refresh(&room, None).await;
-                            }
-                            continue;
+                m = sub.recv() => match m {
+                    Received::Message(text) => text,
+                    // Changes may have been missed: every local room is read again.
+                    Received::Gap => {
+                        for (room, _) in self.local_rooms() {
+                            self.refresh(&room, None).await;
                         }
-                        Received::Closed => break,
-                    };
-                    let Ok(c) = serde_json::from_str::<Changed>(&text) else { continue };
-                    if c.from == self.instance {
                         continue;
                     }
-                    let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes) else { continue };
-                    if self.has_room(&room) {
-                        debug!(%room, "presence: remote change");
-                        self.refresh(&room, None).await;
-                    }
-                }
+                    Received::Closed => break,
+                },
+            };
+            let Ok(c) = serde_json::from_str::<Changed>(&text) else {
+                continue;
+            };
+            if c.from == self.instance {
+                continue;
+            }
+            let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes) else {
+                continue;
+            };
+            if self.has_room(&room) {
+                debug!(%room, "presence: remote change");
+                self.refresh(&room, None).await;
             }
         }
         sub.quit().await;
