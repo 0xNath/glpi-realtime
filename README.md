@@ -240,19 +240,11 @@ runs GLPI's official image with it, Valkey, MariaDB and Caddy (HTTPS, `/ws` to t
 ### Upgrading
 
 Download the new release (step 1) and run step 2 again. Configuration is never changed
-by an upgrade; [CHANGELOG.md](CHANGELOG.md) says when you have to edit it, e.g.:
+by an upgrade; [CHANGELOG.md](CHANGELOG.md) says when you have to edit it (`install.sh`
+prints those notes).
 
-- **0.9.0**: nothing to edit; the upgrade creates two tables. Shared reading of
-  notifications is set per entity (Administration > Entities > Realtime); not set, each
-  user chooses in the bell's preferences (off by default).
-- **0.8.0**: the server follows the item types enabled in GLPI: remove
-  `allowed_itemtypes` from `[security]` in `config.toml` (it now only restricts them),
-  then restart the server. Item types and the other plugin settings are changed in
-  Setup > Plugins > Realtime, "Settings".
-- **0.6.0**: projects, project tasks and assets get presence and a single editor; an
-  existing install keeps its item types (the checks list what is available): enable
-  them in the plugin's settings.
-- **0.3.0**: add `"Change", "Problem"` to `security.allowed_itemtypes` in `config.toml`.
+Upgrades start from 0.9.1: from an older version, install 0.9.1 first (its upgrade
+brings the older ones up to date), then this one. `install.sh` refuses otherwise.
 
 ## Build and test
 

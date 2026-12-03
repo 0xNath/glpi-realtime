@@ -20,11 +20,6 @@ function plugin_realtime_install(): bool
     if ($missing !== []) {
         Config::setConfigurationValues(Settings::CONTEXT, $missing);
     }
-    // 0.3.0: changes and problems get every feature, like tickets (unless an admin chose
-    // the list).
-    if (($current['enabled_itemtypes'] ?? null) === Settings::OLD_ITEMTYPES) {
-        Config::setConfigurationValues(Settings::CONTEXT, ['enabled_itemtypes' => Settings::DEFAULTS['enabled_itemtypes']]);
-    }
 
     // The right to use the plugin, given to every existing profile when it is created
     // (Access); later upgrades keep what administrators chose.

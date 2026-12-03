@@ -49,6 +49,16 @@ DEST="$PREFIX/bin/glpi-realtime"
 
 die() { echo "!! $*" >&2; exit 1; }
 
+# What is installed now (empty: first install), and what this installs.
+version_of() { sed -n "s/.*define('PLUGIN_REALTIME_VERSION', '\([^']*\)').*/\1/p" "$1" 2>/dev/null || true; }
+OLD_VERSION=$(version_of "$GLPI_DIR/plugins/realtime/setup.php")
+NEW_VERSION=$(version_of "$ROOT/plugin/setup.php")
+# Oldest version this one upgrades: older ones go through it first (README, "Upgrading").
+UPGRADE_FROM=0.9.1
+if [[ -n "$OLD_VERSION" && "$(printf '%s\n' "$OLD_VERSION" "$UPGRADE_FROM" | sort -V | head -n1)" != "$UPGRADE_FROM" ]]; then
+    die "glpi-realtime $OLD_VERSION is installed: upgrade to $UPGRADE_FROM first, then to $NEW_VERSION (README, \"Upgrading\")"
+fi
+
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
 [[ -x "$BIN" ]] || die "missing $BIN: run 'cargo build --release' in server/ first"
 [[ -f "$ROOT/plugin/public/realtime.js" ]] || die "missing client bundle: run 'npm run build' in client/ first"
@@ -61,10 +71,6 @@ if [[ -d "$ROOT/client/src" ]] && [[ -n "$(find "$ROOT/client/src" -newer "$ROOT
     die "plugin/public/realtime.js is older than client/src: run 'npm run build' in client/ first"
 fi
 
-# What is installed now (empty: first install), and what this installs.
-version_of() { sed -n "s/.*define('PLUGIN_REALTIME_VERSION', '\([^']*\)').*/\1/p" "$1" 2>/dev/null || true; }
-OLD_VERSION=$(version_of "$GLPI_DIR/plugins/realtime/setup.php")
-NEW_VERSION=$(version_of "$ROOT/plugin/setup.php")
 TODO=() # what is left for the user to do, said at the end
 
 # --- Server binary ----------------------------------------------------------------------

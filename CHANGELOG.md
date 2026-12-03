@@ -7,6 +7,10 @@ Server and plugin share one version number. Upgrades never change your configura
 
 Nothing to edit.
 
+- Upgrades start from 0.9.1: `deploy/install.sh` refuses to upgrade an older version and
+  says to install 0.9.1 first (whose upgrade brings older versions up to date). The
+  migrations of earlier versions (item types of 0.3.0, avatars of sessions opened before
+  they existed) are gone. README, "Upgrading".
 - Shared drafts no longer reach requesters. A followup or task draft is only shared with,
   and followed by, those who may see private answers, whatever its "Private" box says:
   the box is often ticked after the text is typed, and what had been pushed live could

@@ -58,12 +58,6 @@ final class SessionToken
                 }
                 return $ok;
             }, null);
-            if ($alive === true && !isset($state['avatar'])) {
-                // Session opened before avatars existed: add it once.
-                $avatar = json_encode(self::avatar($uid));
-                Valkey::run(fn(Redis $r) => $r->hSet(self::sessionKey($state['hash']), 'avatar', $avatar));
-                $_SESSION[self::SESSION_KEY]['avatar'] = true;
-            }
             $facts = self::facts($uid);
             if ($alive === true && ($state['facts'] ?? null) !== $facts) {
                 // New session, or GLPI changed the user's groups, interface or entity.
@@ -104,7 +98,7 @@ final class SessionToken
             return;
         }
 
-        $_SESSION[self::SESSION_KEY] = ['uid' => $uid, 'hash' => $hash, 'avatar' => true, 'facts' => $facts];
+        $_SESSION[self::SESSION_KEY] = ['uid' => $uid, 'hash' => $hash, 'facts' => $facts];
         $options = [
             'expires'  => 0,
             'path'     => Settings::get('ws_path'),
