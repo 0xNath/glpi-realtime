@@ -1,4 +1,4 @@
-import { expect, login, test } from "./helpers.ts";
+import { expect, glpiConsole, login, test } from "./helpers.ts";
 
 // The plugin's settings, for every page: no other test runs meanwhile.
 test.use({ exclusive: true });
@@ -27,4 +27,22 @@ test("the plugin's settings are changed from GLPI, checked before saving", async
   await bob.page.locator("#glpi-rt-settings input[name='itemtypes[]'][value='Software']").setChecked(wasChecked);
   await Promise.all([bob.page.waitForEvent("load"), bob.page.locator("#glpi-rt-settings").getByRole("button", { name: /^(save|enregistrer)$/i }).click()]);
   await expect(bob.page.locator("#glpi-rt-browser-checks tr").nth(1)).toContainText(/connected|connecté/i, { timeout: 15_000 });
+});
+
+test("the WebSocket goes to the plugin setting ws_path, where the session cookie is sent", async ({ browser }) => {
+  test.skip(!glpiConsole, "changes a setting through GLPI's console (disposable environment only)");
+  const set = (v: string) => glpiConsole!("config:set", "--context=plugin:realtime", "ws_path", v);
+  await set("/rt-elsewhere");
+  try {
+    // A new session: its token's cookie is issued with the setting as its Path.
+    const alice = await login(browser, "alice", { fresh: true });
+    const opened = alice.page.waitForEvent("websocket");
+    await alice.page.goto("/front/central.php");
+    await expect(alice.page.locator('meta[name="glpi-realtime-ws-path"]')).toHaveAttribute("content", "/rt-elsewhere");
+    expect(new URL((await opened).url()).pathname).toBe("/rt-elsewhere");
+    const cookie = (await alice.context.cookies()).find((c) => c.name === "glpi_rt");
+    expect(cookie?.path).toBe("/rt-elsewhere");
+  } finally {
+    await set("/ws");
+  }
 });
