@@ -33,10 +33,14 @@ sed -e 's|/usr/local/bin/glpi-realtime|/usr/bin/glpi-realtime|g' \
 ! grep -q '^SupplementaryGroups=' "$BUILD/glpi-realtime.service" || { echo "!! unit: groups left" >&2; exit 1; }
 grep -q '^ExecStart=/usr/bin/glpi-realtime ' "$BUILD/glpi-realtime.service" || { echo "!! unit: no ExecStart" >&2; exit 1; }
 
+# nfpm expands no variable in file paths: the configuration, with its values.
+sed -e "s|\${NFPM_ARCH}|$NFPM_ARCH|g" -e "s|\${VERSION}|$VERSION|g" -e "s|\${BIN}|$BIN|g" -e "s|\${BUILD}|$BUILD|g" \
+    "$ROOT/packaging/nfpm.yaml" > "$BUILD/nfpm.yaml"
+! grep -q '\${' "$BUILD/nfpm.yaml" || { echo "!! packaging/nfpm.yaml: a variable left" >&2; exit 1; }
+
 mkdir -p "$ROOT/dist"
 cd "$ROOT"
 for packager in deb rpm; do
-    VERSION="$VERSION" NFPM_ARCH="$NFPM_ARCH" BIN="$BIN" BUILD="$BUILD" \
-        $NFPM package --config packaging/nfpm.yaml --packager "$packager" --target dist/
+    $NFPM package --config "$BUILD/nfpm.yaml" --packager "$packager" --target dist/
 done
 ls -l dist/*.deb dist/*.rpm

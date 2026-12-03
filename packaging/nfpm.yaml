@@ -1,4 +1,5 @@
-# Distribution packages of the server (.deb, .rpm), built by scripts/package.sh with nfpm.
+# Distribution packages of the server (.deb, .rpm), built by scripts/package.sh with nfpm,
+# which substitutes the variables below (nfpm itself expands none in file paths).
 # The package installs what a package may: the binary, its systemd unit, its system user, a
 # default configuration created only when there is none. It never touches the web server,
 # Valkey, nor an existing configuration or unit (docs/install.md, "With packages").
