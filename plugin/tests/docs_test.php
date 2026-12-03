@@ -8,11 +8,11 @@
  * - server settings named in the docs (`[section] key`, `section.key`, GLPI_RT_SECTION__KEY)
  *   are in deploy/examples/config.toml.example (which a Rust test ties to the server's
  *   Config, both ways);
- * - plugin settings named with config:set exist, and the README names each of them;
+ * - plugin settings named with config:set exist, and docs/configuration.md names each of them;
  * - console commands named in the docs exist;
  * - metrics (rt_*) named in the docs, alerts and dashboard are the server's, and the
- *   README's table lists every one of them;
- * - deploy/install.sh's settings are in the README's table.
+ *   table of docs/operations.md lists every one of them;
+ * - deploy/install.sh's settings are in the table of docs/install.md.
  * php plugin/tests/docs_test.php
  */
 
@@ -27,6 +27,9 @@ $expect = static function (bool $ok, string $what) use (&$failures): void {
 };
 
 $readme = $read('README.md');
+$install = $read('docs/install.md');
+$configuration = $read('docs/configuration.md');
+$operations = $read('docs/operations.md');
 $trouble = $read('docs/troubleshooting.md');
 $security = $read('docs/security.md');
 $health = $read('plugin/src/Health.php');
@@ -35,7 +38,8 @@ $examples = '';
 foreach (glob("$root/deploy/examples/*") as $f) {
     $examples .= file_get_contents($f) . "\n";
 }
-$docs = ['README.md' => $readme, 'docs/troubleshooting.md' => $trouble, 'docs/security.md' => $security,
+$docs = ['README.md' => $readme, 'docs/install.md' => $install, 'docs/configuration.md' => $configuration,
+    'docs/operations.md' => $operations, 'CONTRIBUTING.md' => $read('CONTRIBUTING.md'), 'docs/troubleshooting.md' => $trouble, 'docs/security.md' => $security,
     'deploy/examples' => $examples, 'plugin/src/Health.php' => $health, 'plugin/front/config.php' => $configPage];
 
 // --- Checks: a troubleshooting row each, with the French name of fr_FR.po ---------------
@@ -94,7 +98,7 @@ preg_match_all("/'(\\w+)'\\s*=>/", $m[1] ?? '', $d);
 $plugin = $d[1];
 $expect(count($plugin) >= 9, count($plugin) . ' plugin settings read from Settings::DEFAULTS');
 foreach ($plugin as $p) {
-    $expect(str_contains($readme, "`$p`"), "README.md names the plugin setting $p");
+    $expect(str_contains($configuration, "`$p`"), "docs/configuration.md names the plugin setting $p");
 }
 foreach ($docs as $name => $text) {
     preg_match_all('/config:set\s+--context=plugin:realtime\s+(\w+)/', $text, $m);
@@ -131,7 +135,7 @@ preg_match_all('/metrics::(?:counter|gauge|histogram)!\(\s*"(rt_\w+)"/', $code, 
 $metrics = array_values(array_unique($m[1]));
 $expect(count($metrics) >= 10, count($metrics) . ' metrics found in server/src');
 foreach ($metrics as $metric) {
-    $expect(str_contains($readme, "`$metric`"), "README.md's table lists the metric $metric");
+    $expect(str_contains($operations, "`$metric`"), "docs/operations.md's table lists the metric $metric");
 }
 $docs['scripts/prometheus-rules.test.yml'] = $read('scripts/prometheus-rules.test.yml');
 foreach ($docs as $name => $text) {
@@ -140,22 +144,22 @@ foreach ($docs as $name => $text) {
         $expect(in_array($metric, $metrics, true), "$name: the metric $metric exists");
     }
 }
-// Handshake results: the README's list is what the handshake (server/src/ws/mod.rs) counts.
+// Handshake results: the list of docs/operations.md is what the handshake (server/src/ws/mod.rs) counts.
 preg_match_all('/reject\(StatusCode::\w+, "(\w+)"\)/', $read('server/src/ws/mod.rs'), $m);
 $results = [...array_unique($m[1]), 'ok'];
-preg_match('/`rt_handshakes_total` \| `result`: ([^|]+)\|/', $readme, $row);
+preg_match('/`rt_handshakes_total` \| `result`: ([^|]+)\|/', $operations, $row);
 preg_match_all('/`(\w+)`/', $row[1] ?? '', $listed);
 sort($results);
 $documented = $listed[1];
 sort($documented);
-$expect($results === $documented, 'README.md lists the handshake results ' . implode(', ', $results));
+$expect($results === $documented, 'docs/operations.md lists the handshake results ' . implode(', ', $results));
 
 // --- deploy/install.sh's settings ------------------------------------------------------
 preg_match('/# Settings \(environment variables\).*?\nset -euo/s', $read('deploy/install.sh'), $m);
 preg_match_all('/^#   ([A-Z_]+)=/m', $m[0] ?? '', $vars);
 $expect(count($vars[1]) >= 8, count($vars[1]) . ' settings read from deploy/install.sh');
 foreach ($vars[1] as $var) {
-    $expect(str_contains($readme, "| `$var` |"), "README.md's install table has $var");
+    $expect(str_contains($install, "| `$var` |"), "docs/install.md's install table has $var");
 }
 
 exit($failures === 0 ? 0 : 1);

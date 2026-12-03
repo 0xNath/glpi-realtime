@@ -10,7 +10,7 @@ Nothing to edit.
 - Upgrades start from 0.9.1: `deploy/install.sh` refuses to upgrade an older version and
   says to install 0.9.1 first (whose upgrade brings older versions up to date). The
   migrations of earlier versions (item types of 0.3.0, avatars of sessions opened before
-  they existed) are gone. README, "Upgrading".
+  they existed) are gone. docs/install.md, "Upgrading".
 - Shared drafts no longer reach requesters. A followup or task draft is only shared with,
   and followed by, those who may see private answers, whatever its "Private" box says:
   the box is often ticked after the text is typed, and what had been pushed live could
@@ -23,8 +23,8 @@ Nothing to edit.
   afterwards start without it. Without it, GLPI behaves for that user as without the
   plugin (no script, no WebSocket, no bell, no notification recorded for them, no single
   editor or "one solution at a time" on their saves); what they do still reaches the
-  others. A change applies to open sessions at their next request. README, "Who has the
-  plugin".
+  others. A change applies to open sessions at their next request. docs/configuration.md,
+  "Who has the plugin".
 - Changes are no longer lost silently when the server's link to Valkey is cut (Valkey
   restarted, network) or when it falls behind a burst (a mass update, a mail collector
   run): Valkey's pub/sub keeps nothing for an absent or slow subscriber, and these
@@ -36,7 +36,10 @@ Nothing to edit.
   *Refresh*, and the bell reloads. Protocol: new server message `resync`.
 - Configuration (optional): `[valkey] pubsub_buffer`, messages waiting for the server
   before the oldest are lost (4096; it was fred's default of 32).
-- Docs: the README lists every setting of `deploy/install.sh` and every plugin setting
+- Docs: the README is now a short presentation; installing, upgrading, configuration and
+  operations moved to docs/install.md, docs/configuration.md and docs/operations.md,
+  building and testing to CONTRIBUTING.md. The docs list every setting of
+  `deploy/install.sh` and every plugin setting
   (`valkey_timeout` included); troubleshooting covers the configuration page's browser
   check, HTTP 429 and 503 refused by the server itself, and when each check fails; the
   security model says how CSRF is checked on GLPI 11. Tests now catch docs that name a

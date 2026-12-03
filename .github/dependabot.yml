@@ -14,7 +14,7 @@ updates:
     schedule: { interval: weekly }
     cooldown: { default-days: 14 }
     ignore:
-      # Node's types follow the Node version the client is built with (22: CI, README).
+      # Node's types follow the Node version the client is built with (22: CI, CONTRIBUTING.md).
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
     groups:

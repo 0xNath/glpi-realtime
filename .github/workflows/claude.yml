@@ -78,7 +78,7 @@ jobs:
                installation, documentation.
             2. Installation or configuration problem (the checks' output, HTTP 401/403/404/
                429/502 on /ws, Valkey errors, nothing real-time in the browser): compare
-               with docs/troubleshooting.md and the README, and comment with the most
+               with docs/troubleshooting.md and docs/install.md, and comment with the most
                likely cause and the fix as documented, quoting the relevant check.
             3. Bug report without the version, GLPI's version or the checks' output
                (`php bin/console plugins:realtime:check --format=json`): ask for them, once.
@@ -136,7 +136,7 @@ jobs:
                the plugin's init must never throw (GLPI would deactivate it).
             3. Tests: a fix comes with a test that fails without it; browser-visible
                changes with end-to-end tests (e2e/).
-            4. Upgrades: configuration changes in CHANGELOG.md and the README's "Upgrading";
+            4. Upgrades: configuration changes in CHANGELOG.md ("Configuration" paragraph);
                the committed bundle and translations rebuilt.
             5. Dependencies and actions: exact versions, actions pinned to a SHA.
           claude_args: |

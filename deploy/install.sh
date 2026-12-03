@@ -4,7 +4,7 @@
 #
 # It never creates nor edits configuration: /etc/glpi-realtime/config.toml, the systemd
 # unit, the system user, the web server (vhost), PHP and Valkey are yours to set up once,
-# from deploy/examples/ (see README, "Install").
+# from deploy/examples/ (see docs/install.md).
 #
 # From the repository, build first, as your user:
 #   (cd server && cargo build --release) && (cd client && npm ci && npm run build)
@@ -53,10 +53,10 @@ die() { echo "!! $*" >&2; exit 1; }
 version_of() { sed -n "s/.*define('PLUGIN_REALTIME_VERSION', '\([^']*\)').*/\1/p" "$1" 2>/dev/null || true; }
 OLD_VERSION=$(version_of "$GLPI_DIR/plugins/realtime/setup.php")
 NEW_VERSION=$(version_of "$ROOT/plugin/setup.php")
-# Oldest version this one upgrades: older ones go through it first (README, "Upgrading").
+# Oldest version this one upgrades: older ones go through it first (docs/install.md, "Upgrading").
 UPGRADE_FROM=0.9.1
 if [[ -n "$OLD_VERSION" && "$(printf '%s\n' "$OLD_VERSION" "$UPGRADE_FROM" | sort -V | head -n1)" != "$UPGRADE_FROM" ]]; then
-    die "glpi-realtime $OLD_VERSION is installed: upgrade to $UPGRADE_FROM first, then to $NEW_VERSION (README, \"Upgrading\")"
+    die "glpi-realtime $OLD_VERSION is installed: upgrade to $UPGRADE_FROM first, then to $NEW_VERSION (docs/install.md, \"Upgrading\")"
 fi
 
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
@@ -79,10 +79,10 @@ install -d "$PREFIX/bin"
 install -m 755 "$BIN" "$DEST.new"
 if [[ -f "$CONFIG" ]]; then
     # The new binary must accept the existing configuration before it replaces the old one.
-    "$DEST.new" --config "$CONFIG" --check || { rm -f "$DEST.new"; die "$CONFIG is not valid for this version (see README)"; }
+    "$DEST.new" --config "$CONFIG" --check || { rm -f "$DEST.new"; die "$CONFIG is not valid for this version (see CHANGELOG.md)"; }
 else
     echo "   no $CONFIG yet"
-    TODO+=("Server configuration: copy deploy/examples/config.toml.example to $CONFIG and adapt it (README, \"Install\", step 3).")
+    TODO+=("Server configuration: copy deploy/examples/config.toml.example to $CONFIG and adapt it (docs/install.md, step 3).")
 fi
 mv "$DEST.new" "$DEST"
 
@@ -134,7 +134,7 @@ elif [[ -z "$SERVICE" ]]; then
     TODO+=("Restart the server yourself (SERVICE is empty).")
 else
     echo "   no systemd unit '$SERVICE'"
-    TODO+=("Service: install deploy/examples/glpi-realtime.service (and sysusers.conf for its user), then systemctl enable --now $SERVICE (README, \"Install\", step 3).")
+    TODO+=("Service: install deploy/examples/glpi-realtime.service (and sysusers.conf for its user), then systemctl enable --now $SERVICE (docs/install.md, step 3).")
 fi
 
 # --- Checks -------------------------------------------------------------------------------
@@ -147,7 +147,7 @@ if [[ "$SKIP_PLUGIN_UPGRADE" != 1 && "${CHECK:-1}" == 1 ]]; then
     runuser -u "$GLPI_USER" -- $PHP "$GLPI_DIR/bin/console" plugins:realtime:check || rc=$?
     # 1: warnings, 2: errors (Valkey, the web server, the server: what the checks say).
     if [[ $rc -ge 2 ]]; then
-        TODO+=("Fix the errors the checks reported above; Setup > Plugins > Realtime shows them too, with how to fix (README, \"Install\", steps 4 to 6).")
+        TODO+=("Fix the errors the checks reported above; Setup > Plugins > Realtime shows them too, with how to fix (docs/install.md, steps 4 to 6).")
     elif [[ $rc -eq 1 ]]; then
         TODO+=("Have a look at the warnings the checks reported above.")
     fi

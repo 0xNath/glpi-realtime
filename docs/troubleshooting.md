@@ -48,8 +48,8 @@ with the values of your installation.
 | Symptom | Cause | Fix |
 |---|---|---|
 | No bell, no presence bar | The plugin is not active, or PHP serves an old copy of it | Setup > Plugins: activate it. After an upgrade, see [below](#the-plugin-was-deactivated-after-an-upgrade). |
-| No bell, no presence bar for some users only | Their active profile lacks the right to use the plugin | Administration > Profiles > their profile > Realtime: tick "Use" (README, "Who has the plugin"). |
-| "Web server forwards /ws": HTTP 404 | The vhost has no `/ws` location: GLPI answers | Add it (README, "Web server"), reload the web server. |
+| No bell, no presence bar for some users only | Their active profile lacks the right to use the plugin | Administration > Profiles > their profile > Realtime: tick "Use" ([configuration](configuration.md#who-has-the-plugin)). |
+| "Web server forwards /ws": HTTP 404 | The vhost has no `/ws` location: GLPI answers | Add it ([install](install.md#5-web-server-once)), reload the web server. |
 | HTTP 502, 503 or 504 on `/ws` | The web server cannot reach the server's socket | `systemctl status glpi-realtime`. The socket is `0660`: the web server's user must be in `[listen] group` (Debian: `www-data`, RHEL: `nginx`/`apache`). |
 | HTTP 503 on `/ws` from the server itself (its log: `handshake rejected`, `unavailable` or `instance_full`) | The server cannot reach Valkey, or has `[limits] max_connections` open | See "Valkey" below; or raise `max_connections` (25 000 by default), or add an instance. |
 | "WebSocket upgrade": HTTP 400 | The proxy does not pass the upgrade | nginx: `proxy_http_version 1.1`, `proxy_set_header Upgrade $http_upgrade`, `proxy_set_header Connection "upgrade"`. Apache ≥ 2.4.47: `upgrade=websocket` on the `ProxyPass`. |
@@ -64,7 +64,7 @@ with the values of your installation.
 | Symptom | Cause | Fix |
 |---|---|---|
 | "Permission denied" on the socket | The user running PHP, or `glpi-realtime`, is not in the socket's group | Add both users to Valkey's socket group (`unixsocketperm 660`), restart PHP and the server. |
-| `NOAUTH` or `WRONGPASS` | ACL user or password differs between Valkey, `config.toml` and GLPI | Same user and password in the three places (README, "Valkey"). |
+| `NOAUTH` or `WRONGPASS` | ACL user or password differs between Valkey, `config.toml` and GLPI | Same user and password in the three places ([install](install.md#4-valkey-once)). |
 | "does not expire hash fields" | Valkey < 9.0 or Redis < 7.4 (no `HEXPIRE`) | Upgrade Valkey (or Redis). |
 | Logouts take up to 15 s to close WebSockets | Keyspace notifications are off | `notify-keyspace-events Kgx` in `valkey.conf`, and `[revocation] keyspace_events = true`. |
 
