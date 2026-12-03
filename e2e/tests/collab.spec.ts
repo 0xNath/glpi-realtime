@@ -151,7 +151,12 @@ test("a draft's HTML is sanitized when taken over: a writer's script never runs 
   // GLPI's editor (TinyMCE, DOMPurify) dropped what could run; nothing ran meanwhile.
   const taken = await content();
   expect(taken).not.toMatch(/onerror|<script|javascript:/i);
-  await bob.page.waitForTimeout(500);
+  // The same broken image, loaded by the test: once it failed, the editor's had too.
+  await bob.page.evaluate(() => new Promise((done) => {
+    const probe = new Image();
+    probe.onerror = probe.onload = () => done(null);
+    probe.src = "x";
+  }));
   expect(await bob.page.evaluate(() => (window as any).__rtPwned ?? null)).toBeNull();
   await closeAnswer(bob.page, "ITILFollowup");
 });
