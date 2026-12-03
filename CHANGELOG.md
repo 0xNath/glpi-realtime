@@ -7,6 +7,10 @@ Server and plugin share one version number. Upgrades never change your configura
 
 Nothing to edit.
 
+- Upgrades start from 0.9.1: `deploy/install.sh` refuses to upgrade an older version and
+  says to install 0.9.1 first (whose upgrade brings older versions up to date). The
+  migrations of earlier versions (item types of 0.3.0, avatars of sessions opened before
+  they existed) are gone. README, "Upgrading".
 - Who has the plugin is a profile right: Administration > Profiles > a profile >
   Realtime, "Use" (to try it on a few people first, for instance). The upgrade gives it
   to every existing profile, so nothing changes until you remove it; profiles created

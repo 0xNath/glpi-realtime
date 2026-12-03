@@ -80,12 +80,6 @@ check(SessionToken::avatar(7)['picture'] === '/pics/picture.png', 'initials disa
 Entity::$initials = true;
 check(SessionToken::avatar(12345) === [], 'unknown user: no avatar');
 
-// --- Sessions opened before avatars existed get one on their next request -----------
-$r->hDel(SessionToken::sessionKey($h3), 'avatar');
-unset($_SESSION['plugin_realtime']['avatar']);
-SessionToken::ensure(9);
-check(SessionToken::currentHash() === $h3 && $r->hExists(SessionToken::sessionKey($h3), 'avatar'), 'avatar added to an existing session');
-
 // --- Grants -------------------------------------------------------------------------
 $t = new Ticket();
 $t->fields['id'] = 42;
