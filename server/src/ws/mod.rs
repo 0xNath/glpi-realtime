@@ -44,8 +44,7 @@ struct HandshakeTimer(std::time::Instant);
 
 impl Drop for HandshakeTimer {
     fn drop(&mut self) {
-        metrics::histogram!("rt_handshake_duration_seconds")
-            .record(self.0.elapsed().as_secs_f64());
+        metrics::histogram!("rt_handshake_duration_seconds").record(self.0.elapsed().as_secs_f64());
     }
 }
 

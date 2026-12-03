@@ -155,7 +155,10 @@ impl Drafts {
     pub async fn get(&self, room: &Room, kind: Kind) -> Result<Option<Draft>, DraftError> {
         let raw: Option<String> = self
             .store
-            .with("draft", |c| async move { c.get(self.key(room, kind)).await })
+            .with(
+                "draft",
+                |c| async move { c.get(self.key(room, kind)).await },
+            )
             .await
             .map_err(|_| DraftError::Unavailable)?;
         Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))

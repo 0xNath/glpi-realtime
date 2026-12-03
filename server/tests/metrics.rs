@@ -44,7 +44,11 @@ async fn latency_histograms_appear_in_metrics_output() {
     assert_eq!(recv(&mut ws).await["t"], "hello");
 
     // Subscribe to a room -> Valkey grant + presence ops.
-    send(&mut ws, json!({"v": 1, "t": "sub", "id": 1, "room": "Ticket:42"})).await;
+    send(
+        &mut ws,
+        json!({"v": 1, "t": "sub", "id": 1, "room": "Ticket:42"}),
+    )
+    .await;
     assert_eq!(recv(&mut ws).await["t"], "subscribed");
 
     // Publish an item event batch -> rt_event_fanout_duration_seconds.

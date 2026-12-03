@@ -157,7 +157,10 @@ impl Locks {
     pub async fn holder(&self, room: &Room, scope: Scope) -> Result<Option<Holder>, LockError> {
         let raw: Option<String> = self
             .store
-            .with("lock", |c| async move { c.get(self.key(room, scope)).await })
+            .with(
+                "lock",
+                |c| async move { c.get(self.key(room, scope)).await },
+            )
             .await
             .map_err(|_| LockError::Unavailable)?;
         Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))

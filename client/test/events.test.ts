@@ -36,6 +36,7 @@ function setup(regrant?: (room: string) => Promise<unknown>) {
     setTimeout: () => 0,
     clearTimeout: () => {},
     random: () => 0.5,
+    regrantJitterMs: 0,
     ...(regrant ? { regrant } : {}),
   });
   const seen: Record<string, any>[] = [];
