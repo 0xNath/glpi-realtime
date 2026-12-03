@@ -86,6 +86,43 @@ test("reconnects with backoff and re-subscribes", () => {
   assert.equal(timers[2].ms, timers[0].ms, "attempts reset after a successful connection");
 });
 
+test("reconnected after a loss: resync once the rooms are subscribed again, not on the first connection", () => {
+  const { c, timers } = setup();
+  const resyncs: unknown[] = [];
+  c.on("resync", (m) => resyncs.push(m));
+  c.subscribe("Ticket:7");
+  c.subscribe("Ticket:8");
+  c.start();
+  FakeWs.all[0].serverCloses(1006); // refused before any hello: still the first connection
+  timers[0].fn();
+  FakeWs.all[1].serverSays(hello);
+  FakeWs.all[1].serverSays({ t: "subscribed", room: "Ticket:7", id: 1 });
+  FakeWs.all[1].serverSays({ t: "subscribed", room: "Ticket:8", id: 2 });
+  assert.equal(resyncs.length, 0, "the first connection missed nothing the page does not show");
+
+  FakeWs.all[1].serverCloses(1006); // network blip: what was published meanwhile is lost
+  timers[1].fn();
+  const ws = FakeWs.all[2];
+  ws.serverSays(hello);
+  const subs = ws.sent.filter((m) => m.t === "sub");
+  ws.serverSays({ t: "subscribed", room: subs[0].room, id: subs[0].id });
+  assert.equal(resyncs.length, 0, "not before every room is joined again (the banner marks joined rooms)");
+  assert.equal(c.isJoined(subs[1].room as string), false);
+  ws.serverSays({ t: "subscribed", room: subs[1].room, id: subs[1].id });
+  assert.equal(resyncs.length, 1);
+  assert.ok(c.isJoined("Ticket:7") && c.isJoined("Ticket:8"));
+  ws.serverSays({ t: "pong" });
+  assert.equal(resyncs.length, 1, "once per reconnection");
+
+  // Without rooms (the bell, a list page): at once.
+  c.unsubscribe("Ticket:7");
+  c.unsubscribe("Ticket:8");
+  ws.serverCloses(1006);
+  timers[2].fn();
+  FakeWs.all[3].serverSays(hello);
+  assert.equal(resyncs.length, 2);
+});
+
 test("activity is sent on change and restored after reconnection", () => {
   const { c, timers } = setup();
   c.subscribe("Ticket:1");

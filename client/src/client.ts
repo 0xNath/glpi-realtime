@@ -98,6 +98,13 @@ export class RealtimeClient {
   private readonly regranted = new Set<string>();
   /** Sockets closed in a row before their `hello` (refused handshakes). */
   private refused = 0;
+  /** A connection was greeted before: the next one follows a loss. */
+  private greetedBefore = false;
+  /**
+   * Reconnected after a loss: what was published meanwhile never reached this tab. Told
+   * as `resync` (as when the server lost messages) once every room is joined again.
+   */
+  private missed = false;
   private lastRefresh = -Infinity;
   private readonly handlers = new Map<string, Set<Handler>>();
   private readonly o: Required<Omit<ClientOptions, "debug" | "regrant" | "refreshSession" | "now">> &
@@ -234,6 +241,15 @@ export class RealtimeClient {
     this.joined.delete(room);
     this.accepted.delete(room);
     if (known) this.emit({ v: VERSION, t: "unsubscribed", room, reason: "forbidden" });
+    this.resyncIfRejoined();
+  }
+
+  /** After a reconnection, once every room is joined again: `resync` (see `missed`). */
+  private resyncIfRejoined(): void {
+    if (!this.missed || this.state !== "open") return;
+    for (const room of this.rooms) if (!this.joined.has(room)) return;
+    this.missed = false;
+    this.emit({ v: VERSION, t: "resync" });
   }
 
   private connect(): void {
@@ -266,6 +282,8 @@ export class RealtimeClient {
         this.joined.clear();
         this.pendingSubs.clear();
         this.subFailures.clear();
+        if (this.greetedBefore) this.missed = true;
+        this.greetedBefore = true;
         // Before subscribing, so that our presence entries carry the right state.
         if (!this.active) this.send({ t: "activity", active: false });
         for (const room of this.rooms) this.sub(room);
@@ -313,6 +331,7 @@ export class RealtimeClient {
       }
     }
     this.emit(msg);
+    if (msg.t === "hello" || msg.t === "subscribed") this.resyncIfRejoined();
   }
 
   private onClose(ws: WebSocket, code: number): void {
