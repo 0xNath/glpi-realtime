@@ -19,8 +19,8 @@ key_prefix = "rt:"                  # must match the plugin setting key_prefix
 # Pub/sub messages waiting for the server; beyond, the oldest are lost and browsers are told
 # their pages may be out of date (log "lagged behind", metric rt_pubsub_lagged_total).
 # pubsub_buffer = 4096
-# Valkey ACL user (see valkey.conf.example); or GLPI_RT_VALKEY__PASSWORD in the unit's environment.
-# username = "glpi-rt"
+# Valkey ACL user (rt-server in valkey.conf.example); or GLPI_RT_VALKEY__PASSWORD in the unit's environment.
+# username = "rt-server"
 # password = "..." 
 
 [security]
