@@ -26,7 +26,7 @@ use crate::events::{Delivery, Hub};
 use crate::locks::Holder;
 use crate::presence::{Entry, now};
 use crate::protocol::{self, Room, ServerMsg};
-use crate::store::{Grant, Store};
+use crate::store::{Grant, Listener, Received, Store};
 
 /// Largest draft accepted (HTML, after the client removed pasted images).
 pub const MAX_HTML: usize = 48 * 1024;
@@ -317,7 +317,7 @@ impl Drafts {
     }
 
     /// Content to the local watchers allowed to see it; who writes to every member
-    /// (connections filter it with their grant, see ws.rs).
+    /// (connections filter it with their grant, see `ws::rooms`).
     async fn push(&self, room: &Room, kind: Kind) {
         let Ok(draft) = self.get(room, kind).await else {
             return;
@@ -348,8 +348,9 @@ impl Drafts {
             Some(d) => self.writer_away(room, &d.writer.conn).await,
             None => false,
         };
+        let private = draft.as_ref().is_some_and(|d| d.private);
         self.hub
-            .broadcast_info(room, info(room, kind, draft.as_ref(), away));
+            .broadcast_info(room, &info(room, kind, draft.as_ref(), away), kind, private);
     }
 
     /// What a member sees after subscribing: who writes each kind (no content).
@@ -358,8 +359,7 @@ impl Drafts {
         for kind in Kind::ALL {
             if let Ok(Some(d)) = self.get(room, kind).await {
                 let away = self.writer_away(room, &d.writer.conn).await;
-                let (msg, private, _) = info(room, kind, Some(&d), away);
-                out.push((kind, msg, private));
+                out.push((kind, info(room, kind, Some(&d), away), d.private));
             }
         }
         out
@@ -390,19 +390,28 @@ impl Drafts {
     }
 
     pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
-        let Some(sub) = crate::store::subscriber(&cfg.valkey, "drafts", &mut stop).await else {
+        let Some(mut sub) = Listener::open(&cfg.valkey, "drafts", self.channel(), &mut stop).await
+        else {
             return;
         };
-        let mut rx = sub.message_rx();
-        if let Err(e) = sub.subscribe(self.channel()).await {
-            return warn!(error = %e, "drafts: subscriber disabled");
-        }
         loop {
             tokio::select! {
                 _ = stop.changed() => break,
-                m = rx.recv() => {
-                    let Ok(m) = m else { continue };
-                    let Ok(text) = m.value.convert::<String>() else { continue };
+                m = sub.recv() => {
+                    let text = match m {
+                        Received::Message(text) => text,
+                        // Changes may have been missed: every draft of the local rooms is
+                        // read again and pushed (an ended one as `null`).
+                        Received::Gap => {
+                            for room in self.hub.rooms() {
+                                for kind in Kind::ALL {
+                                    self.push(&room, kind).await;
+                                }
+                            }
+                            continue;
+                        }
+                        Received::Closed => break,
+                    };
                     let Ok(c) = serde_json::from_str::<Changed>(&text) else { continue };
                     if c.from == self.instance {
                         continue;
@@ -415,7 +424,7 @@ impl Drafts {
                 }
             }
         }
-        let _ = sub.quit().await;
+        sub.quit().await;
     }
 }
 
@@ -432,19 +441,15 @@ fn draft_msg(room: &Room, kind: Kind, d: Option<&Draft>) -> String {
 
 /// Who writes (no content), whether they left (the draft can be taken over), and
 /// whether it is private (for filtering).
-fn info(room: &Room, kind: Kind, d: Option<&Draft>, away: bool) -> (ServerMsg, bool, Kind) {
-    (
-        ServerMsg::DraftInfo {
-            room: room.to_string(),
-            kind,
-            writer: d.map(|d| d.writer.clone()),
-            private: d.is_some_and(|d| d.private),
-            updated: d.map(|d| d.updated),
-            away,
-        },
-        d.is_some_and(|d| d.private),
+fn info(room: &Room, kind: Kind, d: Option<&Draft>, away: bool) -> ServerMsg {
+    ServerMsg::DraftInfo {
+        room: room.to_string(),
         kind,
-    )
+        writer: d.map(|d| d.writer.clone()),
+        private: d.is_some_and(|d| d.private),
+        updated: d.map(|d| d.updated),
+        away,
+    }
 }
 
 #[cfg(test)]

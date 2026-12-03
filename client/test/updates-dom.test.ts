@@ -57,6 +57,27 @@ test("banner: access lost says so, cannot be dismissed, and further changes do n
   assert.equal(bar.querySelector(".glpi-rt-updates-text")?.textContent, "You no longer have access to this ticket.");
 });
 
+test("banner: resync says the item may be out of date, unless changes are already listed", () => {
+  const document = itemPage("fr");
+  let reloads = 0;
+  const banner = new UpdatesBanner(document, () => reloads++);
+  banner.stale("Problem:3");
+  const bar = document.getElementById("glpi-rt-updates-Problem-3")!;
+  assert.equal(bar.hidden, false);
+  assert.equal(bar.querySelector(".glpi-rt-updates-text")?.textContent, "Le temps réel a été interrompu : ce problème a peut-être changé.");
+  bar.querySelector<HTMLElement>(".glpi-rt-refresh")!.click();
+  assert.equal(reloads, 1);
+
+  banner.add("Ticket:5", { kind: "followup.add", by: BOB }, 1);
+  banner.stale("Ticket:5");
+  const text = document.getElementById("glpi-rt-updates-Ticket-5")?.querySelector(".glpi-rt-updates-text")?.textContent;
+  assert.equal(text, "Bob a ajouté un suivi", "the changes already listed stay");
+
+  banner.lost("Change:7");
+  banner.stale("Change:7");
+  assert.match(document.getElementById("glpi-rt-updates-Change-7")?.textContent ?? "", /plus accès/);
+});
+
 test("banner: no item container on the page, nothing drawn", () => {
   const { document } = page(`<!doctype html><html lang="en"><head></head><body></body></html>`);
   new UpdatesBanner(document, () => {}).add("Ticket:5", { kind: "item.update", by: BOB }, 1);

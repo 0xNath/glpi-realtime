@@ -13,18 +13,18 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use fred::prelude::*;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::config::Config;
+use crate::drafts::Kind;
 use crate::protocol::{self, ByeReason, Room, ServerMsg};
 use crate::registry::Registry;
-use crate::store::{Grant, Store};
+use crate::store::{Grant, Listener, Received, Store};
 
 pub const MAX_EVENTS_PER_BATCH: usize = 64;
 pub const MAX_FIELDS: usize = 64;
@@ -208,7 +208,9 @@ pub enum Delivery {
     Text(String),
     /// Encoded `draft_info` (who writes, no content): the connection checks it may join
     /// that kind of draft, private or not.
-    DraftInfo(Room, Arc<String>, crate::drafts::Kind, bool),
+    DraftInfo(Room, Arc<String>, Kind, bool),
+    /// Messages from GLPI may have been lost: tell the browser, re-read the grants.
+    Resync,
 }
 
 struct UserConn {
@@ -216,12 +218,49 @@ struct UserConn {
     active: Arc<AtomicBool>,
 }
 
+type Targets = Vec<(Uuid, mpsc::Sender<Delivery>)>;
+
+/// Local connections by room.
+#[derive(Default)]
+struct ByRoom(Mutex<HashMap<Room, HashMap<Uuid, mpsc::Sender<Delivery>>>>);
+
+impl ByRoom {
+    fn lock(&self) -> MutexGuard<'_, HashMap<Room, HashMap<Uuid, mpsc::Sender<Delivery>>>> {
+        self.0.lock().expect("hub poisoned")
+    }
+
+    fn add(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>) {
+        self.lock()
+            .entry(room.clone())
+            .or_default()
+            .insert(conn, tx);
+    }
+
+    fn remove(&self, room: &Room, conn: Uuid) {
+        let mut rooms = self.lock();
+        if let Some(m) = rooms.get_mut(room) {
+            m.remove(&conn);
+            if m.is_empty() {
+                rooms.remove(room);
+            }
+        }
+    }
+
+    /// The connections in `room`, copied: sending must not hold the lock.
+    fn targets(&self, room: &Room) -> Targets {
+        self.lock()
+            .get(room)
+            .map(|m| m.iter().map(|(id, tx)| (*id, tx.clone())).collect())
+            .unwrap_or_default()
+    }
+}
+
 /// Local connections by room and by user, for fan-out.
 pub struct Hub {
     registry: Arc<Registry>,
-    rooms: Mutex<HashMap<Room, HashMap<Uuid, mpsc::Sender<Delivery>>>>,
+    rooms: ByRoom,
     /// Connections of list pages following an item (`watch`): told it `changed`, no more.
-    watchers: Mutex<HashMap<Room, HashMap<Uuid, mpsc::Sender<Delivery>>>>,
+    watchers: ByRoom,
     users: Mutex<HashMap<u64, HashMap<Uuid, UserConn>>>,
 }
 
@@ -229,10 +268,14 @@ impl Hub {
     pub fn new(registry: Arc<Registry>) -> Arc<Self> {
         Arc::new(Self {
             registry,
-            rooms: Mutex::default(),
-            watchers: Mutex::default(),
+            rooms: ByRoom::default(),
+            watchers: ByRoom::default(),
             users: Mutex::default(),
         })
+    }
+
+    fn users(&self) -> MutexGuard<'_, HashMap<u64, HashMap<Uuid, UserConn>>> {
+        self.users.lock().expect("hub poisoned")
     }
 
     pub fn add_user(
@@ -242,16 +285,14 @@ impl Hub {
         tx: mpsc::Sender<Delivery>,
         active: Arc<AtomicBool>,
     ) {
-        self.users
-            .lock()
-            .expect("hub poisoned")
+        self.users()
             .entry(uid)
             .or_default()
             .insert(conn, UserConn { tx, active });
     }
 
     pub fn remove_user(&self, uid: u64, conn: Uuid) {
-        let mut users = self.users.lock().expect("hub poisoned");
+        let mut users = self.users();
         if let Some(m) = users.get_mut(&uid) {
             m.remove(&conn);
             if m.is_empty() {
@@ -261,86 +302,49 @@ impl Hub {
     }
 
     pub fn join(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>) {
-        self.rooms
-            .lock()
-            .expect("hub poisoned")
-            .entry(room.clone())
-            .or_default()
-            .insert(conn, tx);
+        self.rooms.add(room, conn, tx);
     }
 
     pub fn leave(&self, room: &Room, conn: Uuid) {
-        let mut rooms = self.rooms.lock().expect("hub poisoned");
-        if let Some(m) = rooms.get_mut(room) {
-            m.remove(&conn);
-            if m.is_empty() {
-                rooms.remove(room);
-            }
-        }
+        self.rooms.remove(room, conn);
     }
 
     /// A list page follows `room` (its grant has `read`).
     pub fn watch(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>) {
-        self.watchers
-            .lock()
-            .expect("hub poisoned")
-            .entry(room.clone())
-            .or_default()
-            .insert(conn, tx);
+        self.watchers.add(room, conn, tx);
     }
 
     pub fn unwatch(&self, room: &Room, conn: Uuid) {
-        let mut watchers = self.watchers.lock().expect("hub poisoned");
-        if let Some(m) = watchers.get_mut(room) {
-            m.remove(&conn);
-            if m.is_empty() {
-                watchers.remove(room);
-            }
-        }
+        self.watchers.remove(room, conn);
     }
 
     pub fn has_room(&self, room: &Room) -> bool {
-        self.rooms.lock().expect("hub poisoned").contains_key(room)
+        self.rooms.lock().contains_key(room)
     }
 
-    /// Sends the same encoded frame to every local member of a room.
-    /// `draft_info` to every local member; each connection filters it with its grant.
-    pub fn broadcast_info(
-        &self,
-        room: &Room,
-        (msg, private, kind): (ServerMsg, bool, crate::drafts::Kind),
-    ) {
-        let text = Arc::new(protocol::encode(&msg, None));
-        let members: Vec<(Uuid, mpsc::Sender<Delivery>)> = self
-            .rooms
-            .lock()
-            .expect("hub poisoned")
-            .get(room)
-            .map(|m| m.iter().map(|(id, tx)| (*id, tx.clone())).collect())
-            .unwrap_or_default();
-        for (id, tx) in members {
-            self.deliver(
-                id,
-                &tx,
-                Delivery::DraftInfo(room.clone(), Arc::clone(&text), kind, private),
-            );
+    /// Rooms with local members.
+    pub fn rooms(&self) -> Vec<Room> {
+        self.rooms.lock().keys().cloned().collect()
+    }
+
+    /// An encoded frame to every local member of a room.
+    pub fn broadcast(&self, room: &Room, text: &str) {
+        for (id, tx) in self.rooms.targets(room) {
+            self.deliver(id, &tx, Delivery::Text(text.to_owned()));
         }
     }
 
-    pub fn broadcast(&self, room: &Room, d: Delivery) {
-        let Delivery::Text(text) = d else { return };
-        let members: Vec<(Uuid, mpsc::Sender<Delivery>)> = self
-            .rooms
-            .lock()
-            .expect("hub poisoned")
-            .get(room)
-            .map(|m| m.iter().map(|(id, tx)| (*id, tx.clone())).collect())
-            .unwrap_or_default();
-        for (id, tx) in members {
-            self.deliver(id, &tx, Delivery::Text(text.clone()));
+    /// A `draft_info` to every local member; each connection checks it may follow that
+    /// kind of draft, private or not.
+    pub fn broadcast_info(&self, room: &Room, msg: &ServerMsg, kind: Kind, private: bool) {
+        let text = Arc::new(protocol::encode(msg, None));
+        for (id, tx) in self.rooms.targets(room) {
+            let d = Delivery::DraftInfo(room.clone(), Arc::clone(&text), kind, private);
+            self.deliver(id, &tx, d);
         }
     }
 
+    /// A connection that cannot keep up is closed rather than waited for.
     fn deliver(&self, conn: Uuid, tx: &mpsc::Sender<Delivery>, d: Delivery) {
         if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(d) {
             self.registry.close_conn(conn, ByeReason::Slow);
@@ -353,43 +357,36 @@ impl Hub {
         if let Some(room) = room
             && (!batch.events.is_empty() || batch.regrant)
         {
-            let members: Vec<(Uuid, mpsc::Sender<Delivery>)> = self
-                .rooms
-                .lock()
-                .expect("hub poisoned")
-                .get(room)
-                .map(|m| m.iter().map(|(id, tx)| (*id, tx.clone())).collect())
-                .unwrap_or_default();
-            for (id, tx) in &members {
-                self.deliver(*id, tx, Delivery::Room(room.clone(), Arc::clone(&batch)));
+            for (id, tx) in self.rooms.targets(room) {
+                self.deliver(id, &tx, Delivery::Room(room.clone(), Arc::clone(&batch)));
             }
-            // List pages: that the item changed, when anyone who may read it sees the change
-            // (not for followups or tasks, whose visibility needs more than `read`), and not
-            // on a regrant (rights on the item may be gone).
-            if !batch.regrant && batch.events.iter().any(|e| e.vis.right.is_none()) {
-                let watchers: Vec<(Uuid, mpsc::Sender<Delivery>)> = self
-                    .watchers
-                    .lock()
-                    .expect("hub poisoned")
-                    .get(room)
-                    .map(|m| m.iter().map(|(id, tx)| (*id, tx.clone())).collect())
-                    .unwrap_or_default();
-                if !watchers.is_empty() {
-                    let text = protocol::encode(
-                        &ServerMsg::Changed {
-                            room: room.to_string(),
-                        },
-                        None,
-                    );
-                    for (id, tx) in &watchers {
-                        self.deliver(*id, tx, Delivery::Text(text.clone()));
-                    }
-                }
-            }
+            self.tell_watchers(room, &batch);
         }
         for n in &batch.notify {
             let item = n.item.clone().or_else(|| room.map(Room::to_string));
             self.notify(item.unwrap_or_default(), &batch.by, n);
+        }
+    }
+
+    /// List pages: that the item changed, when anyone who may read it sees the change
+    /// (not for followups or tasks, whose visibility needs more than `read`), and not on
+    /// a regrant (rights on the item may be gone).
+    fn tell_watchers(&self, room: &Room, batch: &Batch) {
+        if batch.regrant || batch.events.iter().all(|e| e.vis.right.is_some()) {
+            return;
+        }
+        let watchers = self.watchers.targets(room);
+        if watchers.is_empty() {
+            return;
+        }
+        let text = protocol::encode(
+            &ServerMsg::Changed {
+                room: room.to_string(),
+            },
+            None,
+        );
+        for (id, tx) in watchers {
+            self.deliver(id, &tx, Delivery::Text(text.clone()));
         }
     }
 
@@ -412,7 +409,7 @@ impl Hub {
         };
         let (loud, quiet) = (encode(true), encode(false));
         let targets: Vec<(Uuid, mpsc::Sender<Delivery>, bool)> = {
-            let users = self.users.lock().expect("hub poisoned");
+            let users = self.users();
             n.to.iter()
                 .filter(|uid| n.sync || **uid != by.id)
                 .filter_map(|uid| users.get(uid))
@@ -439,35 +436,51 @@ impl Hub {
         store: Store,
         mut stop: watch::Receiver<bool>,
     ) {
-        let Some(sub) = crate::store::subscriber(&cfg.valkey, "events", &mut stop).await else {
+        let Some(mut sub) =
+            Listener::open(&cfg.valkey, "events", store.events_channel(), &mut stop).await
+        else {
             return;
         };
-        let mut rx = sub.message_rx();
-        if let Err(e) = sub.subscribe(store.events_channel()).await {
-            return warn!(error = %e, "events: subscriber disabled");
-        }
         info!("listening to item events");
         loop {
-            tokio::select! {
+            let text = tokio::select! {
                 _ = stop.changed() => break,
-                m = rx.recv() => {
-                    let Ok(m) = m else { continue };
-                    let Ok(text) = m.value.convert::<String>() else { continue };
-                    match Batch::parse(&text, &cfg.security.allowed_itemtypes) {
-                        Some((room, batch)) => {
-                            metrics::counter!("rt_events_total").increment(batch.events.len() as u64);
-                            debug!(room = ?room.as_ref().map(Room::to_string), events = batch.events.len(), regrant = batch.regrant, "events: batch");
-                            self.dispatch(room.as_ref(), batch);
-                        }
-                        None => {
-                            metrics::counter!("rt_events_rejected_total").increment(1);
-                            warn!("events: malformed batch dropped");
-                        }
+                m = sub.recv() => match m {
+                    Received::Message(text) => text,
+                    // Events nobody can replay: every tab re-reads from GLPI.
+                    Received::Gap => {
+                        self.resync();
+                        continue;
                     }
+                    Received::Closed => break,
+                },
+            };
+            match Batch::parse(&text, &cfg.security.allowed_itemtypes) {
+                Some((room, batch)) => {
+                    metrics::counter!("rt_events_total").increment(batch.events.len() as u64);
+                    debug!(room = ?room.as_ref().map(Room::to_string), events = batch.events.len(), regrant = batch.regrant, "events: batch");
+                    self.dispatch(room.as_ref(), batch);
+                }
+                None => {
+                    metrics::counter!("rt_events_rejected_total").increment(1);
+                    warn!("events: malformed batch dropped");
                 }
             }
         }
-        let _ = sub.quit().await;
+        sub.quit().await;
+    }
+
+    /// Events, list changes or notifications may have been lost: every local connection
+    /// is told to `resync` (see `ws::rooms`: it also re-reads its grants).
+    pub fn resync(&self) {
+        let targets: Targets = self
+            .users()
+            .values()
+            .flat_map(|conns| conns.iter().map(|(id, c)| (*id, c.tx.clone())))
+            .collect();
+        for (id, tx) in targets {
+            self.deliver(id, &tx, Delivery::Resync);
+        }
     }
 }
 
