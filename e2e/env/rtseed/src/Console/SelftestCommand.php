@@ -80,6 +80,8 @@ final class SelftestCommand extends AbstractCommand
         $carol = $this->uid('rt-carol');
         $glpi = $this->uid('glpi');
         $tickets = [];
+        $groups = [];
+        $users = [];
         $savedMode = SharedRead::stored(0);
         $savedInterval = $DB->request(['SELECT' => ['approval_reminder_repeat_interval'], 'FROM' => 'glpi_entities', 'WHERE' => ['id' => 0]])->current()['approval_reminder_repeat_interval'] ?? 0;
         $session = $_SESSION;
@@ -140,11 +142,51 @@ final class SelftestCommand extends AbstractCommand
             InboxStore::markItemRead($alice, 'Ticket', $t);
             $this->check(!$this->isRead($assigned), 'shared: Alice opens an item both are assigned to, Carol\'s "assigned to you" stays hers');
             $this->check($this->isRead($later), 'shared: and the followup notification Alice had too is read for Carol');
+
+            // --- Group actors: members, subgroups, inactive users ---------------------------------
+            $DB->insert('glpi_groups', ['name' => 'selftest: parent', 'entities_id' => 0, 'is_recursive' => 1, 'recursive_membership' => 1, 'groups_id' => 0]);
+            $parent = $groups[] = (int) $DB->insertId();
+            $DB->insert('glpi_groups', ['name' => 'selftest: child', 'entities_id' => 0, 'is_recursive' => 1, 'groups_id' => $parent]);
+            $child = $groups[] = (int) $DB->insertId();
+            $DB->insert('glpi_users', ['name' => 'rt-selftest-inactive', 'is_active' => 0]);
+            $inactive = $users[] = (int) $DB->insertId();
+            $DB->insert('glpi_groups_users', ['groups_id' => $child, 'users_id' => $carol]);
+            $DB->insert('glpi_groups_users', ['groups_id' => $parent, 'users_id' => $alice]);
+            $DB->insert('glpi_groups_users', ['groups_id' => $parent, 'users_id' => $inactive]);
+            $t = $tickets[] = $this->ticket('group actors');
+            $DB->insert('glpi_groups_tickets', ['tickets_id' => $t, 'groups_id' => $parent, 'type' => \CommonITILActor::ASSIGN]);
+            $DB->insert('glpi_tickets_users', ['tickets_id' => $t, 'users_id' => $alice, 'type' => \CommonITILActor::REQUESTER]);
+            $dir = new GlpiDirectory();
+            $actors = $dir->actors('Ticket', $t);
+            $this->check(($actors[$carol] ?? null) === ['channel' => 'group', 'types' => [\CommonITILActor::ASSIGN]], 'group actors: a member of a subgroup of the assigned group (recursive membership) is reached as a group member (' . json_encode($actors[$carol] ?? null) . ')');
+            $types = $actors[$alice]['types'] ?? [];
+            sort($types);
+            $this->check(($actors[$alice]['channel'] ?? null) === 'direct' && $types === [\CommonITILActor::REQUESTER, \CommonITILActor::ASSIGN], 'group actors: the requester, also in the group, stays direct with both roles (' . json_encode($actors[$alice] ?? null) . ')');
+            $this->check(!isset($actors[$inactive]), 'group actors: an inactive member is left out');
+            $this->check($dir->hasAssignee('Ticket', $t), 'group actors: a group assigned counts as an assignee');
+            $members = $dir->groupMembers($parent);
+            sort($members);
+            $expected = [$alice, $carol];
+            sort($expected);
+            $this->check($members === $expected, 'group actors: groupMembers lists the active members, subgroups included (' . json_encode($members) . ')');
+            $DB->update('glpi_groups', ['recursive_membership' => 0], ['id' => $parent]);
+            $this->check(!isset($dir->actors('Ticket', $t)[$carol]), 'group actors: without recursive membership, the subgroup\'s members are not reached');
         } finally {
             $_SESSION = $session;
             SharedRead::store(0, $savedMode === SharedRead::INHERIT ? SharedRead::USER : $savedMode);
             $DB->update('glpi_entities', ['approval_reminder_repeat_interval' => $savedInterval], ['id' => 0]);
+            foreach ($groups as $g) {
+                $DB->delete('glpi_groups_users', ['groups_id' => $g]);
+                $DB->delete('glpi_groups_tickets', ['groups_id' => $g]);
+            }
+            foreach (array_reverse($groups) as $g) {
+                $DB->delete('glpi_groups', ['id' => $g]);
+            }
+            foreach ($users as $u) {
+                $DB->delete('glpi_users', ['id' => $u]);
+            }
             foreach ($tickets as $t) {
+                $DB->delete('glpi_tickets_users', ['tickets_id' => $t]);
                 foreach ($DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_tickettasks', 'WHERE' => ['tickets_id' => $t]]) as $task) {
                     $DB->delete('glpi_planningrecalls', ['itemtype' => 'TicketTask', 'items_id' => (int) $task['id']]);
                 }
