@@ -1,20 +1,48 @@
-# Valkey (or Redis) settings glpi-realtime relies on. Add them to your valkey.conf
-# (Arch: /etc/valkey/valkey.conf, Debian: /etc/valkey/valkey.conf or /etc/redis/redis.conf).
+# Valkey (or Redis 7.4+) settings glpi-realtime relies on. Add them to your valkey.conf
+# (Arch: /etc/valkey/valkey.conf, Debian: /etc/valkey/valkey.conf or /etc/redis/redis.conf),
+# which then holds passwords: keep it readable by Valkey only (owner valkey, mode 640).
 
 # A local unix socket, readable by its group only: add the glpi-realtime user and the user
 # running PHP (GLPI) to that group (Arch/Debian: valkey or redis).
 unixsocket /run/valkey/valkey.sock
 unixsocketperm 660
+# No TCP. If something else needs it: bind 127.0.0.1 -::1 and a port, never a public
+# address (protected-mode stays on: no access from elsewhere without a password).
+port 0
+protected-mode yes
 
 # Instant revocation of WebSocket sessions at logout (glpi-realtime: revocation.keyspace_events).
 notify-keyspace-events Kgx
 
-# Whoever can write to Valkey can forge sessions, grants and events: keep it local
-# (port 0 if nothing else needs TCP) and give glpi-realtime and GLPI their own ACL user,
-# limited to the project's keys and channels (keyspace notifications included):
-#   user default off
-#   user glpi-rt on >CHANGE-ME ~rt:* &rt:* &__keyspace@*__:rt:* +@all -@dangerous
-# Then: config.toml [valkey] username/password, and in GLPI (stored encrypted):
-#   bin/console config:set --context=plugin:realtime valkey_username glpi-rt
-#   bin/console config:set --context=plugin:realtime valkey_password 'CHANGE-ME'
-port 0
+# Whoever can write to Valkey can forge sessions, grants and events. One ACL user for
+# GLPI (the plugin), one for the server, each allowed only the commands it sends, on the
+# project's keys and channels. Replace the passwords (">clear", or "#<sha256 hex>" from
+# `echo -n '...' | sha256sum` to keep them out of this file), then:
+#   config.toml: [valkey] username = "rt-server", password (or GLPI_RT_VALKEY__PASSWORD)
+#   GLPI (the password is stored encrypted):
+#     bin/console config:set --context=plugin:realtime valkey_username rt-glpi
+#     bin/console config:set --context=plugin:realtime valkey_password '<rt-glpi password>'
+# To adapt if you changed them in config.toml and the plugin settings:
+# - key_prefix "rt:": the ~rt:* keys and &rt:* channels;
+# - db 6: &__keyspace@6__:rt:s:*, the server's subscription to session deletions (instant
+#   logout). Valkey compares a subscribed pattern literally with the ACL's: a wider one such
+#   as &__keyspace@*__:rt:* does not allow it, and the server falls back to checking
+#   sessions every 15 s.
+
+# Clients without a user name are refused. If other applications use this Valkey without
+# one, give them their own user instead of turning this back on.
+user default off resetkeys resetchannels -@all
+
+# GLPI: sessions and grants (hashes and sets with a TTL), events published to the server,
+# the configuration page's checks (INFO server: version; SCAN rt:srv:*: server instances).
+user rt-glpi on >CHANGE-ME-glpi resetkeys resetchannels ~rt:* &rt:* -@all +auth +hello +ping +select +info +client|setname +multi +exec +discard +get +del +exists +expire +ttl +hgetall +hset +hmset +sadd +srem +smembers +scan +publish
+
+# The server: reads sessions and grants; writes presence (HSET, HEXPIRE), locks and drafts
+# (Lua scripts: GET, SET, DEL, PEXPIRE) and its status (SET with EX); listens to the
+# project's channels and to session deletions. CONFIG GET is left out (it reads every
+# setting): the plugin's configuration page then says that keyspace notifications cannot
+# be verified. Add +config|get to have them checked.
+user rt-server on >CHANGE-ME-server resetkeys resetchannels ~rt:* &rt:* &__keyspace@6__:rt:s:* -@all +auth +hello +ping +select +info +client|id +client|setname +get +set +del +exists +pexpire +hget +hgetall +hset +hdel +hexpire +eval +evalsha +publish +subscribe +psubscribe +unsubscribe +punsubscribe
+
+# An administrator for valkey-cli is yours to add, e.g.
+#   user admin on #<sha256 hex> ~* &* +@all

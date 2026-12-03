@@ -69,8 +69,10 @@ sudo systemctl daemon-reload && sudo systemctl enable --now glpi-realtime
 - `listen.group` and the unit's `SupplementaryGroups`: the web server's group
   (Debian/Ubuntu: `www-data`, RHEL/Fedora: `nginx` or `apache`), so that only it can open
   the socket (`0660`); add Valkey's socket group to `SupplementaryGroups`.
-- The unit is sandboxed (no capabilities, read-only system, syscall filter) and allows
-  20 000 connections.
+- The unit is sandboxed (no capabilities, read-only system, syscall filter, own `/tmp`,
+  IPC and `/proc`) and allows 20 000 connections. With Valkey and the web server on the
+  same host, its commented `IPAddressDeny`/`IPAddressAllow` lines limit the network to
+  the loopback.
 
 ## 4. Valkey (once)
 
@@ -80,18 +82,19 @@ Start from [`deploy/examples/valkey.conf.example`](../deploy/examples/valkey.con
   PHP to that group;
 - `notify-keyspace-events Kgx`, for instant revocation at logout (without it, set
   `revocation.keyspace_events = false` in `config.toml`: sessions are checked every 15 s);
-- an ACL user limited to the `rt:*` keys and channels: whoever can write to Valkey can
-  forge sessions.
+- two ACL users, `rt-glpi` and `rt-server`, each allowed only the commands it sends, on
+  the `rt:*` keys and channels; clients without a user name are refused: whoever can
+  write to Valkey can forge sessions.
 
-Give that user's password to the server (`config.toml`: `[valkey] username`, `password`)
-and to GLPI: **Setup > Plugins > Realtime**, "Settings" (stored encrypted with GLPI's
-key). The plugin's other settings (Valkey socket or host, database, key prefix, cookie
+Replace the two passwords, then give `rt-server`'s to the server (`config.toml`: `[valkey]
+username`, `password`) and `rt-glpi`'s to GLPI: **Setup > Plugins > Realtime**,
+"Settings" (stored encrypted with GLPI's key). The plugin's other settings (Valkey socket or host, database, key prefix, cookie
 name) default to the values of `config.toml.example`: change both sides together.
 
 ## 5. Web server (once)
 
 The browser opens `wss://<glpi-host>/ws`: the GLPI vhost proxies that path to the
-server's unix socket, with WebSocket upgrade and long timeouts. Full examples:
+server's unix socket, with WebSocket upgrade and timeouts longer than the server's pings. Full examples:
 [`deploy/examples/nginx-glpi.conf`](../deploy/examples/nginx-glpi.conf) and
 [`deploy/examples/apache-glpi.conf`](../deploy/examples/apache-glpi.conf).
 
@@ -101,13 +104,14 @@ level, see the example):
 ```nginx
 location = /ws {
     limit_req zone=glpi_ws burst=20 nodelay;
+    limit_except GET { deny all; }
     proxy_pass http://glpi_realtime;              # upstream: unix:/run/glpi-realtime/rt.sock
     proxy_http_version 1.1;
     proxy_set_header Upgrade    $http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_set_header Host       $host;
-    proxy_read_timeout 1h;
-    proxy_send_timeout 1h;
+    proxy_read_timeout 5m;                        # > ping_interval_secs, idle_timeout_secs
+    proxy_send_timeout 5m;
     proxy_buffering off;
 }
 ```
@@ -115,9 +119,17 @@ location = /ws {
 Apache httpd ≥ 2.4.47 (`proxy`, `proxy_http`), inside the GLPI `VirtualHost`:
 
 ```apache
-ProxyPass "/ws" "unix:/run/glpi-realtime/rt.sock|http://localhost/ws" upgrade=websocket timeout=3600
+ProxyPass "/ws" "unix:/run/glpi-realtime/rt.sock|http://localhost/ws" upgrade=websocket timeout=300 connectiontimeout=5
 ProxyPreserveHost On
+<Location "/ws">
+    <LimitExcept GET>
+        Require all denied
+    </LimitExcept>
+</Location>
 ```
+
+Only `/ws` goes to the server: its `/health` and `/metrics` (same socket) are for local
+use (`curl --unix-socket /run/glpi-realtime/rt.sock http://localhost/metrics`).
 
 For 20 000 WebSockets, raise the web server's limits (nginx: `worker_rlimit_nofile`,
 `worker_connections`; Apache event MPM: `MaxRequestWorkers` and related), as noted in the
@@ -155,6 +167,8 @@ and arm64, a static binary as an unprivileged user, configured with
 build provenance attestation). [`deploy/examples/compose.yaml`](../deploy/examples/compose.yaml)
 runs GLPI's official image with it, Valkey, MariaDB and Caddy (HTTPS, `/ws` to the server,
 [`Caddyfile.example`](../deploy/examples/Caddyfile.example)); its header lists the steps.
+Caddy, the server and Valkey run there with a read-only root file system, no
+capabilities (but Caddy's to bind 80 and 443) and `no-new-privileges`, with health checks.
 
 ## With packages (.deb, .rpm)
 

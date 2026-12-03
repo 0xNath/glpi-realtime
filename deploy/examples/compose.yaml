@@ -11,6 +11,11 @@
 #        docker compose exec glpi php bin/console plugin:activate realtime
 #        docker compose exec glpi php bin/console config:set url_base https://$GLPI_HOST
 #      then, in GLPI, Setup > Plugins > Realtime: Valkey "valkey:6379", and check.
+#
+# Caddy, glpi-realtime and Valkey run with a read-only root file system, without
+# capabilities (Caddy keeps the one to bind ports 80 and 443) and cannot gain privileges.
+# GLPI's and MariaDB's images start as root and drop privileges themselves: left as they
+# come.
 name: glpi
 services:
   caddy:
@@ -21,6 +26,12 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
+      - caddy-config:/config
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
     depends_on: [glpi, glpi-realtime]
     restart: unless-stopped
 
@@ -43,10 +54,20 @@ services:
     image: ghcr.io/0xnath/glpi-realtime:${GLPI_REALTIME_VERSION:-latest}
     environment:
       GLPI_RT_SECURITY__ALLOWED_ORIGINS: '["https://${GLPI_HOST}"]'
+    # The image's user (65534) writes nothing: no volume, no capability. Port 8090 is not
+    # published: only Caddy reaches /ws, and /health, /metrics stay on this network.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      nofile: 65536                  # 20 000 WebSockets and the Valkey connections
     healthcheck:
       test: ["CMD", "/usr/local/bin/glpi-realtime", "--healthcheck"]
       interval: 30s
-    depends_on: [valkey]
+      timeout: 5s
+      start_period: 10s
+    depends_on:
+      valkey: {condition: service_healthy}
     restart: unless-stopped
 
   # Reachable by GLPI and glpi-realtime only (no published port): whoever can write to it
@@ -55,6 +76,16 @@ services:
     image: docker.io/valkey/valkey:9.0
     command: ["valkey-server", "--notify-keyspace-events", "Kgx", "--save", "60", "1"]
     volumes: [valkey-data:/data]
+    # As the image's valkey user from the start (its entrypoint would otherwise start as
+    # root to chown /data, which the volume already is).
+    user: "999:999"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 3s
     restart: unless-stopped
 
   db:
@@ -69,6 +100,7 @@ services:
 
 volumes:
   caddy-data:
+  caddy-config:
   glpi-data:
   valkey-data:
   db-data:

@@ -18,9 +18,10 @@ Restart=on-failure
 RestartSec=2
 TimeoutStopSec=15
 
-# /run/glpi-realtime/rt.sock (socket itself is 0660 glpi-realtime:http)
+# /run/glpi-realtime/rt.sock (socket itself is 0660 glpi-realtime:http). The web server
+# only needs to traverse the directory, not to list it.
 RuntimeDirectory=glpi-realtime
-RuntimeDirectoryMode=0755
+RuntimeDirectoryMode=0711
 
 # 20 000 WebSockets + Valkey connections
 LimitNOFILE=65536
@@ -40,17 +41,28 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 ProtectProc=invisible
+ProcSubset=pid
 RestrictSUIDSGID=yes
 RestrictRealtime=yes
 RestrictNamespaces=yes
 LockPersonality=yes
+PrivateIPC=yes
+RemoveIPC=yes
 MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# With Valkey on this host (unix socket or loopback) and the web server too, the network
+# can be limited to the loopback: uncomment both lines (add Valkey's address, and your DNS
+# servers' if config.toml names a host, to IPAddressAllow otherwise). Not set by default:
+# the package installs this unit, and Valkey may run elsewhere.
+#IPAddressDeny=any
+#IPAddressAllow=localhost
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 # @privileged includes @chown, needed once at startup to give the socket to nginx's group.
 SystemCallFilter=@chown
+# A refused system call fails with EPERM (logged by the server) instead of killing it.
+SystemCallErrorNumber=EPERM
 UMask=0077
 
 [Install]

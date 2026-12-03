@@ -64,6 +64,28 @@ echo "== Valkey"
 check "valkey.conf.example" run -v "$EX/valkey.conf.example:/conf/valkey.conf:ro" "$VALKEY" \
     sh -c 'valkey-server /conf/valkey.conf --unixsocket /tmp/v.sock --dir /tmp --daemonize yes --pidfile /tmp/v.pid \
            && sleep 1 && test -s /tmp/v.pid'
+# Its ACL users: GLPI's may send every command the plugin sends (plugin/src, phpredis), and
+# nothing beyond the project's keys and channels. The server's user is tested by running
+# the server as that user (server/tests/acl.rs).
+cat > "$TMP/acl.sh" <<'EOF2'
+valkey-server /conf/valkey.conf --unixsocket /tmp/v.sock --dir /tmp --daemonize yes --pidfile /tmp/v.pid \
+    --user admin on nopass '~*' '&*' +@all
+for _ in $(seq 50); do [ -S /tmp/v.sock ] && break; sleep 0.1; done
+dry() { valkey-cli -s /tmp/v.sock --user admin --pass x --no-auth-warning ACL DRYRUN rt-glpi "$@"; }
+allow() { out=$(dry "$@"); [ "$out" = OK ] || { echo "rt-glpi refused: $* ($out)"; exit 1; }; }
+deny() { out=$(dry "$@"); [ "$out" != OK ] || { echo "rt-glpi allowed: $*"; exit 1; }; }
+allow PING; allow SELECT 6; allow INFO server; allow AUTH rt-glpi x
+allow MULTI; allow EXEC; allow DISCARD
+allow HSET rt:s:h uid 1; allow HMSET rt:g:h:Ticket:1 read 1; allow HGETALL rt:s:h
+allow EXPIRE rt:s:h 60; allow TTL rt:s:h; allow EXISTS rt:s:h; allow GET rt:srv:x; allow DEL rt:g:h:Ticket:1
+allow SADD rt:gs:h rt:g:h:Ticket:1; allow SREM rt:gs:h x; allow SMEMBERS rt:gs:h
+allow SCAN 0 MATCH 'rt:srv:*' COUNT 100; allow PUBLISH rt:ev '{}'
+deny GET glpi:other; deny PUBLISH other '{}'; deny FLUSHALL; deny KEYS '*'; deny CONFIG SET dir /tmp
+deny EVAL 'return 1' 0; deny SUBSCRIBE rt:ev; deny DEBUG SLEEP 0; deny ACL LIST
+valkey-cli -s /tmp/v.sock ping 2>&1 | grep -q NOAUTH || { echo "the default user is not off"; exit 1; }
+EOF2
+check "valkey.conf.example: ACL user of GLPI" run -v "$EX/valkey.conf.example:/conf/valkey.conf:ro" \
+    -v "$TMP/acl.sh:/conf/acl.sh:ro" "$VALKEY" sh /conf/acl.sh
 
 echo "== nginx"
 cat > "$TMP/nginx.conf" <<'EOF'

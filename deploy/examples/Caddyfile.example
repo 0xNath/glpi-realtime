@@ -1,6 +1,12 @@
 # Caddy in front of GLPI and glpi-realtime (deploy/examples/compose.yaml): HTTPS with an
-# automatic certificate, /ws to the real-time server (WebSocket upgrade included).
+# automatic certificate, the WebSocket handshake (GET /ws) to the real-time server, the
+# rest to GLPI. The server's /health and /metrics are not proxied. Caddy sets no timeout
+# on a WebSocket: the server pings every 30 s and closes silent ones itself (90 s).
 {$GLPI_HOST} {
-	reverse_proxy /ws glpi-realtime:8090
+	@ws {
+		path /ws
+		method GET
+	}
+	reverse_proxy @ws glpi-realtime:8090
 	reverse_proxy glpi:80
 }
