@@ -307,6 +307,101 @@ impl Connection {
         }
     }
 
+    /// `draft_image_put`: store a pasted image (PNG/JPEG/GIF/WebP, max 256 KiB decoded)
+    /// attached to a shared draft.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn draft_image_put(
+        &mut self,
+        room: &str,
+        kind: Kind,
+        draft_id: Option<String>,
+        image_id: String,
+        mime: String,
+        data: String,
+        id: Option<u32>,
+    ) -> Flow {
+        let Some(draft_id) = drafts::normalize_draft_id(draft_id.as_deref()) else {
+            return self.error(ErrorCode::BadRequest, "invalid draft_id", id);
+        };
+        let Some((r, grant)) = self.usable(room) else {
+            return self.not_subscribed(id);
+        };
+        match self
+            .app
+            .drafts
+            .put_image(
+                &r, kind, draft_id, &image_id, &mime, &data, &self.conn, &grant,
+            )
+            .await
+        {
+            Ok(()) => self.out.send(
+                &ServerMsg::DraftImageOk {
+                    room: r.to_string(),
+                    kind,
+                    draft_id: draft_id.to_string(),
+                    image_id,
+                },
+                id,
+            ),
+            Err(DraftError::Forbidden) => {
+                self.error(ErrorCode::Forbidden, "cannot share this answer", id)
+            }
+            Err(DraftError::LockedImage) => {
+                self.error(ErrorCode::Locked, "someone else writes it", id)
+            }
+            Err(DraftError::TooLarge) => self.error(ErrorCode::TooLarge, "image too large", id),
+            Err(DraftError::TooManyImages) => {
+                self.error(ErrorCode::TooLarge, "too many images in draft", id)
+            }
+            Err(DraftError::InvalidImage) => {
+                self.error(ErrorCode::BadRequest, "invalid image", id)
+            }
+            Err(_) => self.unavailable(id),
+        }
+    }
+
+    /// `draft_image_get`: fetch a pasted image belonging to a shared draft.
+    pub(super) async fn draft_image_get(
+        &mut self,
+        room: &str,
+        kind: Kind,
+        draft_id: Option<String>,
+        image_id: String,
+        id: Option<u32>,
+    ) -> Flow {
+        let Some(draft_id) = drafts::normalize_draft_id(draft_id.as_deref()) else {
+            return self.error(ErrorCode::BadRequest, "invalid draft_id", id);
+        };
+        let Some((r, grant)) = self.usable(room) else {
+            return self.not_subscribed(id);
+        };
+        match self
+            .app
+            .drafts
+            .get_image(&r, kind, draft_id, &image_id, &grant)
+            .await
+        {
+            Ok(img) => self.out.send(
+                &ServerMsg::DraftImage {
+                    room: r.to_string(),
+                    kind,
+                    draft_id: draft_id.to_string(),
+                    image_id,
+                    mime: img.as_ref().map(|i| i.mime.clone()),
+                    data: img.map(|i| i.data),
+                },
+                id,
+            ),
+            Err(DraftError::Forbidden) => {
+                self.error(ErrorCode::Forbidden, "cannot follow this draft", id)
+            }
+            Err(DraftError::InvalidImage) => {
+                self.error(ErrorCode::BadRequest, "invalid image_id", id)
+            }
+            Err(_) => self.unavailable(id),
+        }
+    }
+
     fn not_subscribed(&self, id: Option<u32>) -> Flow {
         self.error(ErrorCode::Forbidden, "not subscribed", id)
     }

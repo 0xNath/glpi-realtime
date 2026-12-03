@@ -442,3 +442,78 @@ test("taking over a draft whose answer form is not on this page: nothing breaks"
   await tick();
   assert.equal(sent.some((m) => m.t === "lock"), false, "no form, no locks taken");
 });
+
+test("pasted images: writer uploads once, follower preview and takeover re-inject them", async () => {
+  const { document, drafts, emit, sent } = setup();
+  const { block, editor } = answerBlock(document);
+  const png = "iVBORw0KGgoA";
+
+  // 1. Writer pastes a PNG -> uploaded once via draft_image_put, placeholder sent in draft
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  editor.type(`<p>See <img src="data:image/png;base64,${png}"></p>`);
+  await debounce();
+  const puts = sent.filter((m) => m.t === "draft_image_put");
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].mime, "image/png");
+  assert.equal(puts[0].data, png);
+  const imgId = puts[0].image_id as string;
+  const draftMsg = sent.filter((m) => m.t === "draft").at(-1);
+  assert.ok(draftMsg.html.includes(`data-glpi-rt-img="${imgId}"`), "placeholder in draft HTML");
+  assert.ok(!draftMsg.html.includes("data:image/png"), "raw base64 not repeated in draft HTML");
+
+  // Second edit keeping the same image does NOT re-upload it.
+  editor.type(`<p>See more <img src="data:image/png;base64,${png}"></p>`);
+  await debounce();
+  assert.equal(sent.filter((m) => m.t === "draft_image_put").length, 1, "deduplicated upload");
+
+  // 2. Follower preview resolves placeholder via draft_image_get
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-bob-img", writer: BOB, private: false, updated: 1, away: false, rev: 1 });
+  const ph = document.createElement("div");
+  drafts.decorate(ph, drafts.info("followup", "d-bob-img")!);
+  ph.querySelector("button")!.click(); // join
+  drafts.decorate(ph, drafts.info("followup", "d-bob-img")!);
+  const frame = ph.querySelector("iframe") as HTMLIFrameElement;
+  emit("draft", {
+    room: ROOM,
+    kind: "followup",
+    draft_id: "d-bob-img",
+    draft: { html: `<p><img data-glpi-rt-img="${imgId}" alt="image"></p>`, private: false, writer: BOB, updated: 2, rev: 2 },
+  });
+  await tick();
+  const getIdx = sent.findIndex((m) => m.t === "draft_image_get" && m.draft_id === "d-bob-img");
+  assert.ok(getIdx >= 0, "follower requested pasted image");
+  emit("draft_image", {
+    id: getIdx + 1,
+    room: ROOM,
+    kind: "followup",
+    draft_id: "d-bob-img",
+    image_id: imgId,
+    mime: "image/png",
+    data: png,
+  });
+  for (let i = 0; i < 5; i++) await tick();
+  assert.match(frame.srcdoc, new RegExp(`data:image/png;base64,${png}`), "re-injected in follower frame");
+
+  // 3. Takeover resolves placeholder via draft_image_get into TinyMCE
+  emit("draft", {
+    room: ROOM,
+    kind: "followup",
+    draft_id: "d-take-img",
+    draft: { html: `<p>Taken <img data-glpi-rt-img="${imgId}" alt="image"></p>`, private: false, writer: ME, updated: 3, rev: 3 },
+  });
+  await tick();
+  const takeGetIdx = sent.findIndex((m) => m.t === "draft_image_get" && m.draft_id === "d-take-img");
+  assert.ok(takeGetIdx >= 0, "takeover requested pasted image");
+  emit("draft_image", {
+    id: takeGetIdx + 1,
+    room: ROOM,
+    kind: "followup",
+    draft_id: "d-take-img",
+    image_id: imgId,
+    mime: "image/png",
+    data: png,
+  });
+  for (let i = 0; i < 5; i++) await tick();
+  assert.match(editor.getContent(), new RegExp(`data:image/png;base64,${png}`), "re-injected in editor on takeover");
+});

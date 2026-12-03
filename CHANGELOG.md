@@ -6,6 +6,12 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- Shared drafts v2 (pasted images): pasted `image/png`, `image/jpeg`, `image/gif` and
+  `image/webp` images (≤ 256 KiB decoded, max 8 per draft; SVG refused) are uploaded once
+  via `draft_image_put`, verified by magic bytes, stored in Valkey (`rt:di:...`, TTL
+  `drafts.ttl_secs`, cleaned up on `draft_end`), replaced by lightweight placeholders in
+  keystroke HTML, and fetched on demand via `draft_image_get` for follower previews and
+  takeovers/resumes. Regular WebSocket messages stay capped at `limits.max_message_bytes`.
 - Shared drafts v2: multiple active drafts per item (`draft_id`, optional and defaulting
   to `"default"`, up to 8 per room with new error `too_many_drafts`), optional `meta`
   key-value metadata, monotonic `rev` counter, voluntary handoff (`draft_request` and

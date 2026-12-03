@@ -82,14 +82,21 @@ pub async fn handler(
 
     metrics::counter!("rt_handshakes_total", "result" => "ok").increment(1);
     let max = app.cfg.limits.max_message_bytes;
+    // Regular messages stay capped at `max_message_bytes` (checked in `dispatch`);
+    // `draft_image_put` / `draft_image` need room for a 256 KiB base64 payload (~350 KiB).
+    let wire_max = if max >= 64 * 1024 {
+        max.max(crate::drafts::MAX_IMAGE_FRAME_BYTES)
+    } else {
+        max
+    };
     // Small buffers: tungstenite's defaults (128 KiB read + 128 KiB write per socket)
     // cost ~3 GiB at 20 000 connections, while messages are small. The read buffer grows
     // when a larger message arrives (up to max_message_size).
-    ws.max_message_size(max)
-        .max_frame_size(max)
+    ws.max_message_size(wire_max)
+        .max_frame_size(wire_max)
         .read_buffer_size(4 * 1024)
         .write_buffer_size(0)
-        .max_write_buffer_size(max + 1024)
+        .max_write_buffer_size(wire_max + 1024)
         .on_upgrade(move |socket| run::serve(app, registration, hash, session, socket))
 }
 

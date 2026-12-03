@@ -83,6 +83,9 @@ export interface LocalDraft {
 
 /** Largest draft the server accepts (bytes of HTML). */
 export const MAX_HTML = 48 * 1024;
+/** Pasted image limits (shared with server). */
+export const MAX_IMAGE_BYTES = 256 * 1024;
+export const MAX_IMAGES_PER_DRAFT = 8;
 /** Limits on form metadata attached to a draft (shared with server). */
 export const MAX_META_KEYS = 16;
 export const MAX_META_KEY = 64;
@@ -90,6 +93,134 @@ export const MAX_META_VAL = 256;
 /** localStorage fallback limits. */
 export const LOCAL_MAX_BYTES = 48 * 1024;
 export const LOCAL_TTL_MS = 24 * 60 * 60 * 1000;
+
+const ALLOWED_IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const VALID_IMAGE_ID = /^[a-f0-9]{16,64}$/;
+const VALID_B64 = /^[A-Za-z0-9+/]+=*$/;
+
+export interface ExtractedImage {
+  imageId: string;
+  mime: string;
+  data: string;
+}
+
+export function isValidImageId(id: unknown): id is string {
+  return typeof id === "string" && VALID_IMAGE_ID.test(id);
+}
+
+export function isAllowedImageMime(mime: unknown): mime is string {
+  return typeof mime === "string" && ALLOWED_IMAGE_MIME.has(mime);
+}
+
+export function isValidBase64(data: unknown): data is string {
+  return typeof data === "string" && data.length > 0 && data.length % 4 === 0 && VALID_B64.test(data);
+}
+
+function decodedBase64Bytes(b64: string): number {
+  const pad = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+  return (b64.length / 4) * 3 - pad;
+}
+
+/** Deterministic lowercase hex image_id (SHA-256 via Web Crypto, FNV fallback). */
+export async function hashImageId(mime: string, data: string): Promise<string> {
+  const bytes = ENCODER.encode(`${mime}:${data}`);
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle && typeof subtle.digest === "function") {
+    try {
+      const buf = await subtle.digest("SHA-256", bytes);
+      return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      /* fallback below */
+    }
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!;
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (b + i), 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0") + (h1 ^ h2).toString(16).padStart(8, "0") + bytes.length.toString(16).padStart(8, "0");
+}
+
+const DATA_IMG_TAG = /<img\b[^>]*\bsrc\s*=\s*(?:"(data:[^"]*)"|'(data:[^']*)'|(data:[^\s>]*))[^>]*>/gi;
+const DATA_URL_B64 = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
+
+/**
+ * Extracts allowed pasted `data:image/(png|jpeg|gif|webp);base64,...` images (<= 256 KiB,
+ * up to 8 unique images per draft) into placeholders `<img data-glpi-rt-img="{id}" alt="image">`
+ * so keystrokes stay lightweight. Disallowed MIME types (e.g. SVG) or oversized images
+ * fall back to `"[image]"`. Scripts are stripped.
+ */
+export async function extractPastedImages(html: string): Promise<{ html: string; images: ExtractedImage[] }> {
+  const noScripts = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, "");
+  const matches = Array.from(noScripts.matchAll(DATA_IMG_TAG));
+  if (matches.length === 0) return { html: noScripts, images: [] };
+
+  const images: ExtractedImage[] = [];
+  const seen = new Set<string>();
+  let out = "";
+  let cursor = 0;
+
+  for (const m of matches) {
+    const start = m.index ?? 0;
+    const full = m[0]!;
+    const rawUrl = m[1] ?? m[2] ?? m[3] ?? "";
+    out += noScripts.slice(cursor, start);
+    cursor = start + full.length;
+
+    const parsed = rawUrl.match(DATA_URL_B64);
+    if (!parsed) {
+      out += "[image]";
+      continue;
+    }
+    const mime = parsed[1]!.toLowerCase();
+    const data = parsed[2]!.replace(/\s+/g, "");
+    if (!ALLOWED_IMAGE_MIME.has(mime) || !isValidBase64(data) || decodedBase64Bytes(data) > MAX_IMAGE_BYTES) {
+      out += "[image]";
+      continue;
+    }
+    const imageId = await hashImageId(mime, data);
+    if (!seen.has(imageId)) {
+      if (seen.size >= MAX_IMAGES_PER_DRAFT) {
+        out += "[image]";
+        continue;
+      }
+      seen.add(imageId);
+      images.push({ imageId, mime, data });
+    }
+    out += `<img data-glpi-rt-img="${imageId}" alt="image">`;
+  }
+  out += noScripts.slice(cursor);
+  return { html: out, images };
+}
+
+const PLACEHOLDER_IMG_TAG = /<img\b[^>]*\bdata-glpi-rt-img\s*=\s*["']([a-f0-9]{16,64})["'][^>]*>/gi;
+
+/** Lists unique `image_id` placeholders present in shared draft HTML. */
+export function draftImageIds(html: string): string[] {
+  const ids = new Set<string>();
+  for (const m of html.matchAll(PLACEHOLDER_IMG_TAG)) {
+    const id = m[1];
+    if (id && VALID_IMAGE_ID.test(id)) ids.add(id);
+  }
+  return [...ids];
+}
+
+/** Replaces `<img data-glpi-rt-img="...">` placeholders with verified `data:` image URLs. */
+export function reinjectDraftImages(
+  html: string,
+  resolved: ReadonlyMap<string, { mime: string; data: string } | null>,
+): string {
+  return html.replace(PLACEHOLDER_IMG_TAG, (full, id: string) => {
+    if (!resolved.has(id)) return full;
+    const img = resolved.get(id);
+    if (img && isAllowedImageMime(img.mime) && isValidBase64(img.data) && decodedBase64Bytes(img.data) <= MAX_IMAGE_BYTES) {
+      return `<img src="data:${img.mime};base64,${img.data}" alt="image">`;
+    }
+    return "[image]";
+  });
+}
 
 const ENCODER = new TextEncoder();
 
@@ -529,6 +660,12 @@ export class SharedDrafts {
   private readonly frames = new Map<string, HTMLIFrameElement>();
   private readonly pending = new Map<number, string>();
   private readonly images = new Map<string, Promise<string | null>>();
+  /** Pasted images already uploaded for the current draft (`${kind}:${draftId}:${imageId}`). */
+  private readonly uploadedImages = new Set<string>();
+  /** Cached pasted images fetched via `draft_image_get` (`${kind}:${draftId}:${imageId}`). */
+  private readonly draftImages = new Map<string, Promise<{ mime: string; data: string } | null>>();
+  /** In-flight `draft_image_get` requests keyed by correlation `id`. */
+  private readonly imageRequests = new Map<number, (img: { mime: string; data: string } | null) => void>();
   private readonly boundBlocks = new WeakSet<Element>();
   private readonly requested = new Set<string>();
   private readonly incomingRequests = new Map<string, DraftRequester>();
@@ -612,14 +749,30 @@ export class SharedDrafts {
       if (frame) {
         const html = m.draft?.html ?? "";
         frame.srcdoc = frameDoc(html);
-        // Then with GLPI's images, once fetched (only if no newer version arrived).
-        if (imageSources(html).length) {
-          void inlineImages(html, this.images).then((full) => {
+        // Then with pasted draft images and GLPI's document images, once fetched.
+        const hasDocImgs = imageSources(html).length > 0;
+        const hasDraftImgs = draftImageIds(html).length > 0;
+        if (hasDocImgs || hasDraftImgs) {
+          void (async () => {
+            let full = hasDraftImgs ? await this.resolveDraftImages(m.kind, m.draft_id, html) : html;
+            if (hasDocImgs) full = await inlineImages(full, this.images);
             if (this.frames.get(key) === frame && full !== html) frame.srcdoc = frameDoc(full);
-          });
+          })();
         }
       }
       if (!m.draft && this.watching?.key === key) this.unwatch();
+    });
+
+    client.on("draft_image", (m) => {
+      if (m.room !== room || m.id === undefined) return;
+      const resolve = this.imageRequests.get(m.id);
+      if (!resolve) return;
+      this.imageRequests.delete(m.id);
+      if (isAllowedImageMime(m.mime) && isValidBase64(m.data) && decodedBase64Bytes(m.data) <= MAX_IMAGE_BYTES) {
+        resolve({ mime: m.mime, data: m.data });
+      } else {
+        resolve(null);
+      }
     });
 
     client.on("draft_request", (m) => {
@@ -633,6 +786,14 @@ export class SharedDrafts {
     });
 
     client.on("error", (m) => {
+      if (m.id !== undefined) {
+        const resolveImg = this.imageRequests.get(m.id);
+        if (resolveImg) {
+          this.imageRequests.delete(m.id);
+          resolveImg(null);
+          return;
+        }
+      }
       const key = m.id !== undefined ? this.pending.get(m.id) : undefined;
       const w = this.writing;
       if (!key || !w || draftKey(w.kind, w.draftId) !== key) return;
@@ -862,6 +1023,7 @@ export class SharedDrafts {
     this.client.send(msg);
     w.shared = false;
     this.incomingRequests.clear();
+    this.uploadedImages.clear();
     this.clearWriterUi(w.block);
     const t = TEXT[this.lang];
     this.note(w.block, toName ? t.handedOffTo(toName) : t.handedOff);
@@ -930,12 +1092,54 @@ export class SharedDrafts {
     if (!resuming) this.scheduleSave();
   }
 
-  /** Sends our draft and updates the localStorage fallback. */
+  /** Fetches a pasted image by id, cached per `(kind, draftId, imageId)`. */
+  private fetchDraftImage(
+    kind: DraftKind,
+    draftId: string,
+    imageId: string,
+  ): Promise<{ mime: string; data: string } | null> {
+    const cacheKey = `${draftKey(kind, draftId)}:${imageId}`;
+    let p = this.draftImages.get(cacheKey);
+    if (!p) {
+      p = new Promise<{ mime: string; data: string } | null>((resolve) => {
+        const reqId = this.client.send({
+          t: "draft_image_get",
+          room: this.room,
+          kind,
+          draft_id: draftId,
+          image_id: imageId,
+        });
+        const timer = setTimeout(() => {
+          if (this.imageRequests.delete(reqId)) resolve(null);
+        }, 10_000);
+        if (typeof (timer as any).unref === "function") (timer as any).unref();
+        this.imageRequests.set(reqId, (img) => {
+          clearTimeout(timer);
+          resolve(img);
+        });
+      });
+      this.draftImages.set(cacheKey, p);
+    }
+    return p;
+  }
+
+  /** Resolves `<img data-glpi-rt-img="...">` placeholders into verified `data:` URLs. */
+  private async resolveDraftImages(kind: DraftKind, draftId: string, html: string): Promise<string> {
+    const ids = draftImageIds(html);
+    if (ids.length === 0) return html;
+    const entries = await Promise.all(
+      ids.map(async (id) => [id, await this.fetchDraftImage(kind, draftId, id)] as const),
+    );
+    return reinjectDraftImages(html, new Map(entries));
+  }
+
+  /** Sends our draft (uploading new pasted images once) and updates the localStorage fallback. */
   private async share(): Promise<void> {
     const w = this.writing;
     if (!w) return;
     const ed = await this.editorIn(w.block, 0);
-    const html = cleanHtml(ed?.getContent() ?? "");
+    const { html, images } = await extractPastedImages(ed?.getContent() ?? "");
+    if (this.writing !== w) return;
     const priv = !!w.block.querySelector<HTMLInputElement>(SEL.isPrivate)?.checked;
     const meta = captureMeta(w.block);
     if (!html.trim()) {
@@ -944,6 +1148,22 @@ export class SharedDrafts {
     }
     saveLocalDraft(this.room, w.kind, { html, private: priv, meta }, this.storage, this.now());
     if (!w.shared) return;
+    const key = draftKey(w.kind, w.draftId);
+    for (const img of images) {
+      const imgKey = `${key}:${img.imageId}`;
+      if (!this.uploadedImages.has(imgKey)) {
+        this.uploadedImages.add(imgKey);
+        this.client.send({
+          t: "draft_image_put",
+          room: this.room,
+          kind: w.kind,
+          draft_id: w.draftId,
+          image_id: img.imageId,
+          mime: img.mime,
+          data: img.data,
+        });
+      }
+    }
     const id = this.client.send({
       t: "draft",
       room: this.room,
@@ -953,7 +1173,7 @@ export class SharedDrafts {
       private: priv,
       meta,
     });
-    this.pending.set(id, draftKey(w.kind, w.draftId));
+    this.pending.set(id, key);
   }
 
   private stopWriting(): void {
@@ -962,6 +1182,7 @@ export class SharedDrafts {
     clearTimeout(w.timer);
     if (w.shared) this.client.send({ t: "draft_end", room: this.room, kind: w.kind, draft_id: w.draftId });
     this.incomingRequests.clear();
+    this.uploadedImages.clear();
     this.clearWriterUi(w.block);
     this.writing = null;
   }
@@ -985,14 +1206,21 @@ export class SharedDrafts {
     if (this.writing && this.writing.block !== block) this.stopWriting();
     this.writing = { kind, draftId, block, shared: true };
     this.incomingRequests.clear();
+    this.uploadedImages.clear();
+    for (const imgId of draftImageIds(html)) {
+      this.uploadedImages.add(`${key}:${imgId}`);
+    }
     this.renderWriterBar(block);
 
     const bs = (globalThis as any).bootstrap;
     bs?.Collapse?.getOrCreateInstance?.(block, { toggle: false })?.show?.();
-    const ed = await this.editorIn(block);
+    const [ed, resolvedHtml] = await Promise.all([
+      this.editorIn(block),
+      this.resolveDraftImages(kind, draftId, html),
+    ]);
     if (!ed || this.writing?.block !== block || this.writing.draftId !== draftId) return;
     this.bindEditor(block, ed);
-    ed.setContent(html);
+    ed.setContent(resolvedHtml);
     restoreMeta(block, meta);
     const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
     if (box && box.checked !== priv) box.click();
