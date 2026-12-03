@@ -67,6 +67,12 @@ other changes are to the examples, for new installs: compare yours with them.
 - `compose.yaml`: Caddy, glpi-realtime and Valkey with a read-only root file system,
   capabilities dropped, `no-new-privileges`; Valkey as its own user, with a health check
   the server waits for; a `caddy-config` volume.
+- Load test (`server/examples/loadtest.rs`): added chaos / restart resilience options
+  `--restart-server` (restarts the embedded server mid-run on the same address) and
+  `--flush-valkey` (runs `FLUSHDB` to simulate a Valkey restart without persistence,
+  verifies revocation, and re-seeds/reconnects with `--recovery-jitter-ms`), both gated
+  by `--check` for 100% recovery and post-recovery event p99. docs/operations.md,
+  "Performance".
 - The server is published as packages too (.deb for Debian and Ubuntu, .rpm for RHEL and
   its derivatives; x86_64 and aarch64): binary, unit, system user, and a configuration
   created from the example only when there is none. They change nothing of a manual
