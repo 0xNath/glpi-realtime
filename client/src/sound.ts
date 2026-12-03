@@ -9,7 +9,7 @@ export class Chime {
   constructor(win: Window = window) {
     const unlock = () => {
       try {
-        const AC = (win as any).AudioContext ?? (win as any).webkitAudioContext;
+        const AC = win.AudioContext ?? win.webkitAudioContext;
         if (AC && !this.ctx) this.ctx = new AC();
         void this.ctx?.resume?.();
       } catch {

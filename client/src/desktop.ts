@@ -14,7 +14,7 @@ export function desktopSupported(win: Window = window): boolean {
 
 export function desktopEnabled(win: Window = window): boolean {
   try {
-    return desktopSupported(win) && (win as any).Notification.permission === "granted" && win.localStorage.getItem(KEY) === "1";
+    return desktopSupported(win) && win.Notification?.permission === "granted" && win.localStorage.getItem(KEY) === "1";
   } catch {
     return false;
   }
@@ -27,7 +27,8 @@ export async function setDesktop(on: boolean, win: Window = window): Promise<boo
       win.localStorage.setItem(KEY, "0");
       return false;
     }
-    const N = (win as any).Notification;
+    const N = win.Notification;
+    if (!N) return false;
     const perm = N.permission === "granted" ? "granted" : await N.requestPermission();
     win.localStorage.setItem(KEY, perm === "granted" ? "1" : "0");
     return perm === "granted";
@@ -51,7 +52,8 @@ export function desktopText(list: InboxList, it: InboxItem, t: Labels): { title:
 export function notifyDesktop(doc: Document, list: InboxList, fresh: InboxItem[], t: Labels): void {
   const win = doc.defaultView;
   if (!win || doc.visibilityState === "visible" || !desktopEnabled(win)) return;
-  const N = (win as any).Notification;
+  const N = win.Notification;
+  if (!N) return;
   for (const it of fresh.slice(0, 3)) {
     const n = desktopText(list, it, t);
     if (!n) continue;

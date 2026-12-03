@@ -1,5 +1,5 @@
 import { backoff } from "./backoff.ts";
-import { CLOSE_REVOKED, type ClientMsg, type Holder, type LockScope, parse, type ServerMsg, VERSION } from "./protocol.ts";
+import { CLOSE_REVOKED, type ClientMsg, type Holder, type LockScope, parse, type ServerMsg, type ServerMsgOf, VERSION } from "./protocol.ts";
 
 export type State = "idle" | "connecting" | "open" | "waiting" | "revoked" | "stopped";
 
@@ -134,11 +134,14 @@ export class RealtimeClient {
   }
 
   /** Message type ("hello", "subscribed", "error", ...) or "*" for all. */
-  on(type: string, h: Handler): () => void {
+  on<K extends ServerMsg["t"]>(type: K, h: (msg: ServerMsgOf<K>) => void): () => void;
+  on(type: "*", h: Handler): () => void;
+  on(type: string, h: Handler): () => void;
+  on(type: string, h: (msg: never) => void): () => void {
     let set = this.handlers.get(type);
     if (!set) this.handlers.set(type, (set = new Set()));
-    set.add(h);
-    return () => set.delete(h);
+    set.add(h as Handler);
+    return () => set.delete(h as Handler);
   }
 
   subscribe(room: string): void {

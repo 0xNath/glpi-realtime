@@ -89,7 +89,7 @@ test("a technician's ticket: connects, subscribes, shows the status, the bell, t
   const { window, document, ws, flush, fetched } = await boot(t, TICKET, { "inbox.php": inboxList, "grant.php": {}, "session.php": { ok: true } });
   const client = (window as any).glpiRealtime;
   assert.equal(ws().url, "wss://glpi.test/ws");
-  assert.equal(document.querySelector("style")?.textContent?.includes("prefers-reduced-motion"), true);
+  assert.equal(document.querySelector("style"), null, "no inline style injected (strict CSP)");
   assert.equal(document.querySelector(".glpi-rt-bell") !== null, true, "the bell, for a technician");
   assert.equal(fetched.some((f) => f.url === "/glpi/plugins/realtime/ajax/inbox.php?read=0&full=0"), true);
 
