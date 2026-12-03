@@ -13,6 +13,7 @@ interface GlpiJQueryCollection {
   before(content: GlpiJQueryCollection): GlpiJQueryCollection;
   prepend(content: GlpiJQueryCollection): GlpiJQueryCollection;
   filter(selector: string): GlpiJQueryCollection;
+  trigger?(event: string): GlpiJQueryCollection;
 }
 
 interface GlpiJQuery {

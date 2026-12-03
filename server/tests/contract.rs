@@ -3,11 +3,11 @@
 //! Ensures shared constants, enum variants, protocol message tags, and serialized
 //! wire frames stay identical across `server/`, `client/`, and `plugin/`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use glpi_realtime::drafts::{self, Draft, Kind};
+use glpi_realtime::drafts::{self, Draft, DraftRequester, Kind};
 use glpi_realtime::events::{self, Actor, Event, ItemRef, Visibility};
 use glpi_realtime::locks::{Holder, Scope};
 use glpi_realtime::presence::PresenceUser;
@@ -176,20 +176,37 @@ fn all_server_messages() -> Vec<ServerMsg> {
         ServerMsg::Draft {
             room: "Ticket:1".into(),
             kind: Kind::Followup,
+            draft_id: "d-1".into(),
             draft: Some(Draft {
                 writer: sample_holder(),
                 html: "<p>hello</p>".into(),
                 private: false,
+                meta: BTreeMap::new(),
                 updated: 1_700_000_001,
+                rev: 1,
+                handoff_open: false,
             }),
         },
         ServerMsg::DraftInfo {
             room: "Ticket:1".into(),
             kind: Kind::Followup,
+            draft_id: "d-1".into(),
             writer: Some(sample_holder()),
             private: false,
             updated: Some(1_700_000_001),
             away: false,
+            rev: 1,
+        },
+        ServerMsg::DraftRequest {
+            room: "Ticket:1".into(),
+            kind: Kind::Followup,
+            draft_id: "d-1".into(),
+            by: DraftRequester {
+                id: 6,
+                name: "Bob".into(),
+                conn: "conn-2".into(),
+                anon: None,
+            },
         },
         ServerMsg::Lock {
             room: "Ticket:1".into(),
@@ -224,6 +241,7 @@ fn all_server_messages() -> Vec<ServerMsg> {
         | ServerMsg::Changed { .. }
         | ServerMsg::Draft { .. }
         | ServerMsg::DraftInfo { .. }
+        | ServerMsg::DraftRequest { .. }
         | ServerMsg::Lock { .. }
         | ServerMsg::Notification { .. } => (),
     };
@@ -262,7 +280,15 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "draft_take",
-            r#"{"v":1,"t":"draft_take","room":"Ticket:1","kind":"followup"}"#,
+            r#"{"v":1,"t":"draft_take","room":"Ticket:1","kind":"followup","draft_id":"d-1"}"#,
+        ),
+        (
+            "draft_request",
+            r#"{"v":1,"t":"draft_request","room":"Ticket:1","kind":"followup","draft_id":"d-1"}"#,
+        ),
+        (
+            "draft_handoff",
+            r#"{"v":1,"t":"draft_handoff","room":"Ticket:1","kind":"followup","draft_id":"d-1","to_conn":"conn-2"}"#,
         ),
         ("watch", r#"{"v":1,"t":"watch","rooms":["Ticket:1"]}"#),
         (
@@ -282,6 +308,8 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
         | ClientMsg::DraftEnd { .. }
         | ClientMsg::DraftWatch { .. }
         | ClientMsg::DraftTake { .. }
+        | ClientMsg::DraftRequest { .. }
+        | ClientMsg::DraftHandoff { .. }
         | ClientMsg::Watch { .. }
         | ClientMsg::Compose { .. } => (),
     };
@@ -328,8 +356,8 @@ fn enums_and_message_tags_match_between_rust_and_ts() {
     let rust_error_codes: BTreeSet<String> = {
         use ErrorCode::*;
         let _all = |c: ErrorCode| match c {
-            BadRequest | UnsupportedVersion | Forbidden | RateLimited | TooManyRooms | Locked
-            | TooLarge | Internal => (),
+            BadRequest | UnsupportedVersion | Forbidden | RateLimited | TooManyRooms
+            | TooManyDrafts | Locked | TooLarge | Internal => (),
         };
         [
             BadRequest,
@@ -337,6 +365,7 @@ fn enums_and_message_tags_match_between_rust_and_ts() {
             Forbidden,
             RateLimited,
             TooManyRooms,
+            TooManyDrafts,
             Locked,
             TooLarge,
             Internal,
@@ -446,7 +475,7 @@ fn wire_format_roundtrip_rust_and_ts() {
 
     // Every ClientMsg sample decodes cleanly in Rust.
     let client_frames = all_client_frames();
-    assert_eq!(client_frames.len(), 12);
+    assert_eq!(client_frames.len(), 14);
 
     // Pipe Rust-serialized ServerMsg frames through the real TypeScript `parse()` in Node.
     let node_ok = Command::new("node")

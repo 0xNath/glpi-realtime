@@ -1,7 +1,9 @@
 //! Editing in a joined room: field locks, `compose`, and shared drafts (drafts.rs). A
 //! draft's content is never logged.
 
-use crate::drafts::{DraftError, Kind};
+use std::collections::BTreeMap;
+
+use crate::drafts::{self, DraftError, DraftRequester, Kind};
 use crate::locks::{self, Scope};
 use crate::presence;
 use crate::protocol::{ErrorCode, Room, ServerMsg};
@@ -95,14 +97,20 @@ impl Connection {
     }
 
     /// `draft`: the first one makes this connection the writer.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn draft_write(
         &mut self,
         room: &str,
         kind: Kind,
+        draft_id: Option<String>,
         html: String,
         private: bool,
+        meta: BTreeMap<String, String>,
         id: Option<u32>,
     ) -> Flow {
+        let Some(draft_id) = drafts::normalize_draft_id(draft_id.as_deref()) else {
+            return self.error(ErrorCode::BadRequest, "invalid draft_id", id);
+        };
         let Some((r, grant)) = self.usable(room) else {
             return self.not_subscribed(id);
         };
@@ -112,7 +120,7 @@ impl Connection {
         match self
             .app
             .drafts
-            .write(&r, kind, self.holder(), html, private)
+            .write(&r, kind, draft_id, self.holder(), html, private, meta)
             .await
         {
             Ok(()) => Ok(()),
@@ -120,16 +128,37 @@ impl Connection {
                 self.error(ErrorCode::Locked, "someone else writes it", id)
             }
             Err(DraftError::TooLarge) => self.error(ErrorCode::TooLarge, "draft too large", id),
-            Err(DraftError::Unavailable) => self.unavailable(id),
+            Err(DraftError::TooManyDrafts) => self.error(
+                ErrorCode::TooManyDrafts,
+                "too many active drafts in this room",
+                id,
+            ),
+            Err(DraftError::InvalidMeta) => {
+                self.error(ErrorCode::BadRequest, "invalid draft metadata", id)
+            }
+            Err(_) => self.unavailable(id),
         }
     }
 
-    /// `draft_end`: the writer sent or discarded its draft.
-    pub(super) async fn draft_end(&mut self, room: &str, kind: Kind, id: Option<u32>) -> Flow {
+    /// `draft_end`: the writer sent or discarded its draft (or the same user discards an
+    /// abandoned one).
+    pub(super) async fn draft_end(
+        &mut self,
+        room: &str,
+        kind: Kind,
+        draft_id: Option<String>,
+        id: Option<u32>,
+    ) -> Flow {
+        let Some(draft_id) = drafts::normalize_draft_id(draft_id.as_deref()) else {
+            return self.error(ErrorCode::BadRequest, "invalid draft_id", id);
+        };
         let Some((r, _)) = self.usable(room) else {
             return self.not_subscribed(id);
         };
-        self.app.drafts.end(&r, kind, &self.conn).await;
+        self.app
+            .drafts
+            .end(&r, kind, draft_id, &self.conn, self.session.uid)
+            .await;
         Ok(())
     }
 
@@ -139,37 +168,57 @@ impl Connection {
         &mut self,
         room: &str,
         kind: Kind,
+        draft_id: Option<String>,
         on: bool,
         id: Option<u32>,
     ) -> Flow {
+        let Some(draft_id) = drafts::normalize_draft_id(draft_id.as_deref()) else {
+            return self.error(ErrorCode::BadRequest, "invalid draft_id", id);
+        };
         let Some((r, grant)) = self.usable(room) else {
             return self.not_subscribed(id);
         };
         if !on {
-            self.app.drafts.unwatch(&r, kind, self.reg.id);
+            self.app.drafts.unwatch(&r, kind, draft_id, self.reg.id);
             return Ok(());
         }
-        match self.app.drafts.content(&r, kind, &grant).await {
+        match self.app.drafts.content(&r, kind, draft_id, &grant).await {
             Some(text) => {
                 self.app
                     .drafts
-                    .watch(&r, kind, self.reg.id, self.ev_tx.clone(), grant);
+                    .watch(&r, kind, draft_id, self.reg.id, self.ev_tx.clone(), grant);
                 self.out.text(text)
             }
             _ => self.error(ErrorCode::Forbidden, "cannot follow this draft", id),
         }
     }
 
-    /// `draft_take`: become the writer of a draft whose writer is inactive or gone.
-    pub(super) async fn draft_take(&mut self, room: &str, kind: Kind, id: Option<u32>) -> Flow {
+    /// `draft_take`: become the writer of a draft whose writer is inactive/gone, open
+    /// for handoff, or the same user.
+    pub(super) async fn draft_take(
+        &mut self,
+        room: &str,
+        kind: Kind,
+        draft_id: Option<String>,
+        id: Option<u32>,
+    ) -> Flow {
+        let Some(draft_id) = drafts::normalize_draft_id(draft_id.as_deref()) else {
+            return self.error(ErrorCode::BadRequest, "invalid draft_id", id);
+        };
         let Some((r, grant)) = self.usable(room) else {
             return self.not_subscribed(id);
         };
-        match self.app.drafts.take(&r, kind, self.holder(), &grant).await {
+        match self
+            .app
+            .drafts
+            .take(&r, kind, draft_id, self.holder(), &grant)
+            .await
+        {
             Ok(Some(d)) => self.out.send(
                 &ServerMsg::Draft {
                     room: r.to_string(),
                     kind,
+                    draft_id: draft_id.to_string(),
                     draft: Some(d),
                 },
                 id,
@@ -177,6 +226,77 @@ impl Connection {
             Ok(None) => self.error(ErrorCode::Forbidden, "no draft to take", id),
             Err(DraftError::Locked(_)) => {
                 self.error(ErrorCode::Locked, "the writer is still there", id)
+            }
+            Err(_) => self.unavailable(id),
+        }
+    }
+
+    /// `draft_request`: ask the active writer for the hand.
+    pub(super) async fn draft_request(
+        &mut self,
+        room: &str,
+        kind: Kind,
+        draft_id: Option<String>,
+        id: Option<u32>,
+    ) -> Flow {
+        let Some(draft_id) = drafts::normalize_draft_id(draft_id.as_deref()) else {
+            return self.error(ErrorCode::BadRequest, "invalid draft_id", id);
+        };
+        let Some((r, grant)) = self.usable(room) else {
+            return self.not_subscribed(id);
+        };
+        let by = DraftRequester {
+            id: self.session.uid,
+            name: self.session.name.clone(),
+            conn: self.conn.clone(),
+            anon: self.session.anon.clone(),
+        };
+        match self
+            .app
+            .drafts
+            .request(&r, kind, draft_id, by, &grant)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(DraftError::Forbidden) => {
+                self.error(ErrorCode::Forbidden, "cannot follow this draft", id)
+            }
+            Err(DraftError::NotFound) => self.error(ErrorCode::Forbidden, "no draft", id),
+            Err(_) => self.unavailable(id),
+        }
+    }
+
+    /// `draft_handoff`: voluntarily transfer ownership to `to_conn`, or open handoff.
+    pub(super) async fn draft_handoff(
+        &mut self,
+        room: &str,
+        kind: Kind,
+        draft_id: Option<String>,
+        to_conn: Option<String>,
+        id: Option<u32>,
+    ) -> Flow {
+        let Some(draft_id) = drafts::normalize_draft_id(draft_id.as_deref()) else {
+            return self.error(ErrorCode::BadRequest, "invalid draft_id", id);
+        };
+        let Some((r, grant)) = self.usable(room) else {
+            return self.not_subscribed(id);
+        };
+        match self
+            .app
+            .drafts
+            .handoff(&r, kind, draft_id, &self.conn, to_conn.as_deref(), &grant)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(DraftError::Forbidden) => {
+                self.error(ErrorCode::Forbidden, "cannot hand off this draft", id)
+            }
+            Err(DraftError::NotFound) => self.error(ErrorCode::Forbidden, "no draft", id),
+            Err(DraftError::Locked(_)) => {
+                self.error(ErrorCode::Locked, "someone else writes it", id)
+            }
+            Err(DraftError::InvalidTarget) => {
+                self.error(ErrorCode::BadRequest, "unknown target connection", id)
             }
             Err(_) => self.unavailable(id),
         }

@@ -49,7 +49,9 @@ impl Connection {
                 composing: None,
             },
         );
-        self.app.hub.join(&r, self.reg.id, self.ev_tx.clone());
+        self.app
+            .hub
+            .join(&r, self.reg.id, self.ev_tx.clone(), grant.clone());
         self.out.send(&ServerMsg::Subscribed { room }, id)?;
         self.app
             .presence
@@ -76,9 +78,10 @@ impl Connection {
         match self.read_grant(&r).await {
             Ok(Some(g)) => {
                 if let Some(j) = self.rooms.get_mut(&r) {
-                    j.grant = g;
+                    j.grant = g.clone();
                     j.stale_until = None;
                 }
+                self.app.hub.update_grant(&r, self.reg.id, g);
                 self.out.send(&ServerMsg::Subscribed { room }, id)
             }
             Ok(None) => {
@@ -247,8 +250,9 @@ impl Connection {
             match self.read_grant(&room).await {
                 Ok(Some(g)) => {
                     if let Some(j) = self.rooms.get_mut(&room) {
-                        j.grant = g;
+                        j.grant = g.clone();
                     }
+                    self.app.hub.update_grant(&room, self.reg.id, g);
                 }
                 Ok(None) => self.regrant(&room)?,
                 // Valkey unavailable: the grant is kept; the next resync reads it again.

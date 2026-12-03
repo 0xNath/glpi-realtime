@@ -380,15 +380,19 @@ async fn the_example_acl_user_is_enough_for_the_server() {
     })
     .await
     .expect("alice sees draft ended");
-    let draft_exists: i64 = vk.client.exists("rt:d:Ticket:1:followup").await.unwrap();
+    let draft_exists: i64 = vk
+        .client
+        .exists("rt:d:Ticket:1:followup:default")
+        .await
+        .unwrap();
     assert_eq!(draft_exists, 0, "draft key must be deleted on draft_end");
 
     // Remote draft pub/sub on rt:dc.
     let _: () = vk
         .client
         .set(
-            "rt:d:Ticket:1:followup",
-            r#"{"writer":{"conn":"remote-draft","id":99,"name":"Remote","since":1},"html":"<p>r</p>","private":false,"updated":1}"#,
+            "rt:d:Ticket:1:followup:default",
+            r#"{"writer":{"conn":"remote-draft","id":99,"name":"Remote","since":1},"html":"<p>r</p>","private":false,"updated":1,"rev":1,"handoff_open":false}"#,
             Some(Expiration::EX(30)),
             None,
             false,
@@ -399,7 +403,7 @@ async fn the_example_acl_user_is_enough_for_the_server() {
         .client
         .publish(
             "rt:dc",
-            r#"{"room":"Ticket:1","kind":"followup","from":"other-instance"}"#,
+            r#"{"op":"changed","room":"Ticket:1","kind":"followup","draft_id":"default","from":"other-instance"}"#,
         )
         .await
         .unwrap();
@@ -409,7 +413,11 @@ async fn the_example_acl_user_is_enough_for_the_server() {
     .await
     .expect("remote draft update not received via rt:dc");
     assert_eq!(remote_draft["writer"]["id"], 99);
-    let _: i64 = vk.client.del("rt:d:Ticket:1:followup").await.unwrap();
+    let _: i64 = vk
+        .client
+        .del("rt:d:Ticket:1:followup:default")
+        .await
+        .unwrap();
 
     // 7. Events pub/sub (rt:ev) and regrant.
     let _: i64 = vk

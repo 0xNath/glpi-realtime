@@ -7,6 +7,7 @@ export type ErrorCode =
   | "forbidden"
   | "rate_limited"
   | "too_many_rooms"
+  | "too_many_drafts"
   | "locked"
   | "too_large"
   | "internal";
@@ -14,14 +15,6 @@ export type ErrorCode =
 export type ByeReason = "revoked" | "shutdown" | "policy" | "slow" | "idle";
 
 export type DraftKind = "followup" | "task" | "solution";
-
-export interface DraftPayload {
-  writer: Holder;
-  html: string;
-  private: boolean;
-  /** Unix seconds. */
-  updated: number;
-}
 
 export type ServerMsg =
   | { v: 1; id?: number; t: "hello"; conn: string; user: { id: number; name: string }; ping_interval: number; lock_ttl?: number }
@@ -39,14 +32,25 @@ export type ServerMsg =
   | { v: 1; id?: number; t: "resync" }
   /** A followed list row changed (fields, status, actors, solution...): no content. */
   | { v: 1; id?: number; t: "changed"; room: string }
-  /** A shared draft, to those who follow it (and to its new writer after a takeover); null when ended. */
-  | { v: 1; id?: number; t: "draft"; room: string; kind: DraftKind; draft: DraftPayload | null }
-  /** Who writes a shared draft (no content), to members who may follow it. */
-  | { v: 1; id?: number; t: "draft_info"; room: string; kind: DraftKind; writer: Holder | null; private: boolean; updated: number | null; away: boolean }
   /** Who edits the item's fields; null: nobody. */
   | { v: 1; id?: number; t: "lock"; room: string; scope: LockScope; holder: Holder | null }
   /** The user's notifications changed: refresh the bell. `alert`: ring in this tab. */
-  | { v: 1; id?: number; t: "notification"; nid: string; kind: string; room: string; by: Actor; alert: boolean };
+  | { v: 1; id?: number; t: "notification"; nid: string; kind: string; room: string; by: Actor; alert: boolean }
+  /** Metadata of a shared draft (no HTML body). */
+  | { v: 1; id?: number; t: "draft_info"; room: string; kind: string; draft_id: string; writer: Holder | null; private: boolean; updated: number | null; away: boolean; rev: number }
+  /** Body of a followed or taken-over shared draft; null when ended. */
+  | { v: 1; id?: number; t: "draft"; room: string; kind: string; draft_id: string; draft: DraftPayload | null }
+  /** Another member asks the active writer to hand off this draft. */
+  | { v: 1; id?: number; t: "draft_request"; room: string; kind: string; draft_id: string; by: { id: number; name: string; conn: string } };
+
+export interface DraftPayload {
+  writer: Holder;
+  html: string;
+  private: boolean;
+  meta?: Record<string, string>;
+  updated: number;
+  rev: number;
+}
 
 export type ServerMsgOf<K extends ServerMsg["t"]> = Extract<ServerMsg, { t: K }>;
 
@@ -110,10 +114,12 @@ export type ClientMsg =
   | { t: "unlock"; room: string; scope?: LockScope }
   | { t: "compose"; room: string; kind: string | null }
   | { t: "watch"; rooms: string[] }
-  | { t: "draft"; room: string; kind: string; html: string; private: boolean }
-  | { t: "draft_end"; room: string; kind: string }
-  | { t: "draft_watch"; room: string; kind: string; on: boolean }
-  | { t: "draft_take"; room: string; kind: string };
+  | { t: "draft"; room: string; kind: string; draft_id: string; html: string; private: boolean; meta?: Record<string, string> }
+  | { t: "draft_end"; room: string; kind: string; draft_id: string }
+  | { t: "draft_watch"; room: string; kind: string; draft_id: string; on: boolean }
+  | { t: "draft_take"; room: string; kind: string; draft_id: string }
+  | { t: "draft_request"; room: string; kind: string; draft_id: string }
+  | { t: "draft_handoff"; room: string; kind: string; draft_id: string; to_conn?: string };
 
 /** Close code meaning "session revoked": do not reconnect before a new GLPI page load. */
 export const CLOSE_REVOKED = 4001;

@@ -4,8 +4,9 @@ Two places, which must agree where they overlap (Valkey, key prefix, cookie name
 
 - **The server**: `/etc/glpi-realtime/config.toml`, from
   [`deploy/examples/config.toml.example`](../deploy/examples/config.toml.example), which
-  describes every setting (including the optional `[metrics] listen` loopback endpoint for
-  Prometheus/Dynatrace scraping). Each one can be overridden with an environment variable
+  describes every setting (including `[drafts] ttl_secs`, 86400 s / 24 h by default, and
+  the optional `[metrics] listen` loopback endpoint for Prometheus/Dynatrace scraping).
+  Each one can be overridden with an environment variable
   `GLPI_RT_<SECTION>__<KEY>` (e.g. `GLPI_RT_VALKEY__URL`).
 - **The plugin**: **Setup > Plugins > Realtime**, "Settings". The page checks the values
   before saving them.

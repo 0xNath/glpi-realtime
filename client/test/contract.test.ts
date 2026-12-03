@@ -43,17 +43,28 @@ const SERVER_SAMPLES: ServerMsg[] = [
     t: "draft",
     room: "Ticket:1",
     kind: "followup",
-    draft: { writer: SAMPLE_HOLDER, html: "<p>hi</p>", private: false, updated: 1_700_000_001 },
+    draft_id: "d-1",
+    draft: { writer: SAMPLE_HOLDER, html: "<p>hi</p>", private: false, updated: 1_700_000_001, rev: 1 },
   },
   {
     v: 1,
     t: "draft_info",
     room: "Ticket:1",
     kind: "followup",
+    draft_id: "d-1",
     writer: SAMPLE_HOLDER,
     private: false,
     updated: 1_700_000_001,
     away: false,
+    rev: 1,
+  },
+  {
+    v: 1,
+    t: "draft_request",
+    room: "Ticket:1",
+    kind: "followup",
+    draft_id: "d-1",
+    by: { id: 6, name: "Bob", conn: "conn-2" },
   },
   { v: 1, t: "lock", room: "Ticket:1", scope: "fields", holder: SAMPLE_HOLDER },
   {
@@ -76,10 +87,12 @@ const CLIENT_SAMPLES: ClientMsg[] = [
   { t: "unlock", room: "Ticket:1", scope: "fields" },
   { t: "compose", room: "Ticket:1", kind: "followup" },
   { t: "watch", rooms: ["Ticket:1"] },
-  { t: "draft", room: "Ticket:1", kind: "followup", html: "<p>hi</p>", private: false },
-  { t: "draft_end", room: "Ticket:1", kind: "followup" },
-  { t: "draft_watch", room: "Ticket:1", kind: "followup", on: true },
-  { t: "draft_take", room: "Ticket:1", kind: "followup" },
+  { t: "draft", room: "Ticket:1", kind: "followup", draft_id: "d-1", html: "<p>hi</p>", private: false },
+  { t: "draft_end", room: "Ticket:1", kind: "followup", draft_id: "d-1" },
+  { t: "draft_watch", room: "Ticket:1", kind: "followup", draft_id: "d-1", on: true },
+  { t: "draft_take", room: "Ticket:1", kind: "followup", draft_id: "d-1" },
+  { t: "draft_request", room: "Ticket:1", kind: "followup", draft_id: "d-1" },
+  { t: "draft_handoff", room: "Ticket:1", kind: "followup", draft_id: "d-1", to_conn: "conn-2" },
 ];
 
 /** Exhaustive compile-time check: adding a ServerMsg variant fails tsc until handled here. */
@@ -99,6 +112,7 @@ function tagOfServer(m: ServerMsg): ServerMsg["t"] {
     case "changed":
     case "draft":
     case "draft_info":
+    case "draft_request":
     case "lock":
     case "notification":
       return m.t;
@@ -124,6 +138,8 @@ function tagOfClient(m: ClientMsg): ClientMsg["t"] {
     case "draft_end":
     case "draft_watch":
     case "draft_take":
+    case "draft_request":
+    case "draft_handoff":
       return m.t;
     default: {
       const _exhaustive: never = m;
@@ -172,6 +188,7 @@ test("ErrorCode, ByeReason, LockScope, DraftKind unions are exhaustive", () => {
     forbidden: true,
     rate_limited: true,
     too_many_rooms: true,
+    too_many_drafts: true,
     locked: true,
     too_large: true,
     internal: true,
@@ -186,7 +203,7 @@ test("ErrorCode, ByeReason, LockScope, DraftKind unions are exhaustive", () => {
   const scopes: Record<LockScope, true> = { fields: true, solution: true };
   const kinds: Record<DraftKind, true> = { followup: true, task: true, solution: true };
 
-  assert.equal(Object.keys(errorCodes).length, 8);
+  assert.equal(Object.keys(errorCodes).length, 9);
   assert.equal(Object.keys(byeReasons).length, 5);
   assert.equal(Object.keys(scopes).length, 2);
   assert.equal(Object.keys(kinds).length, 3);

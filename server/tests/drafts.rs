@@ -22,12 +22,23 @@ const TECH: &[(&str, &str)] = &[
 ];
 const REQUESTER: &[(&str, &str)] = &[("read", "1"), ("add_followup", "1")];
 
-async fn member(addr: std::net::SocketAddr, tok: &str, room: &str) -> Ws {
+async fn member_with_conn(addr: std::net::SocketAddr, tok: &str, room: &str) -> (Ws, String) {
     let mut ws = connect(addr, Some(ORIGIN), Some(tok)).await.unwrap();
-    recv(&mut ws).await; // hello
+    let hello = recv(&mut ws).await;
+    let conn = hello["conn"].as_str().unwrap().to_string();
     send(&mut ws, json!({"v":1,"t":"sub","room":room})).await;
     assert_eq!(recv(&mut ws).await["t"], "subscribed");
-    ws
+    // Wait until subscribe() has finished presence.join and initial lock states.
+    recv_matching(&mut ws, Duration::from_secs(3), |m| {
+        m["t"] == "lock" && m["scope"] == "solution"
+    })
+    .await
+    .expect("initial solution lock state");
+    (ws, conn)
+}
+
+async fn member(addr: std::net::SocketAddr, tok: &str, room: &str) -> Ws {
+    member_with_conn(addr, tok, room).await.0
 }
 
 async fn next_t(ws: &mut Ws, t: &str) -> Option<Value> {
@@ -256,5 +267,360 @@ async fn limits_and_rights() {
         "forbidden",
         "not subscribed"
     );
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn multi_drafts_cap_and_default_id_compat() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 50, "Alice").await;
+    let bob = session(&vk, 51, "Bob").await;
+    grant(&vk, &alice, "Ticket:5", TECH).await;
+    grant(&vk, &bob, "Ticket:5", TECH).await;
+    let mut a = member(addr, &alice, "Ticket:5").await;
+    let mut b = member(addr, &bob, "Ticket:5").await;
+
+    // Omitted draft_id defaults to "default"; rev increments on every write.
+    send(&mut a, write("<p>v1</p>", false)).await;
+    let info1 = next_t(&mut b, "draft_info").await.unwrap();
+    assert_eq!(info1["draft_id"], "default");
+    assert_eq!(info1["rev"], 1);
+    assert!(info1.get("draft").is_none());
+
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"default","html":"<p>v2</p>","private":false}),
+    )
+    .await;
+    let info2 = next_t(&mut b, "draft_info").await.unwrap();
+    assert_eq!(info2["draft_id"], "default");
+    assert_eq!(info2["rev"], 2);
+
+    // Invalid draft_id is rejected with bad_request.
+    send(
+        &mut a,
+        json!({"v":1,"id":99,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"bad:id","html":"<p>x</p>"}),
+    )
+    .await;
+    assert_eq!(
+        next_t(&mut a, "error").await.unwrap()["code"],
+        "bad_request"
+    );
+
+    // Fill up to MAX_DRAFTS_PER_ROOM = 8 active drafts (1 already exists: "default").
+    for i in 1..8 {
+        let did = format!("d_{i}");
+        send(
+            &mut a,
+            json!({"v":1,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":did,"html":format!("<p>{i}</p>")}),
+        )
+        .await;
+        let info = next_t(&mut b, "draft_info").await.unwrap();
+        assert_eq!(info["draft_id"], did);
+        assert_eq!(info["rev"], 1);
+    }
+
+    // Updating an existing draft while at the cap still succeeds.
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"d_1","html":"<p>updated</p>"}),
+    )
+    .await;
+    let upd = next_t(&mut b, "draft_info").await.unwrap();
+    assert_eq!(upd["draft_id"], "d_1");
+    assert_eq!(upd["rev"], 2);
+
+    // 9th distinct draft exceeds the room cap.
+    send(
+        &mut a,
+        json!({"v":1,"id":100,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"d_8","html":"<p>too many</p>"}),
+    )
+    .await;
+    assert_eq!(
+        next_t(&mut a, "error").await.unwrap()["code"],
+        "too_many_drafts"
+    );
+
+    // Ending one frees a slot for a new draft.
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft_end","room":"Ticket:5","kind":"followup","draft_id":"d_7"}),
+    )
+    .await;
+    let ended = next_t(&mut b, "draft_info").await.unwrap();
+    assert_eq!(ended["draft_id"], "d_7");
+    assert_eq!(ended["writer"], Value::Null);
+
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"d_8","html":"<p>fits now</p>"}),
+    )
+    .await;
+    let ok = next_t(&mut b, "draft_info").await.unwrap();
+    assert_eq!(ok["draft_id"], "d_8");
+    assert_eq!(ok["rev"], 1);
+
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn meta_validation_and_roundtrip() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 60, "Alice").await;
+    let bob = session(&vk, 61, "Bob").await;
+    grant(&vk, &alice, "Ticket:5", TECH).await;
+    grant(&vk, &bob, "Ticket:5", TECH).await;
+    let mut a = member(addr, &alice, "Ticket:5").await;
+    let mut b = member(addr, &bob, "Ticket:5").await;
+
+    // Valid metadata roundtrips (including numeric string key).
+    send(
+        &mut a,
+        json!({
+            "v": 1,
+            "t": "draft",
+            "room": "Ticket:5",
+            "kind": "followup",
+            "draft_id": "m1",
+            "html": "<p>with meta</p>",
+            "private": true,
+            "meta": {"1": "numeric-key", "requesttypes_id": "3", "pending": "1"}
+        }),
+    )
+    .await;
+    next_t(&mut b, "draft_info").await.unwrap();
+
+    send(
+        &mut b,
+        json!({"v":1,"t":"draft_watch","room":"Ticket:5","kind":"followup","draft_id":"m1","on":true}),
+    )
+    .await;
+    let d = next_t(&mut b, "draft").await.unwrap();
+    assert_eq!(d["draft_id"], "m1");
+    assert_eq!(d["draft"]["meta"]["1"], "numeric-key");
+    assert_eq!(d["draft"]["meta"]["requesttypes_id"], "3");
+    assert_eq!(d["draft"]["meta"]["pending"], "1");
+
+    // Too many keys (> 16).
+    let mut big_meta = serde_json::Map::new();
+    for i in 0..17 {
+        big_meta.insert(format!("k{i}"), json!("v"));
+    }
+    send(
+        &mut a,
+        json!({"v":1,"id":1,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"m1","html":"x","meta":big_meta}),
+    )
+    .await;
+    assert_eq!(
+        next_t(&mut a, "error").await.unwrap()["code"],
+        "bad_request"
+    );
+
+    // Key > 64 bytes.
+    let mut long_key = serde_json::Map::new();
+    long_key.insert("k".repeat(65), json!("v"));
+    send(
+        &mut a,
+        json!({"v":1,"id":2,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"m1","html":"x","meta":long_key}),
+    )
+    .await;
+    assert_eq!(
+        next_t(&mut a, "error").await.unwrap()["code"],
+        "bad_request"
+    );
+
+    // Value > 256 bytes.
+    send(
+        &mut a,
+        json!({"v":1,"id":3,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"m1","html":"x","meta":{"k": "v".repeat(257)}}),
+    )
+    .await;
+    assert_eq!(
+        next_t(&mut a, "error").await.unwrap()["code"],
+        "bad_request"
+    );
+
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn request_and_handoff_targeted_and_open() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 70, "Alice").await;
+    let bob = session(&vk, 71, "Bob").await;
+    let carol = session(&vk, 72, "Carol").await;
+    let reader = session(&vk, 73, "Reader").await;
+    grant(&vk, &alice, "Ticket:5", TECH).await;
+    grant(&vk, &bob, "Ticket:5", TECH).await;
+    grant(&vk, &carol, "Ticket:5", TECH).await;
+    grant(&vk, &reader, "Ticket:5", &[("read", "1")]).await;
+    let (mut a, _a_conn) = member_with_conn(addr, &alice, "Ticket:5").await;
+    let (mut b, b_conn) = member_with_conn(addr, &bob, "Ticket:5").await;
+    let (mut c, _c_conn) = member_with_conn(addr, &carol, "Ticket:5").await;
+    let (mut r, r_conn) = member_with_conn(addr, &reader, "Ticket:5").await;
+
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"h1","html":"<p>hello</p>","private":false}),
+    )
+    .await;
+    next_t(&mut b, "draft_info").await.unwrap();
+    next_t(&mut c, "draft_info").await.unwrap();
+
+    // Unauthorized reader cannot request hand.
+    send(
+        &mut r,
+        json!({"v":1,"id":1,"t":"draft_request","room":"Ticket:5","kind":"followup","draft_id":"h1"}),
+    )
+    .await;
+    assert_eq!(next_t(&mut r, "error").await.unwrap()["code"], "forbidden");
+
+    // Bob requests the hand -> Alice receives draft_request.
+    send(
+        &mut b,
+        json!({"v":1,"t":"draft_request","room":"Ticket:5","kind":"followup","draft_id":"h1"}),
+    )
+    .await;
+    let req = next_t(&mut a, "draft_request").await.unwrap();
+    assert_eq!(req["room"], "Ticket:5");
+    assert_eq!(req["kind"], "followup");
+    assert_eq!(req["draft_id"], "h1");
+    assert_eq!(req["by"]["id"], 71);
+    assert_eq!(req["by"]["name"], "Bob");
+    assert_eq!(req["by"]["conn"], b_conn);
+
+    // Alice cannot hand off to an unauthorized member (reader).
+    send(
+        &mut a,
+        json!({"v":1,"id":2,"t":"draft_handoff","room":"Ticket:5","kind":"followup","draft_id":"h1","to_conn":r_conn}),
+    )
+    .await;
+    assert_eq!(next_t(&mut a, "error").await.unwrap()["code"], "forbidden");
+
+    // Non-writer Bob cannot hand off Alice's draft.
+    send(
+        &mut b,
+        json!({"v":1,"id":3,"t":"draft_handoff","room":"Ticket:5","kind":"followup","draft_id":"h1"}),
+    )
+    .await;
+    assert_eq!(next_t(&mut b, "error").await.unwrap()["code"], "locked");
+
+    // Targeted handoff: Alice -> Bob. Bob receives draft directly, everyone gets draft_info.
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft_handoff","room":"Ticket:5","kind":"followup","draft_id":"h1","to_conn":b_conn}),
+    )
+    .await;
+    let handed = next_t(&mut b, "draft").await.unwrap();
+    assert_eq!(handed["draft_id"], "h1");
+    assert_eq!(handed["draft"]["html"], "<p>hello</p>");
+    assert_eq!(handed["draft"]["writer"]["id"], 71);
+    assert_eq!(handed["draft"]["writer"]["conn"], b_conn);
+    assert_eq!(handed["draft"]["handoff_open"], false);
+
+    let info_c = next_t(&mut c, "draft_info").await.unwrap();
+    assert_eq!(info_c["writer"]["id"], 71);
+    assert_eq!(info_c["away"], false);
+
+    // Open handoff: Bob opens it without to_conn -> away becomes true, Carol can take immediately.
+    send(
+        &mut b,
+        json!({"v":1,"t":"draft_handoff","room":"Ticket:5","kind":"followup","draft_id":"h1"}),
+    )
+    .await;
+    let open_info = next_t(&mut c, "draft_info").await.unwrap();
+    assert_eq!(open_info["writer"]["id"], 71);
+    assert_eq!(open_info["away"], true);
+
+    send(
+        &mut c,
+        json!({"v":1,"id":4,"t":"draft_take","room":"Ticket:5","kind":"followup","draft_id":"h1"}),
+    )
+    .await;
+    let taken = recv_matching(&mut c, Duration::from_secs(3), |m| m["id"] == 4)
+        .await
+        .unwrap();
+    assert_eq!(taken["t"], "draft");
+    assert_eq!(taken["draft"]["writer"]["id"], 72);
+    assert_eq!(taken["draft"]["handoff_open"], false);
+
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn same_user_can_reclaim_or_discard_own_draft() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 80, "Alice").await;
+    let bob = session(&vk, 81, "Bob").await;
+    grant(&vk, &alice, "Ticket:5", TECH).await;
+    grant(&vk, &bob, "Ticket:5", TECH).await;
+    let mut a1 = member(addr, &alice, "Ticket:5").await;
+    let mut a2 = member(addr, &alice, "Ticket:5").await;
+    let mut b = member(addr, &bob, "Ticket:5").await;
+
+    send(
+        &mut a1,
+        json!({"v":1,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"own1","html":"<p>tab1</p>"}),
+    )
+    .await;
+    next_t(&mut b, "draft_info").await.unwrap();
+
+    // Same user on a second tab can reclaim their own draft even while tab 1 is active.
+    send(
+        &mut a2,
+        json!({"v":1,"id":10,"t":"draft_take","room":"Ticket:5","kind":"followup","draft_id":"own1"}),
+    )
+    .await;
+    let reclaimed = recv_matching(&mut a2, Duration::from_secs(3), |m| m["id"] == 10)
+        .await
+        .unwrap();
+    assert_eq!(reclaimed["t"], "draft");
+    assert_eq!(reclaimed["draft"]["html"], "<p>tab1</p>");
+    assert_eq!(reclaimed["draft"]["writer"]["id"], 80);
+
+    // While tab 2 is active, tab 1 cannot discard it with draft_end.
+    send(
+        &mut a1,
+        json!({"v":1,"t":"draft_end","room":"Ticket:5","kind":"followup","draft_id":"own1"}),
+    )
+    .await;
+    // Consume the draft_info from take first, then ensure no null-writer draft_info arrives.
+    let info_take = next_t(&mut b, "draft_info").await.unwrap();
+    assert_eq!(info_take["writer"]["id"], 80);
+    assert!(
+        quiet(&mut b, "draft_info").await,
+        "other active tab cannot end it"
+    );
+
+    // After tab 2 closes (F5 / closed tab), Alice's other tab can discard her own abandoned draft.
+    a2.close(None).await.unwrap();
+    let away_info = next_t(&mut b, "draft_info").await.unwrap();
+    assert_eq!(away_info["away"], true);
+
+    // Bob still cannot discard Alice's abandoned draft.
+    send(
+        &mut b,
+        json!({"v":1,"t":"draft_end","room":"Ticket:5","kind":"followup","draft_id":"own1"}),
+    )
+    .await;
+    assert!(
+        quiet(&mut b, "draft_info").await,
+        "another user cannot discard it"
+    );
+
+    // Alice's tab 1 discards her own abandoned draft.
+    send(
+        &mut a1,
+        json!({"v":1,"t":"draft_end","room":"Ticket:5","kind":"followup","draft_id":"own1"}),
+    )
+    .await;
+    let ended = next_t(&mut b, "draft_info").await.unwrap();
+    assert_eq!(ended["draft_id"], "own1");
+    assert_eq!(ended["writer"], Value::Null);
+
     srv.stop().await.unwrap();
 }
