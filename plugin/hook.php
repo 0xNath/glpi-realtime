@@ -5,10 +5,12 @@
  */
 
 use GlpiPlugin\Realtime\Access;
+use GlpiPlugin\Realtime\Anchors;
 use GlpiPlugin\Realtime\Inbox;
 use GlpiPlugin\Realtime\Reads;
 use GlpiPlugin\Realtime\SharedRead;
 use GlpiPlugin\Realtime\Settings;
+use GlpiPlugin\Realtime\Valkey;
 
 function plugin_realtime_install(): bool
 {
@@ -25,6 +27,9 @@ function plugin_realtime_install(): bool
     if (($current['enabled_itemtypes'] ?? null) === Settings::OLD_ITEMTYPES) {
         Config::setConfigurationValues(Settings::CONTEXT, ['enabled_itemtypes' => Settings::DEFAULTS['enabled_itemtypes']]);
     }
+
+    // What browsers did not find in GLPI's pages concerned the previous version.
+    Valkey::run(static fn(Redis $r) => Anchors::clear($r));
 
     // The right to use the plugin, given to every existing profile when it is created
     // (Access); later upgrades keep what administrators chose.

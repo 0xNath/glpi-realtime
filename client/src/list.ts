@@ -3,6 +3,7 @@ import { own, register } from "./i18n.ts";
 import { labels, look, others } from "./presence.ts";
 import type { PresenceUser } from "./protocol.ts";
 import { itemtypeOf } from "./room.ts";
+import { SEL } from "./glpi.ts";
 
 /**
  * Who is on each ticket, change or problem of a GLPI list (search results): small avatars
@@ -21,10 +22,10 @@ const FORM_TYPES: Record<string, string> = { ticket: "Ticket", change: "Change",
  * item type: GLPI says which are enabled) or, for tickets, changes and problems, its link.
  */
 export function rowKey(row: Element): string | null {
-  const box = row.querySelector<HTMLInputElement>("input.massive_action_checkbox[name^='item[']");
+  const box = row.querySelector<HTMLInputElement>(SEL.rowCheckbox);
   const m = box?.name.match(/^item\[([A-Za-z_][A-Za-z0-9_\\]*)\]\[([1-9][0-9]*)\]$/);
   if (m) return `${m[1]}:${m[2]}`;
-  for (const a of Array.from(row.querySelectorAll<HTMLAnchorElement>("a[href*='.form.php']"))) {
+  for (const a of Array.from(row.querySelectorAll<HTMLAnchorElement>(SEL.formLink))) {
     const [, form, id] = (a.getAttribute("href") ?? "").match(/\/front\/(ticket|change|problem)\.form\.php\?(?:.*&)?id=([1-9][0-9]*)/) ?? [];
     const itemtype = form && own(FORM_TYPES, form);
     if (itemtype && id) return `${itemtype}:${id}`;
@@ -35,9 +36,9 @@ export function rowKey(row: Element): string | null {
 /** Where the avatars go: the title column, else the cell holding the item's link. */
 function cellOf(row: Element): Element | null {
   return (
-    row.querySelector("td[data-searchopt-content-id='1']") ??
-    row.querySelector("a[href*='.form.php']")?.closest("td") ??
-    row.querySelector("td:nth-child(2)")
+    row.querySelector(SEL.titleCell) ??
+    row.querySelector(SEL.formLink)?.closest("td") ??
+    row.querySelector(SEL.firstColumn)
   );
 }
 
@@ -124,7 +125,7 @@ export class ListPresence {
 
   /** Above the list: how many rows changed, and a button to refresh it. */
   private banner(): void {
-    const table = this.doc.querySelector("table.search-results");
+    const table = this.doc.querySelector(SEL.results);
     if (!table) return;
     let el = this.doc.querySelector<HTMLElement>(".glpi-rt-list-changed");
     if (!this.changed.size && !this.stale) return el?.remove();
@@ -136,7 +137,7 @@ export class ListPresence {
         h("span", { class: "glpi-rt-list-changed-text" }),
         h("button", { type: "button", class: "btn btn-sm btn-primary", text: t.refresh, onclick: () => this.reload() }),
       );
-      (table.closest(".table-responsive") ?? table).before(el);
+      (table.closest(SEL.resultsWrapper) ?? table).before(el);
     }
     el.querySelector(".glpi-rt-list-changed-text")!.textContent = this.changed.size ? t.changed(this.changed.size) : t.stale;
   }
@@ -149,7 +150,7 @@ export class ListPresence {
 
   private rows(): Map<string, Element> {
     const out = new Map<string, Element>();
-    for (const row of Array.from(this.doc.querySelectorAll("table.search-results tbody tr"))) {
+    for (const row of Array.from(this.doc.querySelectorAll(SEL.resultRows))) {
       const k = rowKey(row);
       if (k && !out.has(k) && out.size < MAX_ROWS) out.set(k, row);
     }
@@ -174,7 +175,7 @@ export class ListPresence {
   }
 
   private paint(room: string): void {
-    for (const row of Array.from(this.doc.querySelectorAll("table.search-results tbody tr"))) {
+    for (const row of Array.from(this.doc.querySelectorAll(SEL.resultRows))) {
       if (rowKey(row) !== room) continue;
       const changed = this.changed.has(room);
       if (row.classList.contains("glpi-rt-row-changed") !== changed) {

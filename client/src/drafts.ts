@@ -1,6 +1,7 @@
 import { own, register } from "./i18n.ts";
 import { h, icon } from "./dom.ts";
 import type { Holder } from "./protocol.ts";
+import { SEL } from "./glpi.ts";
 
 /**
  * Shared answer drafts (step 5): one per item and kind (followup, task, solution).
@@ -270,7 +271,7 @@ export class SharedDrafts {
   /** Buttons and live view for a placeholder of `kind` written by `uid`. */
   decorate(el: HTMLElement, kind: DraftKind, uid: number): void {
     const info = this.infos.get(kind);
-    const body = el.querySelector(".card-body") ?? el;
+    const body = el.querySelector(SEL.cardBody) ?? el;
     body.querySelector(".glpi-rt-draft-actions")?.remove();
     body.querySelector(".glpi-rt-draft-view")?.remove();
     if (!info?.writer || info.writer.id !== uid || info.writer.conn === this.client.conn) return;
@@ -315,7 +316,7 @@ export class SharedDrafts {
 
   private blockOf(kind: DraftKind): Element | null {
     for (const [cls, k] of Object.entries(DRAFT_BLOCKS)) {
-      const el = this.doc.getElementById(`new-${cls}-block`);
+      const el = this.doc.getElementById(SEL.answerBlock(cls));
       if (k === kind && el) return el;
     }
     return null;
@@ -346,7 +347,7 @@ export class SharedDrafts {
       this.writing.timer = setTimeout(() => void this.share(), 700);
     };
     ed.on("input change keyup undo redo SetContent", schedule);
-    block.querySelector("input[name='is_private']")?.addEventListener("change", schedule);
+    block.querySelector(SEL.isPrivate)?.addEventListener("change", schedule);
     // What was typed (or prefilled by a GLPI template) before we listened is shared too.
     schedule();
   }
@@ -358,7 +359,7 @@ export class SharedDrafts {
     const ed = await this.editorIn(w.block, 0);
     const html = cleanHtml(ed?.getContent() ?? "");
     if (!html.trim()) return;
-    const priv = !!w.block.querySelector<HTMLInputElement>("input[name='is_private']")?.checked;
+    const priv = !!w.block.querySelector<HTMLInputElement>(SEL.isPrivate)?.checked;
     const id = this.client.send({ t: "draft", room: this.room, kind: w.kind, html, private: priv });
     this.pending.set(id, w.kind);
   }
@@ -381,7 +382,7 @@ export class SharedDrafts {
     const ed = await this.editorIn(block);
     if (!ed) return;
     ed.setContent(html);
-    const box = block.querySelector<HTMLInputElement>("input[name='is_private']");
+    const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
     if (box && box.checked !== priv) box.click();
     this.writing = { kind, block, shared: true };
     // A solution taken over brings its locks along (same rules: the writer was away).
@@ -392,7 +393,7 @@ export class SharedDrafts {
   }
 
   private note(block: Element, text: string): void {
-    const body = block.querySelector(".card-body") ?? block;
+    const body = block.querySelector(SEL.cardBody) ?? block;
     let el = body.querySelector<HTMLElement>(".glpi-rt-draft-note");
     if (!el) {
       el = h("div", { class: "glpi-rt-draft-note", role: "status" });

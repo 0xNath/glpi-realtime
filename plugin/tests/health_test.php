@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/bootstrap.php';
 
+use GlpiPlugin\Realtime\Anchors;
 use GlpiPlugin\Realtime\Health;
 use GlpiPlugin\Realtime\Valkey;
 
@@ -390,5 +391,35 @@ check($res['ws_location'][0] === Health::ERROR && str_contains($res['ws_location
 Health::$urlBase = 'https://glpi.example.org/';
 Health::$requestOrigin = 'https://glpi.example.org';
 Health::$http = null;
+
+// --- What browsers did not find in GLPI's pages (Anchors) ------------------------------
+Anchors::$glpiVersion = '12.1.0';
+$res = results();
+check($res['glpi_pages'][0] === Health::OK, 'GLPI\'s pages: nothing reported, OK');
+$report = ['feature' => 'timeline', 'missing' => ['.itil-timeline'], 'page' => '/glpi/front/ticket.form.php'];
+check(Anchors::record($report, 1_800_000_000), 'a report from the client is stored');
+$res = results();
+check(
+    $res['glpi_pages'][0] === Health::WARNING
+        && str_contains($res['glpi_pages'][1], 'live timeline: .itil-timeline not found on /glpi/front/ticket.form.php (GLPI 12.1.0, ')
+        && str_contains($res['glpi_pages'][2], 'issue tracker'),
+    'GLPI\'s pages: a warning naming the feature, what is missing, where, on which GLPI'
+);
+$ttl = $r->ttl('rt:anchors');
+check($ttl > 6 * 86400 && $ttl <= 7 * 86400, 'reports are forgotten a week after the last one');
+foreach ([
+    'unknown feature'      => ['feature' => 'admin'] + $report,
+    'markup in a selector' => ['missing' => ['<img src=x>']] + $report,
+    'no selector'          => ['missing' => []] + $report,
+    'too many selectors'   => ['missing' => array_fill(0, 6, '.a')] + $report,
+    'not a list'           => ['missing' => ['a' => '.x']] + $report,
+    'odd page'             => ['page' => 'https://evil.example/x'] + $report,
+    'not an object'        => 'timeline',
+] as $what => $bad) {
+    check(!Anchors::record($bad), "a report is refused: $what");
+}
+check(count(Anchors::reports($r)) === 1, 'refused reports leave nothing');
+Anchors::clear($r);
+check(results()['glpi_pages'][0] === Health::OK, 'cleared (the plugin was upgraded): OK again');
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

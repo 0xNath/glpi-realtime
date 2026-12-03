@@ -7,6 +7,13 @@ Server and plugin share one version number. Upgrades never change your configura
 
 Nothing to edit.
 
+- When a GLPI version changes its pages, the features that depend on them turn
+  themselves off instead of misbehaving, and the plugin's checks say so: a new check,
+  "GLPI's pages", lists what browsers did not find (which feature, what, on which page and
+  GLPI version). A ticket whose timeline cannot be followed live shows the "Refresh"
+  banner instead. The client finds every element of GLPI's pages in one place
+  (`client/src/glpi.ts`), and finds the fields form by the plugin's own hidden field rather
+  than by GLPI's form id. docs/troubleshooting.md, "GLPI's pages".
 - Shared drafts no longer reach requesters. A followup or task draft is only shared with,
   and followed by, those who may see private answers, whatever its "Private" box says:
   the box is often ticked after the text is typed, and what had been pushed live could

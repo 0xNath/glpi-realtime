@@ -3,6 +3,7 @@ import { h, icon } from "./dom.ts";
 import type { Holder, PresenceUser } from "./protocol.ts";
 import { noun } from "./updates.ts";
 import { itemtypeOf } from "./room.ts";
+import { MARK, SEL } from "./glpi.ts";
 
 /**
  * Single editor of an item's fields (step 4). Tickets, changes and problems: the
@@ -123,36 +124,55 @@ export interface FormTarget {
   contains(el: Element): boolean;
 }
 
+/** The form holding the plugin's own field (ConcurrencyGuard, `post_item_form`): the item's form. */
+function markedForm(doc: Document): HTMLFormElement | null {
+  return doc.querySelector(MARK.dateMod)?.closest("form") ?? null;
+}
+
+/** Buttons outside a form that submit it (`form="…"`). Its `form.id` cannot be used:
+ * GLPI's forms hold an input named "id", which hides it. */
+function outsideOf(doc: Document, f: HTMLFormElement | null): Element[] {
+  const name = f?.getAttribute("id");
+  return name ? Array.from(doc.querySelectorAll(`button[form="${attr(name)}"]`)) : [];
+}
+
 /** Tickets, changes, problems: the fields panel, and the description's edit buttons. */
 export function itilTarget(doc: Document): FormTarget {
+  const form = () => markedForm(doc) ?? (doc.getElementById(SEL.itilForm) as HTMLFormElement | null);
   return {
-    form: () => doc.getElementById("itil-form") as HTMLFormElement | null,
-    outside: () => Array.from(doc.querySelectorAll("button[form='itil-form']")),
-    contains: (el) =>
-      !!el.closest("#itil-form") ||
-      el.matches("button[form='itil-form']") ||
-      !!el.closest("button[form='itil-form']") ||
-      !!el.closest(".ITILContent .timeline-item-buttons, .ITILContent .edit-content"),
+    form,
+    outside: () => outsideOf(doc, form()),
+    contains: (el) => {
+      const f = form();
+      const name = f?.getAttribute("id");
+      return (
+        (!!f && f.contains(el)) ||
+        (!!name && !!el.closest(`button[form="${attr(name)}"]`)) ||
+        !!el.closest(`${SEL.itilContent} .timeline-item-buttons, ${SEL.itilContent} .edit-content`)
+      );
+    },
   };
 }
 
 /**
- * Other items: the form that saves this very item (its `id` field, a Save button). Its
- * `form.id` cannot be used: GLPI's forms hold an input named "id", which hides it.
+ * Other items: the form that saves this very item. The plugin's field marks it; else (the
+ * plugin's hook did not reach that form) the form with the item's `id` and a Save button.
  */
 export function itemTarget(doc: Document, room: string): FormTarget {
   const id = room.slice(room.lastIndexOf(":") + 1);
-  const form = (): HTMLFormElement | null =>
-    Array.from(doc.querySelectorAll("form")).find((f) => {
-      const field = f.querySelector<HTMLInputElement>(":scope input[name='id']");
-      return field?.value === id && !!f.querySelector("button[name='update'], input[name='update']");
-    }) ?? null;
+  const form = (): HTMLFormElement | null => {
+    const marked = markedForm(doc);
+    if (marked?.querySelector(SEL.saveButton)) return marked;
+    return (
+      Array.from(doc.querySelectorAll("form")).find((f) => {
+        const field = f.querySelector<HTMLInputElement>(":scope input[name='id']");
+        return field?.value === id && !!f.querySelector(SEL.saveButton);
+      }) ?? null
+    );
+  };
   return {
     form,
-    outside: () => {
-      const name = form()?.getAttribute("id");
-      return name ? Array.from(doc.querySelectorAll(`button[form="${attr(name)}"]`)) : [];
-    },
+    outside: () => outsideOf(doc, form()),
     contains: (el) => {
       const f = form();
       if (!f) return false;

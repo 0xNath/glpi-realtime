@@ -74,6 +74,7 @@ final class Health
         if ($r !== null) {
             $out[] = self::grouped('valkey', self::version($r));
             $out[] = self::grouped('valkey', self::permissions($r));
+            $out[] = self::grouped('glpi', self::pages($r));
             if (!$cli) {
                 $out[] = self::grouped('glpi', self::sessionToken($r)); // no GLPI session on the command line
             }
@@ -393,6 +394,49 @@ final class Health
             self::ERROR,
             sprintf(__('%s %s does not expire hash fields (presence needs HEXPIRE).', 'realtime'), $name, $v),
             sprintf(__('Upgrade to Valkey %s or later (or Redis %s or later).', 'realtime'), self::MIN_VALKEY, self::MIN_REDIS)
+        );
+    }
+
+    /**
+     * What browsers did not find in GLPI's pages this week (Anchors): features left off.
+     *
+     * @return Check
+     */
+    private static function pages(Redis $r): array
+    {
+        $label = __('GLPI\'s pages', 'realtime');
+        try {
+            $reports = Anchors::reports($r);
+        } catch (Throwable $e) {
+            return self::check('glpi_pages', $label, self::WARNING, $e->getMessage());
+        }
+        if ($reports === []) {
+            return self::check('glpi_pages', $label, self::OK, __('Browsers found what they need in GLPI\'s pages.', 'realtime'));
+        }
+        $names = [
+            'presence' => __('presence on items', 'realtime'),
+            'timeline' => __('live timeline', 'realtime'),
+            'bell'     => __('bell in the header', 'realtime'),
+            'list'     => __('presence on lists', 'realtime'),
+        ];
+        $lines = [];
+        foreach ($reports as $feature => $rep) {
+            $lines[] = sprintf(
+                // TRANS: %1$s a feature, %2$s CSS selectors, %3$s a page, %4$s GLPI's version, %5$s a date
+                __('%1$s: %2$s not found on %3$s (GLPI %4$s, %5$s)', 'realtime'),
+                $names[$feature] ?? $feature,
+                implode(', ', $rep['missing']),
+                $rep['page'] !== '' ? $rep['page'] : '?',
+                $rep['glpi'] !== '' ? $rep['glpi'] : '?',
+                date('Y-m-d H:i', $rep['at'])
+            );
+        }
+        return self::check(
+            'glpi_pages',
+            $label,
+            self::WARNING,
+            sprintf(__('GLPI\'s pages are not what these features expect; they stay off there: %s.', 'realtime'), implode('; ', $lines)),
+            __('Look for a plugin version supporting this GLPI version, or report it on the plugin\'s issue tracker with these details. Reports are forgotten a week after the last one, and when the plugin is upgraded.', 'realtime')
         );
     }
 

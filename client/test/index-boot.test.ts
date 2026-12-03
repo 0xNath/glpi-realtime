@@ -45,7 +45,7 @@ async function boot(t: TestContext, html: string, endpoints: Record<string, unkn
   const store = new Map<string, string>();
   Object.assign(window, { WebSocket: FakeWs, CFG_GLPI: { root_doc: "/glpi" } });
   Object.assign(globalThis, {
-    location: { protocol: "https:", host: "glpi.test", href: "" },
+    location: { protocol: "https:", host: "glpi.test", href: "", pathname: "/glpi/front/ticket.form.php" },
     localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) },
     MutationObserver: window.MutationObserver,
     fetch: async (url: string, init: RequestInit = {}) => {
@@ -81,7 +81,8 @@ const TICKET = `<!doctype html><html><head></head><body>
   <div id="navigationheader"></div>
   <div id="itil-object-container" data-glpi-realtime-room="Ticket:5">
     <form id="itil-form"><input name="name" value="Printer"><button name="update" type="submit">Save</button></form>
-    <div class="itil-timeline"><div class="timeline-item ITILContent" data-itemtype="Ticket" data-items-id="5"></div></div>
+    <a data-bs-target="#tab-main" data-glpi-ajax-content="/glpi/ajax/common.tabs.php?id=5">Ticket</a>
+    <div class="tab-pane" id="tab-main"><div class="itil-timeline"><div class="timeline-item ITILContent" data-itemtype="Ticket" data-items-id="5"></div></div></div>
   </div></body></html>`;
 
 test("a technician's ticket: connects, subscribes, shows the status, the bell, the editor; follows the DOM", async (t) => {
@@ -144,6 +145,25 @@ test("a technician's ticket: connects, subscribes, shows the status, the bell, t
   const updates = document.querySelectorAll(".glpi-rt-updates").length;
   ws().says({ t: "event", room: "Ticket:6", kind: "item.update", by: { id: 1, name: "Me" } });
   assert.equal(document.querySelectorAll(".glpi-rt-updates").length, updates);
+});
+
+test("GLPI's markup changed: the live timeline stays off (the banner instead), the plugin is told once", async (t) => {
+  // A timeline GLPI no longer puts in a tab the client can reload (a future GLPI).
+  const html = TICKET.replace(/<a data-bs-target[^>]*>Ticket<\/a>/, "");
+  const { document, ws, flush, fetched } = await boot(t, html, { "inbox.php": inboxList, "anchors.php": {} });
+  ws().says(hello);
+  ws().says({ t: "subscribed", room: "Ticket:5" });
+  ws().says({ t: "event", room: "Ticket:5", kind: "followup.add", by: { id: 2, name: "Bob" } });
+  assert.match(document.querySelector(".glpi-rt-updates")?.textContent ?? "", /Bob/, "the refresh banner tells about the followup");
+  await flush();
+  const reports = fetched.filter((f) => f.url === "/glpi/plugins/realtime/ajax/anchors.php");
+  assert.equal(reports.length, 1, "told once, whatever the DOM does next");
+  assert.deepEqual(JSON.parse(reports[0]!.body!), { feature: "timeline", missing: [".tab-pane + a[data-glpi-ajax-content]"], page: "/glpi/front/ticket.form.php" });
+  // GLPI keeps changing the page: no other report for the same feature.
+  document.body.append(document.createElement("div"));
+  await new Promise((r) => setImmediate(r));
+  await flush();
+  assert.equal(fetched.filter((f) => f.url === "/glpi/plugins/realtime/ajax/anchors.php").length, 1);
 });
 
 test("resync: the items shown may be out of date, the bell reloads", async (t) => {

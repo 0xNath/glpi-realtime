@@ -1,6 +1,7 @@
 import { own, register } from "./i18n.ts";
 import type { Actor, ItemEvent } from "./protocol.ts";
 import { itemtypeOf } from "./room.ts";
+import { SEL } from "./glpi.ts";
 
 /**
  * "Bob added a followup · Refresh": shown on the item when someone else changes it.
@@ -204,9 +205,9 @@ function ensureStyle(doc: Document): void {
 }
 
 function anchor(doc: Document): { parent: Element; before: Node | null } | null {
-  const container = doc.getElementById("itil-object-container");
+  const container = doc.getElementById(SEL.itilContainer);
   if (container) return { parent: container, before: container.firstChild };
-  const main = doc.querySelector("main, #page");
+  const main = doc.querySelector(SEL.main);
   return main ? { parent: main, before: main.firstChild } : null;
 }
 

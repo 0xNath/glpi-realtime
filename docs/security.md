@@ -124,6 +124,15 @@ paths made of a restricted character set (no quote, parenthesis, backslash or sp
 `//`), colors must be `#hex`: checked by the server and again by the client before being
 used in `style`. User cards come from GLPI itself (`ajax/comments.php`, `canView()`).
 
+## Reports about GLPI's pages
+
+A browser that does not find in GLPI's page what a feature decorates tells the plugin
+(`ajax/anchors.php`, logged-in users with the plugin's right): which feature, the CSS
+selectors it missed, the page's path. The plugin accepts only its known features and
+selector-like strings, keeps the last report per feature a week in Valkey (`rt:anchors`),
+and shows it as a warning of its checks. A user can thus put a misleading warning there,
+nothing more.
+
 ## Abuse limits (per instance)
 
 Connections per user and per instance, message size, rooms per connection, token buckets

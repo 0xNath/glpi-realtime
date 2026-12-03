@@ -3,6 +3,7 @@ import { register } from "./i18n.ts";
 import type { InboxList } from "./inbox.ts";
 import { rowKey } from "./list.ts";
 import { isReversed } from "./timeline.ts";
+import { SEL } from "./glpi.ts";
 
 /**
  * What the user has not read yet:
@@ -41,7 +42,7 @@ function lang(doc: Document): "fr" | "en" {
 function entryOf(timeline: Element, key: string): Element | null {
   const [type, id, action] = key.split(":");
   if (!/^[A-Za-z_]+$/.test(type ?? "") || !/^[1-9][0-9]*$/.test(id ?? "") || (action !== undefined && !/^[a-z-]+$/.test(action))) return null;
-  for (const el of Array.from(timeline.querySelectorAll(`:scope > .timeline-item[data-itemtype="${type}"][data-items-id="${id}"]`))) {
+  for (const el of Array.from(timeline.querySelectorAll(`:scope > ${SEL.timelineEntry}[data-itemtype="${type}"][data-items-id="${id}"]`))) {
     if (action === undefined || el.getAttribute("data-item-action") === action) return el;
   }
   return null;
@@ -54,7 +55,7 @@ function entryOf(timeline: Element, key: string): Element | null {
  */
 export function markTimeline(doc: Document): Element[] {
   const source = doc.querySelector(`[${UNREAD_ATTR}]:not([data-done])`);
-  const timeline = doc.querySelector(".itil-timeline");
+  const timeline = doc.querySelector(SEL.timeline);
   if (!source || !timeline) return [];
   source.setAttribute("data-done", "1"); // once per form displayed
   let keys: unknown;
@@ -80,11 +81,11 @@ export function markTimeline(doc: Document): Element[] {
 export function markRows(doc: Document, list: InboxList): number {
   const unread = new Set(list.items.filter((i) => !i.is_read).map((i) => i.key));
   let n = 0;
-  for (const row of Array.from(doc.querySelectorAll("table.search-results tbody tr"))) {
+  for (const row of Array.from(doc.querySelectorAll(SEL.resultRows))) {
     const key = rowKey(row);
     const on = key !== null && unread.has(key);
     row.classList.toggle("glpi-rt-row-unread", on);
-    const cell = row.querySelector("td[data-searchopt-content-id='1']") ?? row.querySelector("a[href*='.form.php']")?.closest("td");
+    const cell = row.querySelector(SEL.titleCell) ?? row.querySelector(SEL.formLink)?.closest("td");
     const dot = cell?.querySelector(":scope > .glpi-rt-row-dot");
     if (on && cell && !dot) cell.prepend(h("span", { class: "glpi-rt-row-dot", title: TEXT[lang(doc)].row, "aria-label": TEXT[lang(doc)].row, role: "img" }));
     if (!on) dot?.remove();
