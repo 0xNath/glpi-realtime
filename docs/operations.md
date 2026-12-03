@@ -49,15 +49,15 @@ connect, reconnects, refused requests (`error` frames) and failed handlers.
 ## Performance
 
 Measured with the load test tool on one machine (16 threads, server as its own process,
-Valkey on a unix socket, version 0.4.0):
+Valkey 9.0 on a unix socket, version 0.9.1, 2026-12-03):
 
 | | 20 000 connections on 2 000 items |
 |---|---|
-| Connecting all of them | 1.6 s, no failure; handshake + subscription p99 122 ms |
-| One event in every item, published at once | all delivered, p99 149 ms |
-| One newcomer in every item | every member told, p99 389 ms |
-| Server memory | 541 MiB (≈ 25 KiB per connection) |
-| Server CPU for the whole run | 10 s |
+| Connecting all of them | 1.3 s, no failure; handshake + subscription p99 88 ms |
+| One event in every item, published at once | all delivered, p99 153 ms |
+| One newcomer in every item (22 000 connections) | every member told, p99 339 ms |
+| Server memory, peak | 559 MiB (≈ 26 KiB per connection) |
+| Server CPU for the whole run | 9.9 s |
 
 ```bash
 cd server && cargo run --release --example loadtest -- --valkey unix:///path/to/valkey.sock \
