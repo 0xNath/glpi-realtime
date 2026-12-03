@@ -51,7 +51,7 @@ installed() { # the plugin version found in a fake GLPI (empty: none)
 }
 if [[ $EUID -ne 0 ]]; then
     check "install.sh: too old to upgrade" "$(installed 0.6.0)" \
-        "!! glpi-realtime 0.6.0 is installed: upgrade to 0.9.1 first, then to $(sed -n "s/.*define('PLUGIN_REALTIME_VERSION', '\([^']*\)').*/\1/p" "$ROOT/plugin/setup.php") (README, \"Upgrading\")"
+        "!! glpi-realtime 0.6.0 is installed: upgrade to 0.9.1 first, then to $(sed -n "s/.*define('PLUGIN_REALTIME_VERSION', '\([^']*\)').*/\1/p" "$ROOT/plugin/setup.php") (docs/install.md, \"Upgrading\")"
     check "install.sh: 0.9.1 upgrades" "$(installed 0.9.1)" "!! run as root (sudo)"
     check "install.sh: versions compare as versions (0.10)" "$(installed 0.10.0)" "!! run as root (sudo)"
     check "install.sh: first install" "$(installed '')" "!! run as root (sudo)"

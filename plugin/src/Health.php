@@ -665,7 +665,7 @@ final class Health
             return [self::check('ws_location', $label, self::ERROR, sprintf(__('No answer from %s: %s', 'realtime'), $url, $body), __('Check that GLPI\'s URL can be reached from this machine (DNS, firewall, certificate).', 'realtime'))];
         }
         if ($status === 404 || (($status === 400 || $status === 426) && $glpiPage)) {
-            return [self::check('ws_location', $label, self::ERROR, sprintf(__('%s is answered by GLPI itself (HTTP %d): the web server does not forward it.', 'realtime'), $url, $status), __('Add the /ws location to the GLPI vhost (README, "Web server": nginx location or Apache ProxyPass), then reload the web server.', 'realtime'))];
+            return [self::check('ws_location', $label, self::ERROR, sprintf(__('%s is answered by GLPI itself (HTTP %d): the web server does not forward it.', 'realtime'), $url, $status), __('Add the /ws location to the GLPI vhost (docs/install.md, "Web server": nginx location or Apache ProxyPass), then reload the web server.', 'realtime'))];
         }
         if ($status >= 502 && $status <= 504) {
             return [self::check('ws_location', $label, self::ERROR, sprintf(__('The web server cannot reach glpi-realtime (HTTP %s).', 'realtime'), $status), __('Start the server (systemctl status glpi-realtime). With a unix socket, the web server\'s user must be in the socket\'s group: [listen] group in config.toml, and the service\'s SupplementaryGroups.', 'realtime'))];
@@ -686,7 +686,7 @@ final class Health
         $out[] = match (true) {
             $status === 401 => self::check('ws_upgrade', $label, self::OK, __('The upgrade reaches the server, which accepts GLPI\'s origin (and asks for a session: expected here).', 'realtime')),
             $status === 403 => self::check('ws_upgrade', $label, self::ERROR, sprintf(__('The server refuses the origin %s.', 'realtime'), $origin), sprintf(__('Add "%s" to [security] allowed_origins in config.toml, then restart the server.', 'realtime'), $origin)),
-            $status === 400 || $status === 426 => self::check('ws_upgrade', $label, self::ERROR, sprintf(__('The upgrade headers do not reach the server (HTTP %d: %s).', 'realtime'), $status, trim(substr($body, 0, 120))), __('nginx: proxy_http_version 1.1, proxy_set_header Upgrade $http_upgrade and Connection "upgrade"; Apache: upgrade=websocket on the ProxyPass (README, "Web server").', 'realtime')),
+            $status === 400 || $status === 426 => self::check('ws_upgrade', $label, self::ERROR, sprintf(__('The upgrade headers do not reach the server (HTTP %d: %s).', 'realtime'), $status, trim(substr($body, 0, 120))), __('nginx: proxy_http_version 1.1, proxy_set_header Upgrade $http_upgrade and Connection "upgrade"; Apache: upgrade=websocket on the ProxyPass (docs/install.md, "Web server").', 'realtime')),
             $status === 429 => self::check('ws_upgrade', $label, self::WARNING, __('Rate-limited by the web server (HTTP 429): try again in a minute.', 'realtime')),
             default => self::check('ws_upgrade', $label, self::WARNING, sprintf(__('Unexpected answer: HTTP %d.', 'realtime'), $status)),
         };

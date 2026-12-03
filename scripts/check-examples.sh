@@ -3,7 +3,7 @@
 # documentation stays true: the server's configurations, Valkey's, nginx's and Apache's
 # vhosts, the Caddyfile, the compose file, the Prometheus rules (and their tests), the
 # systemd unit and sysusers file; and the metrics the
-# README, the dashboard and the rules name are the server's. Needs Docker or Podman (CONTAINER=...) and
+# docs, the dashboard and the rules name are the server's. Needs Docker or Podman (CONTAINER=...) and
 # cargo (server). Exit code 1 on the first broken example.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
