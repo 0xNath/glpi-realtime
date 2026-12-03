@@ -188,7 +188,8 @@
   "list": {
     "changed": "Items changed in this list: {0}",
     "refresh": "Refresh",
-    "row": "Changed since the list was displayed"
+    "row": "Changed since the list was displayed",
+    "stale": "Live updates were interrupted: this list may have changed."
   },
   "notifications.items": {
     "Ticket": "ticket",
@@ -356,6 +357,7 @@
     "more": " (+{0} more change)",
     "refresh": "Refresh",
     "dismiss": "Dismiss",
-    "lost": "You no longer have access to {0}."
+    "lost": "You no longer have access to {0}.",
+    "stale": "Live updates were interrupted: {0} may have changed."
   }
 }

@@ -91,6 +91,7 @@ php bin/console plugin:activate realtime
 |---|---|---|
 | Nobody shown on a computer, project or other item (tickets work) | Its type is not enabled: an upgraded install keeps its item types | Enable it in Setup > Plugins > Realtime, "Settings". If the "Item types" check warns, `config.toml` still restricts them: remove `allowed_itemtypes` from `[security]` and restart the server. |
 | Real-time stops after Valkey restarted (before 0.8.0) | The server's listeners did not reconnect | Upgrade (0.8.0 reconnects and subscribes again), or restart the server. |
+| "Live updates were interrupted: this ticket may have changed" on an item, or the same on a list | The server's link to Valkey was cut (Valkey restarted, network), or it fell behind a burst of changes: what was published meanwhile is lost, the page says it may be out of date | Nothing to do if rare. Log line "pub/sub listener lagged behind" (metric `rt_pubsub_lagged_total`) recurring: raise `[valkey] pubsub_buffer` in `config.toml`. "subscriber reconnected" recurring (`rt_pubsub_reconnects_total`): check Valkey's stability and its `timeout`/`client-output-buffer-limit pubsub`. |
 | Someone stays shown after closing their tab | The browser did not close the connection (sleep, network loss) | They disappear after `limits.idle_timeout_secs` (90 s by default). |
 | A self-service user sees support agents' names | The entity does not anonymize them | GLPI's entity setting "Anonymize support agents": the real-time layer applies it too. |
 

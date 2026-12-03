@@ -122,54 +122,68 @@ jobs:
           scripts/coverage.sh | tee coverage.txt
           { echo '## Coverage (unit and integration tests)'; echo '```'; cat coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
-  # The server, static (musl), for the end-to-end environments below.
+  # The server, static (musl), for the end-to-end environments below. The binary is cached
+  # by the hash of server/: a pull request that does not touch the server reuses it. (No
+  # musl-tools: nothing in the server compiles C for this target.)
   server-bin:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: bin
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: server/target/x86_64-unknown-linux-musl/release/glpi-realtime
+          key: server-musl-bin-${{ hashFiles('server/**', '!server/target/**') }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+        if: steps.bin.outputs.cache-hit != 'true'
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.bin.outputs.cache-hit != 'true'
         with:
           workspaces: server
           key: musl
-      - run: sudo apt-get install -y musl-tools
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+        if: steps.bin.outputs.cache-hit != 'true'
         working-directory: server
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: glpi-realtime-musl
           path: server/target/x86_64-unknown-linux-musl/release/glpi-realtime
+          if-no-files-found: error
           retention-days: 3
 
   # End-to-end, in Chromium, against disposable GLPIs (e2e/env), the plugin installed with
   # deploy/install.sh: GLPI 11 (latest 11.0), the oldest and the latest 12.0 release; the
   # next 12.0 (nightly) and GLPI's main branch (dev-nightly, the plugin's version bound
   # lifted) as warnings only; and an upgrade from the previous release.
+  # The required legs are split in two shards (each its own GLPI), which halves the job
+  # that gates merges; e2e-result below reports each of them under its usual check name.
   e2e:
     needs: server-bin
     runs-on: ubuntu-24.04
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { glpi: "11.0", experimental: false }
-          - { glpi: "12.0.0", experimental: false }
-          - { glpi: "12.0", experimental: false }
-          - { glpi: "12.0", upgrade: true, experimental: false }
-          - { glpi: "12.0-nightly", experimental: true }
-          - { glpi: "dev-nightly", max: "99.99.99", experimental: true }
-    name: e2e (GLPI ${{ matrix.glpi }}${{ matrix.upgrade && ', upgrade' || '' }})
-    env:
+          - { glpi: "11.0", shard: 1, shards: 2 }
+          - { glpi: "11.0", shard: 2, shards: 2 }
+          - { glpi: "12.0.0", shard: 1, shards: 2 }
+          - { glpi: "12.0.0", shard: 2, shards: 2 }
+          - { glpi: "12.0", shard: 1, shards: 2 }
+          - { glpi: "12.0", shard: 2, shards: 2 }
+          - { glpi: "12.0", upgrade: true, shard: 1, shards: 2 }
+          - { glpi: "12.0", upgrade: true, shard: 2, shards: 2 }
+    name: e2e (GLPI ${{ matrix.glpi }}${{ matrix.upgrade && ', upgrade' || '' }}${{ matrix.shards > 1 && format(', {0}/{1}', matrix.shard, matrix.shards) || '' }})
+    env: &e2e-env
       GLPI_VERSION: ${{ matrix.glpi }}
       PLUGIN_MAX_GLPI: ${{ matrix.max }}
       SERVER_SOURCE: server-prebuilt
       COMPOSE: docker compose
       E2E_ENV_FILE: ${{ github.workspace }}/.e2e.local.env
-    steps:
+      SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+    steps: &e2e-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # tags, for the upgrade test
@@ -188,17 +202,25 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: e2e/package-lock.json
-      - run: npm ci && npx playwright install --with-deps chromium
+      # Chromium's headless shell only (the tests run headless). The runner image has its
+      # libraries: --with-deps added extra fonts from Ubuntu's mirror, which took up to
+      # 4 minutes. They are installed only when the browser lacks a library.
+      - name: npm ci, Chromium
         working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --only-shell chromium
+          missing=$(find ~/.cache/ms-playwright -type f -name headless_shell -exec ldd {} + | grep 'not found' || true)
+          if [ -n "$missing" ]; then echo "$missing"; npx playwright install-deps chromium; fi
       # The Monday run repeats each test 3 times on GLPI 12.0: intermittent failures show
       # up there, weekly, rather than by chance on someone's pull request.
       - name: npx playwright test
         working-directory: e2e
         env:
           REPEAT: ${{ matrix.glpi == '12.0' && !matrix.upgrade && (github.event_name == 'schedule' && '3' || inputs.e2e_repeat) || '1' }}
-        run: npx playwright test --repeat-each="${REPEAT:-1}"
+        run: npx playwright test --repeat-each="${REPEAT:-1}" --shard="$SHARD"
       # Pull requests: the spec files they add or change, 5 times each on GLPI 12.0, so
-      # that a flaky test fails the pull request that brings it.
+      # that a flaky test fails the pull request that brings it (spread over the shards).
       - name: Changed specs, 5 times each
         if: github.event_name == 'pull_request' && matrix.glpi == '12.0' && !matrix.upgrade
         working-directory: e2e
@@ -208,7 +230,7 @@ jobs:
           mapfile -t specs < <(git diff --relative --name-only --diff-filter=d "$BASE" HEAD -- tests/ | grep '\.spec\.ts$' || true)
           if [ ${#specs[@]} -eq 0 ]; then echo "No spec file changed."; exit 0; fi
           printf 'Repeating: %s\n' "${specs[@]}"
-          npx playwright test --repeat-each=5 "${specs[@]}"
+          npx playwright test --repeat-each=5 --shard="$SHARD" --pass-with-no-tests "${specs[@]}"
       # A PHP error of the plugin fails the job even when no test noticed it.
       - name: No PHP error from the plugin
         if: ${{ !cancelled() }}
@@ -219,11 +241,61 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: e2e-${{ matrix.glpi }}${{ matrix.upgrade && '-upgrade' || '' }}
+          name: e2e-${{ matrix.glpi }}${{ matrix.upgrade && '-upgrade' || '' }}-${{ matrix.shard }}
           path: |
             e2e/test-results/
             e2e/playwright-report/
           retention-days: 7
+
+  # GLPI's nightlies, as warnings only (continue-on-error, not required), one job each: a
+  # job of their own, so that e2e-result does not wait for them. Same steps as e2e.
+  e2e-nightly:
+    needs: server-bin
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { glpi: "12.0-nightly", shard: 1, shards: 1 }
+          - { glpi: "dev-nightly", max: "99.99.99", shard: 1, shards: 1 }
+    name: e2e (GLPI ${{ matrix.glpi }})
+    env: *e2e-env
+    steps: *e2e-steps
+
+  # One check per required e2e leg, under the name it had before the shards ("e2e (GLPI
+  # 12.0)", ...: the names branch protection requires): green when all its shards are.
+  e2e-result:
+    needs: e2e
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { glpi: "11.0" }
+          - { glpi: "12.0.0" }
+          - { glpi: "12.0" }
+          - { glpi: "12.0", upgrade: true }
+    name: e2e (GLPI ${{ matrix.glpi }}${{ matrix.upgrade && ', upgrade' || '' }})
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LEG: GLPI ${{ matrix.glpi }}${{ matrix.upgrade && ', upgrade' || '' }}
+    steps:
+      - name: Shards of e2e (${{ env.LEG }})
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            -q '.jobs[] | [.name, .conclusion // "none"] | @tsv' > jobs.tsv
+          ok=1
+          for i in 1 2; do
+            name="e2e ($LEG, $i/2)"
+            conclusion=$(awk -F'\t' -v n="$name" '$1 == n { print $2 }' jobs.tsv)
+            echo "$name: ${conclusion:-missing}"
+            [ "$conclusion" = success ] || ok=0
+          done
+          [ "$ok" = 1 ]
 
   # The examples of deploy/ (and of the README), run through the software they are for:
   # server configurations, Valkey, nginx, Apache httpd, Caddy, compose.
@@ -342,7 +414,7 @@ jobs:
   # (gh attestation verify <archive> --repo <owner>/glpi-realtime).
   release-build:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, audit, e2e, load, fuzz, examples]
+    needs: [test, audit, e2e, e2e-nightly, load, fuzz, examples]
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]

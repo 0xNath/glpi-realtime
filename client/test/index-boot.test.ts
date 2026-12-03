@@ -146,6 +146,21 @@ test("a technician's ticket: connects, subscribes, shows the status, the bell, t
   assert.equal(document.querySelectorAll(".glpi-rt-updates").length, updates);
 });
 
+test("resync: the items shown may be out of date, the bell reloads", async (t) => {
+  const { document, ws, flush, fetched } = await boot(t, TICKET, { "inbox.php": inboxList });
+  ws().says(hello);
+  ws().says({ t: "subscribed", room: "Ticket:5" });
+  await flush();
+  const before = fetched.filter((f) => f.url.includes("inbox.php")).length;
+  ws().says({ t: "resync" });
+  t.mock.timers.tick(300);
+  await flush();
+  const bar = document.querySelector<HTMLElement>(".glpi-rt-updates");
+  assert.equal(bar?.hidden, false);
+  assert.equal(bar?.querySelector(".glpi-rt-updates-text")?.textContent, "Live updates were interrupted: this ticket may have changed.");
+  assert.equal(fetched.filter((f) => f.url.includes("inbox.php")).length > before, true, "the bell reloaded");
+});
+
 test("self-service (the bell not offered): a toast per alert, none for syncs", async (t) => {
   const { document, ws } = await boot(t, TICKET, { "inbox.php": { enabled: false } });
   assert.equal(document.querySelector(".glpi-rt-bell") === null, true);

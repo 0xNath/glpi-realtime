@@ -72,6 +72,9 @@ pub struct ValkeyConfig {
     /// Valkey ACL user and password (`AUTH`), when Valkey requires them.
     pub username: Option<String>,
     pub password: Option<String>,
+    /// Pub/sub messages a listener may have pending; beyond, the oldest are lost and
+    /// clients are told to resync.
+    pub pubsub_buffer: usize,
 }
 
 impl Default for ValkeyConfig {
@@ -83,6 +86,7 @@ impl Default for ValkeyConfig {
             key_prefix: "rt:".into(),
             username: None,
             password: None,
+            pubsub_buffer: 4096,
         }
     }
 }
@@ -532,5 +536,28 @@ mod tests {
         c.security.allowed_origins = vec!["https://g".into()];
         c.limits.idle_timeout_secs = c.limits.ping_interval_secs;
         assert!(c.validate().is_err());
+    }
+
+    /// The file is checked as a whole at load: a server never starts on a configuration
+    /// that `validate` refuses, a misspelt key, or a file that is not there.
+    #[test]
+    fn load_refuses_what_cannot_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("c.toml");
+        let load = |body: &str| {
+            std::fs::write(&p, body).unwrap();
+            Config::load(Some(&p)).map_err(|e| e.to_string())
+        };
+        let e = load("[listen]\ntype = \"tcp\"\naddr = \"127.0.0.1:8090\"\n").unwrap_err();
+        assert!(e.contains("allowed_origins"), "no origin: {e}");
+        let e = load(
+            "[security]\nallowed_origins = [\"https://g\"]\n[limits]\nping_interval_secs = 30\nidle_timeout_secs = 30\n",
+        )
+        .unwrap_err();
+        assert!(e.contains("idle_timeout_secs"), "{e}");
+        let e = load("[security]\nallowed_origins = [\"https://g\"]\nallowed_origin = \"x\"\n")
+            .unwrap_err();
+        assert!(e.contains("allowed_origin"), "misspelt key: {e}");
+        assert!(Config::load(Some(&dir.path().join("missing.toml"))).is_err());
     }
 }

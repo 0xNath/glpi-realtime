@@ -117,6 +117,11 @@ a branch's CI starts with its pull request), master, tags, and every Monday at 0
 10-minute soak test, `server/examples/soak.rs`, which finds what grows with use). Follow a run with `gh run watch` / `gh run view --log-failed`,
 `gh pr checks`, or `/loop` to check back.
 
+The required e2e legs run in two shards each (`e2e (GLPI 12.0, 1/2)`, ...); the
+`e2e-result` jobs report them under the check names branch protection requires
+(`e2e (GLPI 12.0)`, ...): keep those names. `server-bin` reuses a cached binary when
+`server/` is unchanged.
+
 `.github/workflows/claude.yml`: Claude on GitHub (@claude from maintainers, triage of
 new issues with comment/label rights only, reviews of pull requests from this
 repository); off until the repository variable `CLAUDE_ENABLED=true` and the secret

@@ -5,12 +5,28 @@ Server and plugin share one version number. Upgrades never change your configura
 
 ## Unreleased
 
+Nothing to edit.
+
+- Changes are no longer lost silently when the server's link to Valkey is cut (Valkey
+  restarted, network) or when it falls behind a burst (a mass update, a mail collector
+  run): Valkey's pub/sub keeps nothing for an absent or slow subscriber, and these
+  messages were dropped without a trace. The server now notices it, logs it, counts it
+  (metrics `rt_pubsub_lagged_total`, `rt_pubsub_reconnects_total`, alert
+  `GlpiRealtimePubsubLagged` in the example rules), re-reads presence, locks and drafts
+  from Valkey, and re-reads each connection's grants (a lost `regrant` is applied). Items
+  and lists on screen show "Live updates were interrupted: ... may have changed" with
+  *Refresh*, and the bell reloads. Protocol: new server message `resync`.
+- Configuration (optional): `[valkey] pubsub_buffer`, messages waiting for the server
+  before the oldest are lost (4096; it was fred's default of 32).
 - Bell: a ticket, change or problem put in the trash by an update that also removes
   actors (one API call, for instance) now leaves every bell; only the removed actors'
   notifications about it went.
 - Shared drafts: a followed draft's pictures are fetched only from GLPI's document
   endpoint (`front/document.send.php`); other same-origin addresses in a draft's HTML are
   no longer requested with the follower's session.
+- Plugin: "Valkey unavailable" is logged again (`files/_log/realtime.log`) where APCu is
+  installed but disabled, as in the CLI by default (GLPI's cron, the console): the
+  once-a-minute throttle took the disabled cache for "already logged".
 
 ## 0.9.1
 

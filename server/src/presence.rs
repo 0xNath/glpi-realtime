@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::Message;
-use fred::prelude::*;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, warn};
@@ -23,7 +22,7 @@ use crate::avatar::{Anon, Avatar};
 use crate::config::Config;
 use crate::protocol::{self, ByeReason, Room, ServerMsg};
 use crate::registry::Registry;
-use crate::store::Store;
+use crate::store::{Listener, Received, Store};
 
 /// Stored in Valkey, one per connection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -350,19 +349,26 @@ impl Presence {
 
     /// Reacts to changes announced by other instances.
     pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
-        let Some(sub) = crate::store::subscriber(&cfg.valkey, "presence", &mut stop).await else {
+        let channel = self.store.presence_channel();
+        let Some(mut sub) = Listener::open(&cfg.valkey, "presence", channel, &mut stop).await
+        else {
             return;
         };
-        let mut rx = sub.message_rx();
-        if let Err(e) = sub.subscribe(self.store.presence_channel()).await {
-            return warn!(error = %e, "presence: subscriber disabled");
-        }
         loop {
             tokio::select! {
                 _ = stop.changed() => break,
-                m = rx.recv() => {
-                    let Ok(m) = m else { continue };
-                    let Ok(text) = m.value.convert::<String>() else { continue };
+                m = sub.recv() => {
+                    let text = match m {
+                        Received::Message(text) => text,
+                        // Changes may have been missed: every local room is read again.
+                        Received::Gap => {
+                            for (room, _) in self.local_rooms() {
+                                self.refresh(&room, None).await;
+                            }
+                            continue;
+                        }
+                        Received::Closed => break,
+                    };
                     let Ok(c) = serde_json::from_str::<Changed>(&text) else { continue };
                     if c.from == self.instance {
                         continue;
@@ -375,7 +381,7 @@ impl Presence {
                 }
             }
         }
-        let _ = sub.quit().await;
+        sub.quit().await;
     }
 }
 

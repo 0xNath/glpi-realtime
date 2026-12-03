@@ -28,7 +28,15 @@ unsound = "all"
 yanked = "deny"
 # An advisory that does not affect this server can be ignored here, with the reason:
 #   { id = "RUSTSEC-YYYY-NNNN", reason = "..." },
-ignore = []
+ignore = [
+    # Every version but 0.2.19 (published 2026-12-02) was yanked: the macro accepted
+    # `project_replace` with `PinnedDrop`, and a few other combinations, that pin-project
+    # rejects (taiki-e/pin-project-lite#100). Only code using those combinations is
+    # affected; axum, tokio and futures-util, which pull it in, do not. Remove this
+    # entry with `cargo update -p pin-project-lite` once 0.2.19 is two weeks old
+    # (2026-12-16), as the project's rule for new versions asks.
+    { crate = "pin-project-lite@0.2.18", reason = "yanked for a check the server's dependencies do not need; 0.2.19 is too recent (see above)" },
+]
 
 [licenses]
 # The server is GPL-3.0-or-later (plugin/setup.php, plugin.xml), distributed as a

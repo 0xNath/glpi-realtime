@@ -221,6 +221,11 @@ pub enum ServerMsg {
     Regrant {
         room: String,
     },
+    /// Item events, list changes or notifications from GLPI may have been lost (the
+    /// server's link to Valkey was cut, or it fell behind a burst): what the page shows
+    /// of its items, its list and the bell may be out of date. Presence, locks and drafts
+    /// are sent again by the server.
+    Resync {},
     /// Reply to `watch`: the items whose presence is now followed.
     Watching {
         rooms: Vec<String>,
@@ -280,6 +285,30 @@ pub enum ByeReason {
     Slow,
     /// No activity within the idle timeout.
     Idle,
+}
+
+impl ByeReason {
+    /// As in the close frame, logs and metrics.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Revoked => "revoked",
+            Self::Shutdown => "shutdown",
+            Self::Policy => "policy",
+            Self::Slow => "slow",
+            Self::Idle => "idle",
+        }
+    }
+
+    /// Close code: 4001 tells the client not to reconnect until it has a new session.
+    pub fn close_code(self) -> u16 {
+        match self {
+            Self::Revoked => 4001,
+            Self::Shutdown => 1012,
+            Self::Policy => 1008,
+            Self::Slow => 1013,
+            Self::Idle => 1001,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -349,9 +378,11 @@ mod tests {
         };
         for r in reasons {
             let n = name(serde_json::to_value(r).unwrap());
+            assert_eq!(n, r.label());
             assert!(
-                doc.contains(&format!("| `{n}` |")),
-                "bye reason `{n}` is not in docs/protocol.md's Closing table"
+                doc.contains(&format!("| `{n}` | {} |", r.close_code())),
+                "bye reason `{n}` (close code {}) is not in docs/protocol.md's Closing table",
+                r.close_code()
             );
         }
         let codes = {
