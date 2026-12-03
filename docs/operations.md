@@ -61,7 +61,7 @@ Valkey 9.0 on a unix socket, version 0.9.1, 2026-12-03):
 
 ```bash
 cd server && cargo run --release --example loadtest -- --valkey unix:///path/to/valkey.sock \
-    --connections 20000 --rooms 2000 [--addr 127.0.0.1:8090]   # without --addr: starts its own server
+    --connections 20000 --rooms 2000 [--addr 127.0.0.1:8090 --server-pid PID]   # without --addr: starts its own server
 ```
 
 It uses Valkey db 6 with the `rt:` prefix (sessions `rt:s:5eed…`) and removes its keys at
