@@ -1,5 +1,5 @@
 import { own, register } from "./i18n.ts";
-import { type DraftClient, type DraftKind, SharedDrafts } from "./drafts.ts";
+import { type DraftClient, draftKey, isDraftKind, SharedDrafts } from "./drafts.ts";
 import { h, icon } from "./dom.ts";
 import { noun } from "./updates.ts";
 import { look } from "./presence.ts";
@@ -492,30 +492,45 @@ export class LiveTimeline {
     }
     for (const el of existing.values()) el.remove();
 
-    // Join / Take over on shared drafts (followups, tasks, solutions).
+    // Join / Request hand / Take over on shared drafts (followups, tasks, solutions).
     if (!this.drafts) return;
+    const attached = new Set<string>();
     for (const u of writers) {
       const el = timeline.querySelector<HTMLElement>(`:scope > .glpi-rt-composing[data-uid="${u.id}"]`);
-      if (el && ["followup", "task", "solution"].includes(u.composing!)) this.drafts.decorate(el, u.composing as DraftKind, u.id);
+      if (!el || !isDraftKind(u.composing)) continue;
+      const list = this.drafts.forUser(u.composing, u.id);
+      const match = list.find((d) => !d.away) ?? list[0];
+      if (!match) continue;
+      attached.add(draftKey(match.kind, match.draftId));
+      this.drafts.decorate(el, match);
     }
-    const left = this.drafts.leftBehind().filter(([, i]) => !writers.some((u) => u.id === i.writer?.id));
-    const keep = new Set(left.map(([k]) => k));
+    const standalone = this.drafts.standaloneDrafts(attached);
+    const keep = new Set(standalone.map((d) => draftKey(d.kind, d.draftId)));
     timeline.querySelectorAll<HTMLElement>(":scope > .glpi-rt-draft-left").forEach((el) => {
-      if (!keep.has(el.dataset.kind as DraftKind)) el.remove();
+      if (!keep.has(el.dataset.draftKey ?? "")) el.remove();
     });
-    for (const [kind, info] of left) {
-      let el = timeline.querySelector<HTMLElement>(`:scope > .glpi-rt-draft-left[data-kind="${kind}"]`);
+    for (const info of standalone) {
+      const key = draftKey(info.kind, info.draftId);
+      const isOwn = this.drafts.isOwnOtherSession(info);
+      let el = timeline.querySelector<HTMLElement>(`:scope > .glpi-rt-draft-left[data-draft-key="${CSS.escape(key)}"]`);
       if (!el) {
-        el = h("div", { class: "timeline-item mb-3 glpi-rt-composing glpi-rt-draft-left", "data-kind": kind });
+        el = h("div", {
+          class: `timeline-item mb-3 glpi-rt-composing glpi-rt-draft-left${isOwn ? " glpi-rt-draft-own" : ""}`,
+          "data-draft-key": key,
+          "data-kind": info.kind,
+          "data-draft-id": info.draftId,
+        });
         const [parent, before] = newItemsPlace(timeline);
         parent.insertBefore(el, before);
+      } else {
+        el.classList.toggle("glpi-rt-draft-own", isOwn);
       }
       el.replaceChildren(
         h("div", { class: "mt-2 timeline-content card" },
-          h("div", { class: "card-body px-3 py-2 glpi-rt-muted" }, icon("file-text"), " ", this.drafts.leftLabel(kind, info)),
+          h("div", { class: "card-body px-3 py-2 glpi-rt-muted" }, icon("file-text"), " ", this.drafts.cardLabel(info)),
         ),
       );
-      this.drafts.decorate(el, kind, info.writer!.id);
+      this.drafts.decorate(el, info);
     }
   }
 

@@ -163,12 +163,41 @@ impl Connection {
             ClientMsg::Draft {
                 room,
                 kind,
+                draft_id,
                 html,
                 private,
-            } => self.draft_write(&room, kind, html, private, id).await,
-            ClientMsg::DraftEnd { room, kind } => self.draft_end(&room, kind, id).await,
-            ClientMsg::DraftWatch { room, kind, on } => self.draft_watch(&room, kind, on, id).await,
-            ClientMsg::DraftTake { room, kind } => self.draft_take(&room, kind, id).await,
+                meta,
+            } => {
+                self.draft_write(&room, kind, draft_id, html, private, meta, id)
+                    .await
+            }
+            ClientMsg::DraftEnd {
+                room,
+                kind,
+                draft_id,
+            } => self.draft_end(&room, kind, draft_id, id).await,
+            ClientMsg::DraftWatch {
+                room,
+                kind,
+                draft_id,
+                on,
+            } => self.draft_watch(&room, kind, draft_id, on, id).await,
+            ClientMsg::DraftTake {
+                room,
+                kind,
+                draft_id,
+            } => self.draft_take(&room, kind, draft_id, id).await,
+            ClientMsg::DraftRequest {
+                room,
+                kind,
+                draft_id,
+            } => self.draft_request(&room, kind, draft_id, id).await,
+            ClientMsg::DraftHandoff {
+                room,
+                kind,
+                draft_id,
+                to_conn,
+            } => self.draft_handoff(&room, kind, draft_id, to_conn, id).await,
         }
     }
 
@@ -180,6 +209,7 @@ impl Connection {
         for (room, j) in &self.rooms {
             let entry = self.entry(j.since, j.composing.clone());
             self.app.presence.update(room, self.reg.id, entry).await;
+            self.app.drafts.writer_left(room, &self.conn).await;
         }
         Ok(())
     }

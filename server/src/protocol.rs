@@ -1,9 +1,11 @@
 //! Wire protocol, version 1. Text frames carry JSON: `{"v":1,"t":"<type>",...}`.
 //! See docs/protocol.md.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::drafts::{Draft, Kind};
+use crate::drafts::{Draft, DraftRequester, Kind};
 use crate::events::{Actor, Event};
 use crate::locks::{Holder, Scope};
 use crate::presence::PresenceUser;
@@ -108,25 +110,53 @@ pub enum ClientMsg {
     Draft {
         room: String,
         kind: Kind,
+        #[serde(default)]
+        draft_id: Option<String>,
         html: String,
         #[serde(default)]
         private: bool,
+        #[serde(default)]
+        meta: BTreeMap<String, String>,
     },
     /// The writer sent or discarded the draft.
     DraftEnd {
         room: String,
         kind: Kind,
+        #[serde(default)]
+        draft_id: Option<String>,
     },
     /// Follow (or stop following) a draft, read-only.
     DraftWatch {
         room: String,
         kind: Kind,
+        #[serde(default)]
+        draft_id: Option<String>,
         on: bool,
     },
-    /// Become the writer of a draft whose writer is inactive or gone.
+    /// Become the writer of a draft whose writer is inactive, gone, open for handoff, or
+    /// the same user.
     DraftTake {
         room: String,
         kind: Kind,
+        #[serde(default)]
+        draft_id: Option<String>,
+    },
+    /// Ask the active writer of a shared draft for the hand.
+    DraftRequest {
+        room: String,
+        kind: Kind,
+        #[serde(default)]
+        draft_id: Option<String>,
+    },
+    /// Voluntarily hand off a shared draft to a specific connection, or open it for
+    /// anyone allowed to take over.
+    DraftHandoff {
+        room: String,
+        kind: Kind,
+        #[serde(default)]
+        draft_id: Option<String>,
+        #[serde(default)]
+        to_conn: Option<String>,
     },
     /// Follow the presence of these items without being in them (list pages). Replaces
     /// the previous set; items without a `read` grant are left out.
@@ -153,6 +183,8 @@ pub enum ErrorCode {
     Locked,
     /// Content larger than allowed (shared draft).
     TooLarge,
+    /// Too many active drafts in this room.
+    TooManyDrafts,
     Internal,
 }
 
@@ -166,6 +198,7 @@ impl ErrorCode {
             ErrorCode::TooManyRooms => "too_many_rooms",
             ErrorCode::Locked => "locked",
             ErrorCode::TooLarge => "too_large",
+            ErrorCode::TooManyDrafts => "too_many_drafts",
             ErrorCode::Internal => "internal",
         }
     }
@@ -235,11 +268,12 @@ pub enum ServerMsg {
     Changed {
         room: String,
     },
-    /// A shared draft, to those who follow it (and to its new writer after a takeover).
-    /// `null`: sent or discarded.
+    /// A shared draft, to those who follow it (and to its new writer after a takeover or
+    /// targeted handoff). `null`: sent or discarded.
     Draft {
         room: String,
         kind: Kind,
+        draft_id: String,
         draft: Option<Draft>,
     },
     /// Who writes a shared draft (no content), to members who may follow it.
@@ -247,11 +281,21 @@ pub enum ServerMsg {
     DraftInfo {
         room: String,
         kind: Kind,
+        draft_id: String,
         writer: Option<Holder>,
         private: bool,
         updated: Option<u64>,
-        /// The writer's tab is inactive or gone: the draft can be taken over.
+        /// The writer's tab is inactive or gone, or handoff is open: the draft can be
+        /// taken over.
         away: bool,
+        rev: u64,
+    },
+    /// An allowed member asked the active writer of a shared draft for the hand.
+    DraftRequest {
+        room: String,
+        kind: Kind,
+        draft_id: String,
+        by: DraftRequester,
     },
     /// Who edits the item's fields (`null`: nobody). After `subscribed`, on change, and in
     /// reply to `lock` / `unlock`.
@@ -389,7 +433,7 @@ mod tests {
             use ErrorCode::*;
             let _all = |c: ErrorCode| match c {
                 BadRequest | UnsupportedVersion | Forbidden | RateLimited | TooManyRooms
-                | Locked | TooLarge | Internal => (),
+                | Locked | TooLarge | TooManyDrafts | Internal => (),
             };
             [
                 BadRequest,
@@ -399,6 +443,7 @@ mod tests {
                 TooManyRooms,
                 Locked,
                 TooLarge,
+                TooManyDrafts,
                 Internal,
             ]
         };

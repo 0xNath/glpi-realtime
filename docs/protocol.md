@@ -28,10 +28,12 @@ Every message carries `"v": 1`. A client may add an integer `"id"`, echoed in th
 | `activity` | `active` (bool) | none; presence lists change for the other members |
 | `lock` | `room`, `force?`, `scope?` (`fields`, `solution`), `reason?` (`solution`, `pending`) | `lock` (see [Single editor](#single-editor)) |
 | `unlock` | `room`, `scope?` | `lock` |
-| `draft` | `room`, `kind` (`followup`, `task`, `solution`), `html`, `private` | none, or `error` `locked` / `too_large` / `forbidden` |
-| `draft_end` | `room`, `kind` | none |
-| `draft_watch` | `room`, `kind`, `on` | `draft` (current content) when `on` |
-| `draft_take` | `room`, `kind` | `draft` (now ours) or `error` `locked` |
+| `draft` | `room`, `kind` (`followup`, `task`, `solution`), `draft_id?` (default `"default"`), `html`, `private?`, `meta?` | none, or `error` `locked` / `too_large` / `too_many_drafts` / `bad_request` / `forbidden` |
+| `draft_end` | `room`, `kind`, `draft_id?` | none |
+| `draft_watch` | `room`, `kind`, `draft_id?`, `on` | `draft` (current content) when `on` |
+| `draft_take` | `room`, `kind`, `draft_id?` | `draft` (now ours) or `error` `locked` |
+| `draft_request` | `room`, `kind`, `draft_id?` | none; `draft_request` delivered to the active writer |
+| `draft_handoff` | `room`, `kind`, `draft_id?`, `to_conn?` | none; transfers to `to_conn` or opens handoff |
 | `watch` | `rooms` (list of items, replaces the previous set) | `watching{rooms}`: those with a `read` grant (max `limits.max_watched_rooms`) |
 | `compose` | `room`, `kind` (`followup`, `task`, `solution`, `validation`, `document`) or `null` | none; presence lists change |
 
@@ -55,8 +57,9 @@ grant is gone, removes the connection from the room and answers `forbidden`.
 | `regrant` | `room` | rights on the item may have changed |
 | `changed` | `room` | to list pages following the item (`watch`): it changed; no content |
 | `lock` | `room`, `scope`, `holder{conn,id,name,since,avatar?}` or `null` | after `subscribed`, on change, reply to `lock`/`unlock` |
-| `draft` | `room`, `kind`, `draft{writer,html,private,updated}` or `null` | to followers, on each change |
-| `draft_info` | `room`, `kind`, `writer` or `null`, `private`, `updated`, `away` | to members allowed to follow it, after `subscribed` and on change |
+| `draft` | `room`, `kind`, `draft_id`, `draft{writer,html,private,meta?,updated,rev,handoff_open}` or `null` | to followers, on each change, and to the new writer on `draft_take` / targeted `draft_handoff` |
+| `draft_info` | `room`, `kind`, `draft_id`, `writer` or `null`, `private`, `updated`, `away`, `rev` | to members allowed to follow it, after `subscribed` and on change |
+| `draft_request` | `room`, `kind`, `draft_id`, `by{id,name,conn}` | to the active writer when an allowed member asks for the hand |
 | `notification` | `nid`, `kind`, `room`, `by{id,name}`, `alert` | the user's notifications changed |
 | `resync` | — | events, list changes or notifications may have been lost (see [Lost messages](#lost-messages)) |
 
@@ -64,7 +67,7 @@ Self-service sessions of entities that anonymize support agents receive agents' 
 and avatars anonymized in every frame (see the security model).
 
 Error codes: `bad_request`, `unsupported_version`, `forbidden`, `rate_limited`,
-`too_many_rooms`, `locked`, `too_large`, `internal`.
+`too_many_rooms`, `locked`, `too_large`, `too_many_drafts`, `internal`.
 
 ## Presence
 
@@ -211,22 +214,38 @@ main item. The timeline (followups, tasks, solutions) is not locked.
 
 ## Shared drafts
 
-One shared draft per item and kind (`followup`, `task`, `solution`), written in GLPI's own
-editor (TinyMCE). The writer's client sends `draft` as they type (pasted images removed);
-the first one makes it the writer, others get `locked` and keep a personal draft.
+Multiple shared drafts per item, keyed by `kind` (`followup`, `task`, `solution`) and
+`draft_id` (1–32 ASCII `[A-Za-z0-9_-]`, optional on client messages and defaulting to
+`"default"`), up to 8 active drafts per room (`too_many_drafts` beyond). Written in
+GLPI's own editor (TinyMCE): the writer's client sends `draft` as they type (pasted
+images removed), with optional `meta` (at most 16 string pairs, keys ≤ 64 bytes, values
+≤ 256 bytes); the first write makes it the writer and increments `rev`, others get
+`locked` and keep a personal draft.
 
-- Sharing, following and taking over need the grant flag `add_followup`, `add_task` or
-  `solve`, plus `see_private_followup` / `see_private_task` for followups and tasks,
-  whatever `private` says: an answer may become private until it is sent, and what was
-  pushed cannot be taken back. Without them, `draft` is answered `forbidden` and the
-  client keeps a personal draft.
-- Members allowed to follow it get `draft_info` (who writes, no content). "Join" sends `draft_watch`; followers receive `draft` on each
-  change and show it read-only in a sandboxed frame (no script, no remote load).
-- `draft_take` makes the caller the writer when the writer's tab is inactive or gone
-  (`away: true` in `draft_info`); the reply carries the text, which opens in the caller's
-  own answer form. The former writer is told someone took it over.
-- Submitting or closing the form sends `draft_end`. A draft whose writer closed the tab is
-  kept `drafts.ttl_secs` (15 min) in `rt:d:{room}:{kind}`, written atomically (Lua).
+- Sharing, following, requesting and taking over need the grant flag `add_followup`,
+  `add_task` or `solve`, plus `see_private_followup` / `see_private_task` for followups
+  and tasks, whatever `private` says: an answer may become private until it is sent, and
+  what was pushed cannot be taken back. Without them, `draft` is answered `forbidden` and
+  the client keeps a personal draft.
+- Members allowed to follow it get `draft_info` (metadata only: who writes, `private`,
+  `updated`, `away`, `rev`; no content). "Join" sends `draft_watch`; followers receive
+  `draft` on each change and show it read-only in a sandboxed frame (no script, no remote
+  load).
+- `draft_take` makes the caller the writer when the writer's tab is inactive or gone, when
+  handoff is open (`away: true` in `draft_info`), or when the caller is the same user
+  (reclaiming their own draft after a reload or from another tab); the reply carries the
+  text, which opens in the caller's own answer form. The former writer is told someone
+  took it over.
+- `draft_request` lets an allowed member ask the active writer for the hand: the writer's
+  connection receives `draft_request{room, kind, draft_id, by{id, name, conn}}`.
+- `draft_handoff` lets the active writer hand off voluntarily: with `to_conn` (an allowed
+  member in the room), ownership transfers atomically and the recipient receives `draft`;
+  without `to_conn`, `handoff_open` is set so `away` becomes `true` and any allowed
+  member may take over immediately.
+- Submitting or closing the form sends `draft_end` (the same user may also discard their
+  own abandoned draft when `away` is `true`). Drafts are stored in
+  `rt:d:{room}:{kind}:{draft_id}` (and indexed in `rt:dl:{room}` with field TTL) for
+  `drafts.ttl_secs` (86 400 s / 24 h by default), written atomically (Lua).
 - The content is never logged. Rights are those of the grant GLPI wrote for each session.
 
 ## Notifications

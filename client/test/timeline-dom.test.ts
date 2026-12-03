@@ -201,12 +201,37 @@ test("a followup sent: no longer writing; on hold unchecked: the fields released
 
 test("a draft left by a closed tab: a placeholder to take it over, gone when taken", (t) => {
   const { emit, timeline } = setup(t);
-  emit("draft_info", { room: ROOM, kind: "followup", writer: { ...BOB, conn: "c-bob" }, private: false, away: true });
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-bob-1", writer: { ...BOB, conn: "c-bob" }, private: false, updated: 10, away: true, rev: 1 });
   const left = () => timeline().querySelector(".glpi-rt-draft-left");
   assert.match(left()?.textContent ?? "", /followup draft left by Bob/);
   assert.equal([...left()!.querySelectorAll("button")].some((b) => b.textContent === "Take over"), true);
-  emit("draft_info", { room: ROOM, kind: "followup", writer: null, private: false, away: false });
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-bob-1", writer: null, private: false, updated: 11, away: false, rev: 2 });
   assert.equal(left() === null, true);
+});
+
+test("multiple concurrent drafts and own draft from before F5 each render their own card", (t) => {
+  const { emit, timeline } = setup(t);
+  const ALICE = { conn: "c-alice", id: 3, name: "Alice" };
+  emit("presence", {
+    room: ROOM,
+    users: [
+      { id: BOB.id, name: BOB.name, active: true, composing: "followup" },
+      { id: ALICE.id, name: ALICE.name, active: true, composing: "followup" },
+    ],
+  });
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-bob", writer: BOB, private: false, updated: 10, away: false, rev: 1 });
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-alice", writer: ALICE, private: false, updated: 11, away: false, rev: 1 });
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-me-old", writer: { id: ME.id, name: ME.name, conn: "c-me-old" }, private: false, updated: 12, away: true, rev: 1 });
+
+  const bobEl = timeline().querySelector(`.glpi-rt-composing[data-uid="${BOB.id}"]`)!;
+  const aliceEl = timeline().querySelector(`.glpi-rt-composing[data-uid="${ALICE.id}"]`)!;
+  assert.ok([...bobEl.querySelectorAll("button")].some((b) => b.textContent === "Request hand"), "Bob's draft has Request hand");
+  assert.ok([...aliceEl.querySelectorAll("button")].some((b) => b.textContent === "Request hand"), "Alice's draft has Request hand");
+
+  const ownCard = timeline().querySelector(".glpi-rt-draft-own")!;
+  assert.ok(ownCard, "own draft from before F5 gets its own card");
+  const ownBtns = [...ownCard.querySelectorAll("button")].map((b) => b.textContent);
+  assert.deepEqual(ownBtns, ["Resume your draft", "Discard"]);
 });
 
 test("with GLPI's jQuery, new items are inserted through it (their inline scripts run)", async (t) => {

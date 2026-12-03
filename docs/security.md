@@ -88,7 +88,7 @@ neither run code in their page nor reveal them to a remote host. The server chec
 writer's and each follower's grant flags, as for a private answer whatever the "Private"
 box says: it is often ticked after the text is typed, and what was pushed cannot be taken
 back. Requesters (who may add followups but not see private ones) neither follow nor
-share drafts; drafts are capped at 48 KiB and expire 15 min
+share drafts; drafts are capped at 48 KiB (at most 8 per item) and expire after 24 h (`drafts.ttl_secs`)
 after their last change.
 
 ## Rights changes during a session

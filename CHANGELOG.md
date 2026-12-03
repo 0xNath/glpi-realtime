@@ -18,6 +18,19 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
+- Shared drafts v2: multiple active drafts per item (`draft_id`, optional and defaulting
+  to `"default"`, up to 8 per room with new error `too_many_drafts`), optional `meta`
+  key-value metadata, monotonic `rev` counter, voluntary handoff (`draft_request` and
+  `draft_handoff`, targeted or open), and reclaiming or discarding one's own draft across
+  reloads or tabs. Default `[drafts] ttl_secs` raised from `900` (15 min) to `86400`
+  (24 h); stored in `rt:d:{room}:{kind}:{draft_id}` with room index `rt:dl:{room}`.
+  Protocol v1 backwards-compatible (`docs/protocol.md`).
+- **Security**: approval events (`validation.*`) are now filtered by GLPI's approval view
+  rights (`see_validation`, from `TicketValidation::canView()` / `ChangeValidation::canView()`),
+  and always delivered to the approval's requester, validator, and target group members.
+  Readers whose profile cannot view approvals no longer receive `validation.*` events (and
+  list pages are no longer notified of them). Grants written before the upgrade lack
+  `see_validation` and fail closed until refreshed.
 - Per-module feature toggles in **Setup > Plugins > Realtime** (`feature_presence`,
   `feature_locks`, `feature_timeline`, `feature_drafts`, `feature_bell`; all enabled by
   default): administrators can turn individual modules on or off globally. Disabling
@@ -25,12 +38,6 @@ other changes are to the examples, for new installs: compare yours with them.
   disabling `feature_timeline` skips the live timeline, unread markers, and one-solution
   guard. Enabled modules are passed to the browser client via a `glpi-realtime-features`
   meta tag (absent defaults to all enabled).
-- **Security**: approval events (`validation.*`) are now filtered by GLPI's approval view
-  rights (`see_validation`, from `TicketValidation::canView()` / `ChangeValidation::canView()`),
-  and always delivered to the approval's requester, validator, and target group members.
-  Readers whose profile cannot view approvals no longer receive `validation.*` events (and
-  list pages are no longer notified of them). Grants written before the upgrade lack
-  `see_validation` and fail closed until refreshed.
 - Docs: multi-instance and high-availability guidance in `docs/operations.md` (load
   balancing without sticky sessions, per-instance limits and metrics, Sentinel failover
   via a single primary endpoint, why Cluster is not supported), and a hardened
