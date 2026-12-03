@@ -112,6 +112,21 @@ test("refused as locked: a note names the writer, nothing more is sent", async (
   assert.equal(sent.filter((m) => m.t === "draft").length, 1, "no more sends");
 });
 
+test("refused as forbidden (cannot see private answers): no note, nothing more is sent", async () => {
+  const { document, emit, sent } = setup();
+  const { block, editor } = answerBlock(document);
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  editor.type("<p>v1</p>");
+  await debounce();
+  const id = sent.length;
+  emit("error", { id, code: "forbidden" });
+  assert.equal(block.querySelector(".glpi-rt-draft-note"), null);
+  editor.type("<p>v2</p>");
+  await debounce();
+  assert.equal(sent.filter((m) => m.t === "draft").length, 1, "no more sends");
+});
+
 test("taken over while writing: a note says who, nothing more is sent", async () => {
   const { document, emit, sent } = setup();
   const { block, editor } = answerBlock(document);

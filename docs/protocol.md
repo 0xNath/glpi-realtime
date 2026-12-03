@@ -202,9 +202,12 @@ One shared draft per item and kind (`followup`, `task`, `solution`), written in 
 editor (TinyMCE). The writer's client sends `draft` as they type (pasted images removed);
 the first one makes it the writer, others get `locked` and keep a personal draft.
 
-- Members allowed to follow it get `draft_info` (who writes, no content): the grant flag
-  `add_followup`, `add_task` or `solve`, plus `see_private_followup` / `see_private_task`
-  when the draft is private. "Join" sends `draft_watch`; followers receive `draft` on each
+- Sharing, following and taking over need the grant flag `add_followup`, `add_task` or
+  `solve`, plus `see_private_followup` / `see_private_task` for followups and tasks,
+  whatever `private` says: an answer may become private until it is sent, and what was
+  pushed cannot be taken back. Without them, `draft` is answered `forbidden` and the
+  client keeps a personal draft.
+- Members allowed to follow it get `draft_info` (who writes, no content). "Join" sends `draft_watch`; followers receive `draft` on each
   change and show it read-only in a sandboxed frame (no script, no remote load).
 - `draft_take` makes the caller the writer when the writer's tab is inactive or gone
   (`away: true` in `draft_info`); the reply carries the text, which opens in the caller's

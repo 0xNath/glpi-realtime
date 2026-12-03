@@ -106,8 +106,8 @@ impl Connection {
         let Some((r, grant)) = self.usable(room) else {
             return self.not_subscribed(id);
         };
-        if !grant.has(kind.right()) {
-            return self.error(ErrorCode::Forbidden, "cannot write this answer", id);
+        if !kind.allows(&grant) {
+            return self.error(ErrorCode::Forbidden, "cannot share this answer", id);
         }
         match self
             .app
@@ -150,7 +150,7 @@ impl Connection {
             return Ok(());
         }
         match self.app.drafts.content(&r, kind, &grant).await {
-            Some(text) if grant.has(kind.right()) => {
+            Some(text) => {
                 self.app
                     .drafts
                     .watch(&r, kind, self.reg.id, self.ev_tx.clone(), grant);
