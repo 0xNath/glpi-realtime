@@ -18,6 +18,13 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
+- Per-module feature toggles in **Setup > Plugins > Realtime** (`feature_presence`,
+  `feature_locks`, `feature_timeline`, `feature_drafts`, `feature_bell`; all enabled by
+  default): administrators can turn individual modules on or off globally. Disabling
+  `feature_locks` skips the single-editor lock and server-side concurrency guards;
+  disabling `feature_timeline` skips the live timeline, unread markers, and one-solution
+  guard. Enabled modules are passed to the browser client via a `glpi-realtime-features`
+  meta tag (absent defaults to all enabled).
 - **Security**: approval events (`validation.*`) are now filtered by GLPI's approval view
   rights (`see_validation`, from `TicketValidation::canView()` / `ChangeValidation::canView()`),
   and always delivered to the approval's requester, validator, and target group members.

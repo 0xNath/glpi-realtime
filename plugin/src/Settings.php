@@ -40,6 +40,22 @@ final class Settings
         // (5..43200, default 1440 = 24 hours; 0 disables automatic cleanup and relies solely
         // on the server's Valkey TTL).
         'draft_ttl_minutes'  => '1440',
+        // Per-module feature toggles ('1' = enabled, '0' = disabled). All default to '1'
+        // so existing installations keep every module enabled.
+        'feature_presence'   => '1',
+        'feature_locks'      => '1',
+        'feature_timeline'   => '1',
+        'feature_drafts'     => '1',
+        'feature_bell'       => '1',
+    ];
+
+    /** Modules that can be toggled independently: short name => setting key. */
+    public const FEATURES = [
+        'presence' => 'feature_presence',
+        'locks'    => 'feature_locks',
+        'timeline' => 'feature_timeline',
+        'drafts'   => 'feature_drafts',
+        'bell'     => 'feature_bell',
     ];
 
 
@@ -99,6 +115,28 @@ final class Settings
             return 0;
         }
         return max(5, min(43200, $n));
+    }
+
+    /** Whether a module (short name like 'presence' or key like 'feature_presence') is enabled. */
+    public static function featureEnabled(string $name): bool
+    {
+        $key = self::FEATURES[$name] ?? $name;
+        if (!in_array($key, self::FEATURES, true)) {
+            return false;
+        }
+        return self::get($key) !== '0';
+    }
+
+    /** @return list<string> short names of enabled modules, in canonical order */
+    public static function enabledFeatures(): array
+    {
+        $out = [];
+        foreach (self::FEATURES as $name => $key) {
+            if (self::get($key) !== '0') {
+                $out[] = $name;
+            }
+        }
+        return $out;
     }
 
     /** Lifetime of the token: the PHP session lifetime, slid on each GLPI request. */

@@ -124,6 +124,41 @@ foreach (SettingsForm::candidates() as $class => $label) {
 }
 echo '</div></fieldset>';
 
+$featureMeta = [
+    'feature_presence' => [
+        __('Presence', 'realtime'),
+        __('Avatars on items and active viewers on lists.', 'realtime'),
+    ],
+    'feature_locks' => [
+        __('Single editor and concurrency guard', 'realtime'),
+        __('Advisory field lock while editing, plus server-side conflict protection.', 'realtime'),
+    ],
+    'feature_timeline' => [
+        __('Live timeline and unread markers', 'realtime'),
+        __('Live updates, typing indicators, one-solution guard, and unread markers.', 'realtime'),
+    ],
+    'feature_drafts' => [
+        __('Shared drafts', 'realtime'),
+        __('Follow and take over answer drafts in progress (requires Live timeline).', 'realtime'),
+    ],
+    'feature_bell' => [
+        __('Notification bell and toasts', 'realtime'),
+        __('In-app notification bell, inbox page, desktop alerts, and self-service toasts.', 'realtime'),
+    ],
+];
+echo '<fieldset class="mb-4"><legend class="h4">' . htmlescape(__('Features', 'realtime')) . '</legend>';
+echo '<p class="form-hint">' . htmlescape(__('Enable or disable individual modules for all users. Changes take effect on the next page load.', 'realtime')) . '</p>';
+echo '<div class="row">';
+foreach ($featureMeta as $key => [$label, $desc]) {
+    $id = 'glpi-rt-' . $key;
+    echo '<div class="col-12 col-lg-6 mb-2"><label class="form-check" for="' . $id . '">'
+        . '<input class="form-check-input" type="checkbox" id="' . $id . '" name="' . $key . '" value="1"' . (Settings::featureEnabled($key) ? ' checked' : '') . '>'
+        . '<span class="form-check-label fw-bold">' . htmlescape($label) . '</span>'
+        . '<span class="form-check-description">' . htmlescape($desc) . '</span>'
+        . '</label></div>';
+}
+echo '</div></fieldset>';
+
 echo '<fieldset><legend class="h4">' . htmlescape(__('Valkey and server', 'realtime')) . '</legend>';
 echo '<p class="form-hint">' . htmlescape(__('These must match the server\'s config.toml: Valkey (url, db), key prefix, cookie name; the WebSocket path is the web server\'s location.', 'realtime')) . '</p>';
 echo '<div class="row"><div class="col-12 col-lg-6">';

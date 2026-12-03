@@ -140,6 +140,10 @@ final class SettingsForm
         }
         $values['draft_ttl_minutes'] = (string) (int) $draftTtl;
 
+        foreach (Settings::FEATURES as $key) {
+            $values[$key] = !empty($post[$key]) ? '1' : '0';
+        }
+
         return ['values' => $errors === [] ? $values : [], 'errors' => $errors];
     }
 }

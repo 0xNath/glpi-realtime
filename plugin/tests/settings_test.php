@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 require __DIR__ . '/bootstrap.php';
 
+use Glpi\Plugin\Hooks;
+use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\Settings;
 use GlpiPlugin\Realtime\SettingsForm;
 
@@ -17,6 +19,30 @@ Config::$values = [];
 Settings::reset();
 check(Settings::get('draft_ttl_minutes') === '1440', 'default draft_ttl_minutes is 1440 (24h)');
 check(Settings::draftTtlMinutes() === 1440, 'draftTtlMinutes() default is 1440');
+foreach (Settings::FEATURES as $short => $key) {
+    check(Settings::get($key) === '1', "default $key is 1");
+    check(Settings::featureEnabled($short) === true, "featureEnabled('$short') default is true");
+    check(Settings::featureEnabled($key) === true, "featureEnabled('$key') default is true");
+}
+check(Settings::featureEnabled('unknown') === false, 'unknown feature is false');
+check(Settings::enabledFeatures() === ['presence', 'locks', 'timeline', 'drafts', 'bell'], 'enabledFeatures() default lists all 5 modules');
+
+Config::$values = ['feature_locks' => '0', 'feature_drafts' => '0'];
+Settings::reset();
+check(Settings::featureEnabled('locks') === false, 'feature_locks=0 disables locks');
+check(Settings::featureEnabled('drafts') === false, 'feature_drafts=0 disables drafts');
+check(Settings::featureEnabled('presence') === true, 'other features remain enabled');
+check(Settings::enabledFeatures() === ['presence', 'timeline', 'bell'], 'enabledFeatures() excludes disabled modules');
+
+Config::$values = [
+    'feature_presence' => '0',
+    'feature_locks'    => '0',
+    'feature_timeline' => '0',
+    'feature_drafts'   => '0',
+    'feature_bell'     => '0',
+];
+Settings::reset();
+check(Settings::enabledFeatures() === [], 'enabledFeatures() is empty when all disabled');
 
 Config::$values = ['draft_ttl_minutes' => '0'];
 Settings::reset();
@@ -31,12 +57,24 @@ $ok = [
     'valkey_socket' => '/run/valkey/valkey.sock', 'valkey_db' => '6', 'valkey_username' => 'glpi-rt',
     'valkey_password' => '', 'key_prefix' => 'rt:', 'cookie_name' => 'glpi_rt', 'ws_path' => '/ws',
     'draft_ttl_minutes' => '1440',
+    'feature_presence' => '1', 'feature_locks' => '1', 'feature_timeline' => '1',
+    'feature_drafts' => '1', 'feature_bell' => '1',
 ];
 
 $r = SettingsForm::validate($ok, $candidates);
 check($r['errors'] === [], 'valid settings');
 check($r['values']['enabled_itemtypes'] === '["Ticket","Computer","Glpi\\\\CustomAsset\\\\ServerAsset"]', 'item types in the order offered, custom assets included');
 check(!array_key_exists('valkey_password', $r['values']), 'empty password field: the stored one is kept');
+foreach (Settings::FEATURES as $key) {
+    check($r['values'][$key] === '1', "$key=1 stored when checked");
+}
+
+$unchecked = $ok;
+unset($unchecked['feature_locks'], $unchecked['feature_bell']);
+$ru = SettingsForm::validate($unchecked, $candidates);
+check($ru['errors'] === [], 'unchecked feature checkboxes are valid');
+check($ru['values']['feature_locks'] === '0' && $ru['values']['feature_bell'] === '0', 'unchecked features stored as 0');
+check($ru['values']['feature_presence'] === '1' && $ru['values']['feature_timeline'] === '1' && $ru['values']['feature_drafts'] === '1', 'checked features remain 1');
 
 check(SettingsForm::validate(['valkey_password' => 's3cret'] + $ok, $candidates)['values']['valkey_password'] === 's3cret', 'a new password is stored (GLPI encrypts it)');
 check(SettingsForm::validate(['valkey_password_remove' => '1'] + $ok, $candidates)['values']['valkey_password'] === '', 'or removed when asked');
@@ -60,5 +98,52 @@ foreach ($bad as $change) {
     $r = SettingsForm::validate($change + $ok, $candidates);
     check($r['errors'] !== [] && $r['values'] === [], 'refused: ' . json_encode($change));
 }
+
+// --- plugin_init_realtime() respects feature toggles ------------------------------------
+require_once dirname(__DIR__) . '/setup.php';
+global $PLUGIN_HOOKS;
+Session::$uid = 7;
+$_SESSION['glpiactiveprofile'] = ['id' => 4];
+Access::$lookup = static fn(): int => Access::USE;
+Access::reset();
+
+// All enabled (default): emits glpi-realtime-features meta tag and registers both guards.
+Config::$values = [];
+Settings::reset();
+$PLUGIN_HOOKS = [];
+plugin_init_realtime();
+$tags = $PLUGIN_HOOKS[Hooks::ADD_HEADER_TAG]['realtime'] ?? [];
+$featuresTag = null;
+foreach ($tags as $tag) {
+    if (($tag['properties']['name'] ?? '') === 'glpi-realtime-features') {
+        $featuresTag = $tag['properties']['content'] ?? null;
+    }
+}
+check($featuresTag === 'presence,locks,timeline,drafts,bell', 'default meta tag lists all 5 features');
+check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime']['Ticket']), 'ConcurrencyGuard registered when locks enabled');
+check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']['ITILSolution']), 'SolutionGuard registered when timeline and locks enabled');
+
+// Locks disabled: neither ConcurrencyGuard nor SolutionGuard registered, meta omits locks.
+Config::$values = ['feature_locks' => '0'];
+Settings::reset();
+$PLUGIN_HOOKS = [];
+plugin_init_realtime();
+$featuresTag = null;
+foreach ($PLUGIN_HOOKS[Hooks::ADD_HEADER_TAG]['realtime'] ?? [] as $tag) {
+    if (($tag['properties']['name'] ?? '') === 'glpi-realtime-features') {
+        $featuresTag = $tag['properties']['content'] ?? null;
+    }
+}
+check($featuresTag === 'presence,timeline,drafts,bell', 'meta tag omits locks when feature_locks=0');
+check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime']), 'ConcurrencyGuard not registered when feature_locks=0');
+check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']), 'SolutionGuard not registered when feature_locks=0');
+
+// Timeline disabled, locks enabled: ConcurrencyGuard registered, SolutionGuard not registered.
+Config::$values = ['feature_timeline' => '0'];
+Settings::reset();
+$PLUGIN_HOOKS = [];
+plugin_init_realtime();
+check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime']['Ticket']), 'ConcurrencyGuard stays registered when only timeline is disabled');
+check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']), 'SolutionGuard not registered when feature_timeline=0');
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

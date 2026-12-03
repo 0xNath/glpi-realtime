@@ -106,8 +106,31 @@ export function wsPath(doc: Document): string {
   return /^\/[A-Za-z0-9_/.-]*$/.test(path) ? path : "/ws";
 }
 
+export type Module = "presence" | "locks" | "timeline" | "drafts" | "bell";
+
+const ALL_MODULES: readonly Module[] = ["presence", "locks", "timeline", "drafts", "bell"];
+
+/**
+ * Enabled modules, from the plugin's `glpi-realtime-features` meta tag.
+ * When the tag is absent (older plugin or tests without it), every module is enabled.
+ */
+export function enabledFeatures(doc: Document): Set<Module> {
+  const meta = doc.querySelector<HTMLMetaElement>('meta[name="glpi-realtime-features"]');
+  if (!meta) return new Set(ALL_MODULES);
+  const raw = meta.content.trim();
+  if (!raw) return new Set();
+  const known = new Set<string>(ALL_MODULES);
+  const out = new Set<Module>();
+  for (const part of raw.split(",")) {
+    const name = part.trim();
+    if (known.has(name)) out.add(name as Module);
+  }
+  return out;
+}
+
 function boot(): void {
   if (window.glpiRealtime || !("WebSocket" in window)) return;
+  const features = enabledFeatures(document);
   reducedMotion();
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   const debug = localStorage?.getItem?.("glpi-realtime-debug") === "1" ? console.debug.bind(console) : undefined;
@@ -152,27 +175,31 @@ function boot(): void {
   // The link's status in each item's presence bar, even when nobody else is there.
   const forbidden = new Set<string>();
   const showStatus = () => {
+    if (!features.has("presence")) return;
     for (const room of client.followed()) {
       setStatus(document, room, liveStatus(client.state, client.retrying, client.isJoined(room), forbidden.has(room)), client.user?.id);
     }
   };
-  client.onState(showStatus);
-  client.on("subscribed", (msg) => {
-    if (msg.t === "subscribed") forbidden.delete(msg.room);
+  if (features.has("presence")) {
+    client.onState(showStatus);
+    client.on("subscribed", (msg) => {
+      if (msg.t === "subscribed") forbidden.delete(msg.room);
+      showStatus();
+    });
     showStatus();
-  });
-  showStatus();
 
-  client.on("presence", (msg) => {
-    // Rows of a list are drawn by ListPresence; the bar is for the item being displayed.
-    if (msg.t === "presence" && (client.isJoined(msg.room) || !client.isWatched(msg.room))) {
-      render(document, msg.room, msg.users, client.user?.id);
-    }
-  });
+    client.on("presence", (msg) => {
+      // Rows of a list are drawn by ListPresence; the bar is for the item being displayed.
+      if (msg.t === "presence" && (client.isJoined(msg.room) || !client.isWatched(msg.room))) {
+        render(document, msg.room, msg.users, client.user?.id);
+      }
+    });
+  }
 
   // Lists of tickets, changes and problems: who is on each row.
   let list: ListPresence | null = null;
   const followList = () => {
+    if (!features.has("presence")) return;
     if (!document.querySelector(SEL.results)) return;
     const rows = Array.from(document.querySelectorAll(SEL.resultRows));
     anchors?.report(listProblems(rows, rows.filter((r) => rowKey(r)).length));
@@ -216,25 +243,35 @@ function boot(): void {
     if (msg.t !== "unsubscribed" || msg.reason !== "forbidden") return;
     forbidden.add(msg.room);
     // The client no longer follows the room (showStatus would not see it): said here.
-    setStatus(document, msg.room, "unavailable", client.user?.id);
+    if (features.has("presence")) {
+      setStatus(document, msg.room, "unavailable", client.user?.id);
+      render(document, msg.room, [], client.user?.id);
+    }
     banner.lost(msg.room);
-    render(document, msg.room, [], client.user?.id);
   });
-  startInbox(client, rootDoc);
+  if (features.has("bell")) startInbox(client, rootDoc);
 
   // Single editor of the item's fields. The form arrives with its tab, after the page (and
   // again when the tab reloads): created when it appears, then follows it. GLPI's own lock,
   // when enabled, removes the Save button: nothing to coordinate then.
   let editor: FieldsEditor | null = null;
   const followForm = () => {
-    anchors?.report(checkPage(document));
+    anchors?.report(checkPage(document).filter((p) => features.has(p.feature as Module)));
     // The timeline of the same tab: placeholders of who is writing, items added live. If
     // GLPI's markup is not what it follows, it stays off: the "refresh" banner instead.
-    const tl = timeline ? null : document.querySelector(SEL.timeline);
-    if (tl && timelineProblems(document, tl).length === 0) {
-      const room = roomsIn(document)[0];
-      if (room) timeline = new LiveTimeline(document, client, room, document.documentElement.lang || navigator.language || "en");
+    if (features.has("timeline")) {
+      const tl = timeline ? null : document.querySelector(SEL.timeline);
+      if (tl && timelineProblems(document, tl).length === 0) {
+        const room = roomsIn(document)[0];
+        if (room) {
+          timeline = new LiveTimeline(document, client, room, document.documentElement.lang || navigator.language || "en", {
+            drafts: features.has("drafts"),
+            locks: features.has("locks"),
+          });
+        }
+      }
     }
+    if (!features.has("locks")) return;
     if (editor) return editor.attach();
     const room = roomsIn(document)[0];
     if (!room) return;
@@ -246,7 +283,7 @@ function boot(): void {
     editor = new FieldsEditor(document, client, room, document.documentElement.lang || navigator.language || "en", target);
   };
   followForm();
-  markTimeline(document);
+  if (features.has("timeline")) markTimeline(document);
 
   // Connection lost: the bars say so (the state changes) and show nobody until the server
   // sends the lists again.
@@ -263,7 +300,7 @@ function boot(): void {
     }
     followForm();
     followList();
-    markTimeline(document); // a form loaded after the page (GLPI's tabs)
+    if (features.has("timeline")) markTimeline(document); // a form loaded after the page (GLPI's tabs)
     if (inbox) markRows(document, inbox); // search results drawn after the bell loaded
     showStatus(); // the title bar may have just appeared
   }).observe(document.body, { childList: true, subtree: true });

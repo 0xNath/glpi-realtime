@@ -12,6 +12,12 @@ define('UPDATE', 2);
 define('ERROR', 1);
 
 require_once __DIR__ . '/glpi_exceptions.php';
+require_once __DIR__ . '/glpi_hooks.php';
+
+final class Plugin
+{
+    public static function registerClass(string $class, array $params = []): void {}
+}
 
 final class Session
 {

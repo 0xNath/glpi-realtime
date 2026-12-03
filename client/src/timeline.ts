@@ -217,11 +217,19 @@ export interface TimelineClient {
   on(type: string, h: (msg: any) => void): () => void;
 }
 
+export interface LiveTimelineOptions {
+  /** Enable shared answer drafts (default: true). */
+  drafts?: boolean;
+  /** Enable solution and pending-status field locks (default: true). */
+  locks?: boolean;
+}
+
 export class LiveTimeline {
   private readonly doc: Document;
   private readonly client: TimelineClient;
   private readonly room: string;
   private readonly t: (typeof TEXT)["en"];
+  private readonly locksEnabled: boolean;
   private composing: string | null = null;
   private solutionHolder: Holder | null = null;
   /** Who holds the item's fields (step 4 lock). */
@@ -237,18 +245,26 @@ export class LiveTimeline {
   /** Events arrived while the tab was hidden: reload when it is shown. */
   private dirty = false;
   /** Shared answer drafts (step 5): Join / Take over on the placeholders. */
-  readonly drafts: SharedDrafts;
+  readonly drafts: SharedDrafts | null;
 
-  constructor(doc: Document, client: TimelineClient, room: string, lang: string) {
+  constructor(doc: Document, client: TimelineClient, room: string, lang: string, options: LiveTimelineOptions = {}) {
     this.doc = doc;
     this.client = client;
     this.room = room;
     this.t = TEXT[langOf(lang)];
     this.it = noun(itemtypeOf(room), langOf(lang)).this;
-    this.drafts = new SharedDrafts(doc, client as any, room, lang);
-    // "Put on hold" changes the status like a solution: the fields must be free.
-    doc.addEventListener("change", (e) => this.onPending(e.target as Element), true);
-    this.drafts.onChange = () => this.renderComposing();
+    this.locksEnabled = options.locks !== false;
+    if (options.drafts !== false) {
+      this.drafts = new SharedDrafts(doc, client as any, room, lang);
+      this.drafts.onChange = () => this.renderComposing();
+    } else {
+      this.drafts = null;
+    }
+    if (this.locksEnabled) {
+      // "Put on hold" changes the status like a solution: the fields must be free.
+      doc.addEventListener("change", (e) => this.onPending(e.target as Element), true);
+      doc.addEventListener("click", (e) => this.onClick(e), true);
+    }
     const style = doc.createElement("style");
     style.textContent = STYLE;
     doc.head.appendChild(style);
@@ -263,28 +279,29 @@ export class LiveTimeline {
         this.schedule();
       }
     });
-    doc.addEventListener("click", (e) => this.onClick(e), true);
 
     client.on("presence", (m) => {
       if (m.room !== room) return;
       this.users = m.users;
       this.renderComposing();
     });
-    client.on("lock", (m) => {
-      if (m.room === room && m.scope === "fields") {
-        this.fieldsHolder = m.holder;
+    if (this.locksEnabled) {
+      client.on("lock", (m) => {
+        if (m.room === room && m.scope === "fields") {
+          this.fieldsHolder = m.holder;
+          this.applySolution();
+          return;
+        }
+        if (m.room !== room || m.scope !== "solution") return;
+        const wasMine = this.solutionHolder?.conn === client.conn && !!client.conn;
+        this.solutionHolder = m.holder;
+        if (wasMine && m.holder && m.holder.conn !== client.conn) this.note(this.t.solutionLost(m.holder.name));
         this.applySolution();
-        return;
-      }
-      if (m.room !== room || m.scope !== "solution") return;
-      const wasMine = this.solutionHolder?.conn === client.conn && !!client.conn;
-      this.solutionHolder = m.holder;
-      if (wasMine && m.holder && m.holder.conn !== client.conn) this.note(this.t.solutionLost(m.holder.name));
-      this.applySolution();
-    });
+      });
+    }
     client.on("event", (m) => {
       if (m.room !== room || !TIMELINE_EVENTS.test(m.kind)) return;
-      if (m.kind === "solution.add" && m.by.id !== client.user?.id) {
+      if (this.locksEnabled && m.kind === "solution.add" && m.by.id !== client.user?.id) {
         this.solutionDoneBy = m.by.name || "GLPI";
         this.applySolution();
       }
@@ -295,16 +312,18 @@ export class LiveTimeline {
       // Reconnected: tell again what we are writing.
       if (m.room === room && this.composing) {
         client.compose(room, this.composing);
-        if (this.composing === "solution") client.lock(room, false, "solution");
-        if (this.heldFor) client.lock(room, false, "fields", this.heldFor);
+        if (this.locksEnabled && this.composing === "solution") client.lock(room, false, "solution");
+        if (this.locksEnabled && this.heldFor) client.lock(room, false, "fields", this.heldFor);
       }
     });
-    const renew = () => {
-      if (this.composing === "solution") client.lock(room, false, "solution");
-      if (this.heldFor) client.lock(room, false, "fields", this.heldFor);
+    if (this.locksEnabled) {
+      const renew = () => {
+        if (this.composing === "solution") client.lock(room, false, "solution");
+        if (this.heldFor) client.lock(room, false, "fields", this.heldFor);
+        setTimeout(renew, Math.max(1, client.lockTtl / 3) * 1000);
+      };
       setTimeout(renew, Math.max(1, client.lockTtl / 3) * 1000);
-    };
-    setTimeout(renew, Math.max(1, client.lockTtl / 3) * 1000);
+    }
   }
 
   private timeline(): Element | null {
@@ -322,20 +341,24 @@ export class LiveTimeline {
     if (shown) {
       this.composing = kind;
       this.client.compose(this.room, kind);
-      if (kind === "solution") {
-        this.client.lock(this.room, false, "solution");
-        this.holdFields("solution");
+      if (this.locksEnabled) {
+        if (kind === "solution") {
+          this.client.lock(this.room, false, "solution");
+          this.holdFields("solution");
+        }
+        // GLPI loads the form after the block opens; "on hold" may be checked by default.
+        for (const ms of [300, 1000, 2500]) setTimeout(() => this.checkPending(target), ms);
       }
-      // GLPI loads the form after the block opens; "on hold" may be checked by default.
-      for (const ms of [300, 1000, 2500]) setTimeout(() => this.checkPending(target), ms);
     } else if (this.composing === kind) {
       this.done();
     }
   }
 
   private done(): void {
-    if (this.composing === "solution") this.client.unlock(this.room, "solution");
-    this.releaseFields();
+    if (this.locksEnabled) {
+      if (this.composing === "solution") this.client.unlock(this.room, "solution");
+      this.releaseFields();
+    }
     this.composing = null;
     this.client.compose(this.room, null);
   }
@@ -345,7 +368,7 @@ export class LiveTimeline {
     const block = form.closest?.("[id^='new-'][id$='-block']");
     const kind = this.kindOf(block ?? null);
     if (!kind) return;
-    if (kind === "solution" && !this.solutionFree()) {
+    if (this.locksEnabled && kind === "solution" && !this.solutionFree()) {
       e.preventDefault();
       e.stopImmediatePropagation();
       this.applySolution();
@@ -487,6 +510,7 @@ export class LiveTimeline {
     for (const el of existing.values()) el.remove();
 
     // Join / Take over on shared drafts (followups, tasks, solutions).
+    if (!this.drafts) return;
     for (const u of writers) {
       const el = timeline.querySelector<HTMLElement>(`:scope > .glpi-rt-composing[data-uid="${u.id}"]`);
       if (el && ["followup", "task", "solution"].includes(u.composing!)) this.drafts.decorate(el, u.composing as DraftKind, u.id);

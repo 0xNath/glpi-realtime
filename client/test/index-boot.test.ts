@@ -291,3 +291,81 @@ test("the WebSocket path is the plugin setting ws_path, from the page's meta tag
     assert.equal(wsPath(page(head(`<meta name="glpi-realtime-ws-path" content="${bad}">`)).document), "/ws", `"${bad}": the default`);
   }
 });
+
+test("enabledFeatures(): missing meta tag defaults to all enabled; empty disables all; unknown names ignored", async (t) => {
+  const head = (meta: string) => `<!doctype html><html><head>${meta}</head><body></body></html>`;
+  await boot(t, head(""), { "inbox.php": inboxList });
+  const { enabledFeatures } = entry as unknown as { enabledFeatures: (d: Document) => Set<string> };
+  assert.deepEqual([...enabledFeatures(page(head("")).document)], ["presence", "locks", "timeline", "drafts", "bell"], "absent meta tag: all enabled");
+  assert.deepEqual([...enabledFeatures(page(head(`<meta name="glpi-realtime-features" content="">`)).document)], [], "empty content: all disabled");
+  assert.deepEqual(
+    [...enabledFeatures(page(head(`<meta name="glpi-realtime-features" content=" presence , bell , unknown ">`)).document)],
+    ["presence", "bell"],
+    "only valid enabled modules kept",
+  );
+});
+
+test("feature toggles: disabled modules do not boot or attach", async (t) => {
+  const withFeatures = (html: string, content: string) =>
+    html.replace("<head></head>", `<head><meta name="glpi-realtime-features" content="${content}"></head>`);
+
+  await t.test("bell disabled: no bell rendered, no inbox.php fetch", async (st) => {
+    const { document, fetched } = await boot(st, withFeatures(TICKET, "presence,locks,timeline,drafts"), { "inbox.php": inboxList });
+    assert.equal(document.querySelector(".glpi-rt-bell"), null, "bell not docked when disabled");
+    assert.equal(fetched.some((f) => f.url.includes("inbox.php")), false, "inbox.php not fetched when bell disabled");
+  });
+
+  await t.test("presence disabled: no presence bar on item", async (st) => {
+    const { document, ws } = await boot(st, withFeatures(TICKET, "locks,timeline,drafts,bell"), { "inbox.php": inboxList });
+    ws().says(hello);
+    ws().says({ t: "subscribed", room: "Ticket:5" });
+    ws().says({ t: "presence", room: "Ticket:5", users: [{ id: 1, name: "Me", since: 0, active: true }, { id: 2, name: "Bob", since: 1, active: true }] });
+    assert.equal(document.querySelector(".glpi-rt-presence"), null, "presence bar not rendered when disabled");
+  });
+
+  await t.test("presence disabled: no list presence grants or watch on list page", async (st) => {
+    const LIST = `<!doctype html><html><head></head><body><table class="search-results"><tbody>
+      <tr><td><input type="checkbox" class="massive_action_checkbox" name="item[Ticket][3]"></td><td data-searchopt-content-id="1">T3</td></tr>
+    </tbody></table></body></html>`;
+    const { ws, fetched, flush } = await boot(st, withFeatures(LIST, "locks,timeline,drafts,bell"), { "inbox.php": inboxList, "grants.php": { rooms: ["Ticket:3"] } });
+    ws().says(hello);
+    st.mock.timers.tick(300);
+    await flush();
+    assert.equal(fetched.some((f) => f.url.includes("grants.php")), false, "grants.php not called when presence disabled");
+    assert.equal(ws().sent.some((m) => m.t === "watch"), false, "no watch sent when presence disabled");
+  });
+
+  await t.test("locks disabled: focusing a form field does not request a lock", async (st) => {
+    const { window, document, ws } = await boot(st, withFeatures(TICKET, "presence,timeline,drafts,bell"), { "inbox.php": inboxList });
+    ws().says(hello);
+    ws().says({ t: "subscribed", room: "Ticket:5" });
+    ws().sent.length = 0;
+    document.querySelector("#itil-form input")!.dispatchEvent(new (window as any).Event("focusin", { bubbles: true }));
+    assert.equal(ws().sent.some((m) => m.t === "lock"), false, "no field lock requested when locks disabled");
+  });
+
+  await t.test("timeline disabled: followup.add falls back to updates banner", async (st) => {
+    const { document, ws } = await boot(st, withFeatures(TICKET, "presence,locks,bell"), { "inbox.php": inboxList });
+    ws().says(hello);
+    ws().says({ t: "subscribed", room: "Ticket:5" });
+    ws().says({ t: "event", room: "Ticket:5", kind: "followup.add", by: { id: 2, name: "Bob" } });
+    assert.match(document.querySelector(".glpi-rt-updates")?.textContent ?? "", /Bob/, "updates banner shown when live timeline disabled");
+  });
+
+  await t.test("drafts disabled (with timeline enabled): composing placeholder renders without Join button", async (st) => {
+    const { document, ws } = await boot(st, withFeatures(TICKET, "presence,locks,timeline,bell"), { "inbox.php": inboxList });
+    ws().says(hello);
+    ws().says({ t: "subscribed", room: "Ticket:5" });
+    ws().says({
+      t: "presence",
+      room: "Ticket:5",
+      users: [
+        { id: 1, name: "Me", since: 0, active: true },
+        { id: 2, name: "Bob", since: 1, active: true, composing: "followup" },
+      ],
+    });
+    ws().says({ t: "draft", room: "Ticket:5", kind: "followup", writer: { id: 2, name: "Bob", conn: "c2" }, private: false, away: false });
+    assert.equal(document.querySelector(".glpi-rt-composing") !== null, true, "timeline composing placeholder still renders");
+    assert.equal(document.querySelector(".glpi-rt-draft-btn"), null, "no shared draft Join button when drafts disabled");
+  });
+});
