@@ -13,6 +13,10 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
+- A tab whose own connection dropped (network, server restart) now says so once
+  reconnected: items show "Live updates were interrupted: ... may have changed" with
+  *Refresh*, lists are marked, the bell reloads, as when the server loses messages.
+  Changes made meanwhile were missed silently.
 - `valkey.conf.example`: two ACL users allowed only the commands each side sends,
   `rt-glpi` (GLPI) and `rt-server`, and the default user off; the keyspace rule is the
   server's exact pattern. A test runs the server as `rt-server`.

@@ -181,6 +181,30 @@ test("resync: the items shown may be out of date, the bell reloads", async (t) =
   assert.equal(fetched.filter((f) => f.url.includes("inbox.php")).length > before, true, "the bell reloaded");
 });
 
+test("the tab's own connection dropped: after reconnection, the item may be out of date, the bell reloads", async (t) => {
+  const { window, document, ws, flush, fetched } = await boot(t, TICKET, { "inbox.php": inboxList });
+  ws().says(hello);
+  ws().says({ t: "subscribed", room: "Ticket:5", id: 1 });
+  await flush();
+  const bar = () => document.querySelector<HTMLElement>(".glpi-rt-updates");
+  assert.equal(bar() === null || bar()!.hidden, true, "nothing on the first connection");
+
+  // A network blip: another user changes the ticket while this tab is disconnected.
+  const before = fetched.filter((f) => f.url.includes("inbox.php")).length;
+  ws().onclose?.({ code: 1006 });
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal((window as any).glpiRealtime.state, "connecting");
+  ws().says(hello);
+  const sub = ws().sent.find((m) => m.t === "sub");
+  ws().says({ t: "subscribed", room: "Ticket:5", id: sub.id });
+  t.mock.timers.tick(300);
+  await flush();
+  assert.equal(bar()?.hidden, false);
+  assert.equal(bar()?.querySelector(".glpi-rt-updates-text")?.textContent, "Live updates were interrupted: this ticket may have changed.");
+  assert.equal(fetched.filter((f) => f.url.includes("inbox.php")).length > before, true, "the bell reloaded");
+});
+
 test("self-service (the bell not offered): a toast per alert, none for syncs", async (t) => {
   const { document, ws } = await boot(t, TICKET, { "inbox.php": { enabled: false } });
   assert.equal(document.querySelector(".glpi-rt-bell") === null, true);
