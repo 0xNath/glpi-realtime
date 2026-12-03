@@ -73,6 +73,15 @@ published archive (checksum, attestation) installed in a disposable GLPI
 (`RELEASE_ARCHIVE` of `e2e/env/up.sh`) and the end-to-end tests run on it.
 `deploy/install.sh` also works from a built repository.
 
+Packages of the server (.deb, .rpm): `scripts/package.sh <binary> [arch]` builds them into
+`dist/` with [nfpm](https://nfpm.goreleaser.com/) (`packaging/nfpm.yaml`, the maintainer
+scripts in `packaging/`; `scripts/install-nfpm.sh <dir>` fetches the pinned nfpm, checked
+against its SHA-256). `scripts/check-packages.sh <deb> <rpm>` installs them in Debian,
+Ubuntu and AlmaLinux containers and checks what docs/install.md promises (a configuration
+created only when there is none and kept on upgrade and removal, a manual installation
+left as it was, `deploy/install.sh` leaving the packaged binary alone). The CI runs both on
+every pull request and publishes the packages with each release.
+
 
 ## Translations
 

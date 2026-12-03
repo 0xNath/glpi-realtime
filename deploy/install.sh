@@ -28,6 +28,9 @@
 #                                     PHP revalidates, see OPCACHE_WAIT)
 #   OPCACHE_WAIT=65                   seconds waited without RELOAD_PHP (opcache.revalidate_freq + 5;
 #                                     0 when opcache.validate_timestamps revalidates every request)
+#   SERVER=auto                       the server binary: auto installs it unless a distribution
+#                                     package (.deb, .rpm) provides /usr/bin/glpi-realtime (the
+#                                     package upgrades it); 1: always; 0: never (plugin only)
 #   CHECK=1                           0: do not run the plugin's checks at the end
 #                                     (bin/console plugins:realtime:check, never fails the install)
 set -euo pipefail
@@ -46,8 +49,21 @@ else
     BIN="${BIN:-$ROOT/server/target/release/glpi-realtime}"
 fi
 DEST="$PREFIX/bin/glpi-realtime"
+SERVER="${SERVER:-auto}"
 
 die() { echo "!! $*" >&2; exit 1; }
+
+# A distribution package provides the server: it installs and upgrades the binary itself.
+packaged() {
+    [[ -x /usr/bin/glpi-realtime ]] || return 1
+    { command -v dpkg >/dev/null && dpkg -S /usr/bin/glpi-realtime >/dev/null 2>&1; } ||
+        { command -v rpm >/dev/null && rpm -qf /usr/bin/glpi-realtime >/dev/null 2>&1; }
+}
+case "$SERVER" in
+    auto) if packaged; then SERVER=0; PACKAGED=1; else SERVER=1; fi ;;
+    0 | 1) ;;
+    *) die "SERVER must be auto, 0 or 1" ;;
+esac
 
 # What is installed now (empty: first install), and what this installs.
 version_of() { sed -n "s/.*define('PLUGIN_REALTIME_VERSION', '\([^']*\)').*/\1/p" "$1" 2>/dev/null || true; }
@@ -60,11 +76,11 @@ if [[ -n "$OLD_VERSION" && "$(printf '%s\n' "$OLD_VERSION" "$UPGRADE_FROM" | sor
 fi
 
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
-[[ -x "$BIN" ]] || die "missing $BIN: run 'cargo build --release' in server/ first"
+[[ "$SERVER" == 0 || -x "$BIN" ]] || die "missing $BIN: run 'cargo build --release' in server/ first"
 [[ -f "$ROOT/plugin/public/realtime.js" ]] || die "missing client bundle: run 'npm run build' in client/ first"
 [[ -f "$GLPI_DIR/bin/console" ]] || die "no GLPI in $GLPI_DIR (set GLPI_DIR)"
 # From the repository: refuse stale builds (sources newer than what would be installed).
-if [[ -d "$ROOT/server/src" ]] && [[ -n "$(find "$ROOT/server/src" "$ROOT/server/Cargo.toml" "$ROOT/server/Cargo.lock" -newer "$BIN" -print -quit)" ]]; then
+if [[ "$SERVER" == 1 && -d "$ROOT/server/src" ]] && [[ -n "$(find "$ROOT/server/src" "$ROOT/server/Cargo.toml" "$ROOT/server/Cargo.lock" -newer "$BIN" -print -quit)" ]]; then
     die "$BIN is older than server/ sources: run 'cargo build --release' in server/ first"
 fi
 if [[ -d "$ROOT/client/src" ]] && [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime.js" -print -quit)" ]]; then
@@ -74,17 +90,23 @@ fi
 TODO=() # what is left for the user to do, said at the end
 
 # --- Server binary ----------------------------------------------------------------------
-echo "==> Server binary: $DEST"
-install -d "$PREFIX/bin"
-install -m 755 "$BIN" "$DEST.new"
-if [[ -f "$CONFIG" ]]; then
-    # The new binary must accept the existing configuration before it replaces the old one.
-    "$DEST.new" --config "$CONFIG" --check || { rm -f "$DEST.new"; die "$CONFIG is not valid for this version (see CHANGELOG.md)"; }
+if [[ "$SERVER" == 1 ]]; then
+    echo "==> Server binary: $DEST"
+    install -d "$PREFIX/bin"
+    install -m 755 "$BIN" "$DEST.new"
+    if [[ -f "$CONFIG" ]]; then
+        # The new binary must accept the existing configuration before it replaces the old one.
+        "$DEST.new" --config "$CONFIG" --check || { rm -f "$DEST.new"; die "$CONFIG is not valid for this version (see CHANGELOG.md)"; }
+    else
+        echo "   no $CONFIG yet"
+        TODO+=("Server configuration: copy deploy/examples/config.toml.example to $CONFIG and adapt it (docs/install.md, step 3).")
+    fi
+    mv "$DEST.new" "$DEST"
+elif [[ -n "${PACKAGED:-}" ]]; then
+    echo "==> Server binary: provided by a distribution package (/usr/bin/glpi-realtime), not touched"
 else
-    echo "   no $CONFIG yet"
-    TODO+=("Server configuration: copy deploy/examples/config.toml.example to $CONFIG and adapt it (docs/install.md, step 3).")
+    echo "==> Server binary: not installed (SERVER=0)"
 fi
-mv "$DEST.new" "$DEST"
 
 # --- GLPI plugin --------------------------------------------------------------------------
 echo "==> GLPI plugin: $GLPI_DIR/plugins/realtime"

@@ -181,6 +181,22 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The server's distribution packages (.deb, .rpm), installed in Debian, Ubuntu and
+  # AlmaLinux containers: what docs/install.md, "With packages", promises.
+  packages:
+    needs: server-bin
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: glpi-realtime-musl
+          path: bin
+      - run: chmod +x bin/glpi-realtime
+      - run: scripts/install-nfpm.sh "$RUNNER_TEMP/nfpm"
+      - run: NFPM="$RUNNER_TEMP/nfpm/nfpm" scripts/package.sh bin/glpi-realtime x86_64
+      - run: scripts/check-packages.sh dist/*.deb dist/*.rpm
+
   # End-to-end, in Chromium, against disposable GLPIs (e2e/env), the plugin installed with
   # deploy/install.sh: GLPI 11 (latest 11.0), the oldest and the latest 12.0 release; the
   # next 12.0 (nightly) and GLPI's main branch (dev-nightly, the plugin's version bound
@@ -482,7 +498,7 @@ jobs:
   # (gh attestation verify <archive> --repo <owner>/glpi-realtime).
   release-build:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, audit, e2e, e2e-nightly, load, fuzz, examples]
+    needs: [test, audit, e2e, e2e-nightly, load, fuzz, examples, packages]
     strategy:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
@@ -508,10 +524,17 @@ jobs:
           # Both under one name in the merged download wrote one file twice (v0.8.0's was
           # corrupt, with a checksum of the corrupt file).
           if [ "$(uname -m)" != x86_64 ]; then rm dist/glpi-plugin-realtime-*.tar.bz2; fi
+      - name: Packages (.deb, .rpm) of the same static binary
+        run: |
+          scripts/install-nfpm.sh "$RUNNER_TEMP/nfpm"
+          NFPM="$RUNNER_TEMP/nfpm/nfpm" scripts/package.sh "server/target/$(uname -m)-unknown-linux-musl/release/glpi-realtime"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ steps.arch.outputs.arch }}
-          path: dist/*.tar.*
+          path: |
+            dist/*.tar.*
+            dist/*.deb
+            dist/*.rpm
           retention-days: 3
 
   release:
@@ -532,16 +555,23 @@ jobs:
         run: |
           cd dist && ls -l
           [ "$(ls ./*.tar.* | wc -l)" = 3 ] || { echo "expected 3 archives"; exit 1; }
+          [ "$(ls ./*.deb ./*.rpm | wc -l)" = 4 ] || { echo "expected 2 .deb and 2 .rpm"; exit 1; }
           for f in ./*.tar.*; do tar -tf "$f" > /dev/null || { echo "::error::$f is damaged"; exit 1; }; done
+          for f in ./*.deb; do dpkg-deb --info "$f" > /dev/null || { echo "::error::$f is damaged"; exit 1; }; done
           tar -tjf ./glpi-plugin-realtime-*.tar.bz2 realtime/setup.php
-      - run: cd dist && sha256sum ./*.tar.* > SHA256SUMS && cat SHA256SUMS
+      - run: cd dist && sha256sum ./*.tar.* ./*.deb ./*.rpm > SHA256SUMS && cat SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.tar.*
+          subject-path: |
+            dist/*.tar.*
+            dist/*.deb
+            dist/*.rpm
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: |
             dist/*.tar.*
+            dist/*.deb
+            dist/*.rpm
             dist/SHA256SUMS
 
   # The server's image, for amd64 and arm64 (the release's static binaries), with a build

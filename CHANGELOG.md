@@ -8,6 +8,12 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 Nothing to edit.
 
+- The server is published as packages too (.deb for Debian and Ubuntu, .rpm for RHEL and
+  its derivatives; x86_64 and aarch64): binary, unit, system user, and a configuration
+  created from the example only when there is none. They change nothing of a manual
+  installation (its configuration, unit and binary stay; the installation says so), and
+  `deploy/install.sh` leaves a packaged server to its package (new setting `SERVER`,
+  `auto` by default). docs/install.md, "With packages".
 - When a GLPI version changes its pages, the features that depend on them turn
   themselves off instead of misbehaving, and the plugin's checks say so: a new check,
   "GLPI's pages", lists what browsers did not find (which feature, what, on which page and
