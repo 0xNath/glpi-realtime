@@ -11,7 +11,7 @@
 //! - server memory (RSS, when started here).
 //!
 //! `--server-pid PID` (with `--addr`): the server's own memory (RSS once every client is
-//! connected, and its peak) and CPU time, read from /proc — the README's figures.
+//! connected, and its peak) and CPU time, read from /proc — docs/operations.md's figures.
 //!
 //! `--check` (CI): exit code 1 unless every connection, event and presence update went
 //! through, with every p99 under `--max-p99-ms` and the RSS under `--max-rss-mib`.
@@ -271,13 +271,13 @@ async fn main() -> anyhow::Result<()> {
             .map(|m| format!(", load test + server RSS {m} MiB"))
             .unwrap_or_default()
     );
-    if let Some(pid) = a.server_pid {
-        if let Some(m) = status_mib(&pid.to_string(), "VmRSS") {
-            println!(
-                "server RSS {m} MiB ({} KiB per connection)",
-                m * 1024 / conns.len().max(1) as u64
-            );
-        }
+    if let Some(pid) = a.server_pid
+        && let Some(m) = status_mib(&pid.to_string(), "VmRSS")
+    {
+        println!(
+            "server RSS {m} MiB ({} KiB per connection)",
+            m * 1024 / conns.len().max(1) as u64
+        );
     }
     let mut problems: Vec<String> = vec![];
     let limit = Duration::from_millis(a.max_p99_ms);
