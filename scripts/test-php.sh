@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The PHP plugin's tests (part of scripts/test-all.sh). Needs valkey-server and PHP with
 # the redis extension. With PHP_COVERAGE_DIR set (scripts/coverage.sh), each test script
-# also records which lines of plugin/src it ran (pcov or Xdebug) into that directory.
+# also records which lines of the plugin it ran (pcov or Xdebug) into that directory.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PHP=${PHP:-$(command -v php-legacy || command -v php)}
@@ -11,7 +11,7 @@ for ext in igbinary redis; do
     "$PHP" -m 2>/dev/null | grep -qx "$ext" || PHPX+=(-d "extension=$ext")
 done
 if [[ -n "${PHP_COVERAGE_DIR:-}" ]]; then
-    PHPX+=(-d pcov.enabled=1 -d "pcov.directory=$ROOT/plugin/src" -d xdebug.mode=coverage
+    PHPX+=(-d pcov.enabled=1 -d "pcov.directory=$ROOT/plugin" -d "pcov.exclude=~/plugin/tests/~" -d xdebug.mode=coverage
            -d "auto_prepend_file=$ROOT/plugin/tests/coverage_prepend.php")
 fi
 

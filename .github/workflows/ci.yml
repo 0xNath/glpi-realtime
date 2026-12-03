@@ -118,9 +118,36 @@ jobs:
       - run: npm ci
         working-directory: client
       - name: Coverage
+        env:
+          PHP_COVERAGE_OUT: php-coverage-unit
         run: |
           scripts/coverage.sh | tee coverage.txt
           { echo '## Coverage (unit and integration tests)'; echo '```'; cat coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # For coverage-plugin below, which adds the e2e run's.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: php-coverage-unit
+          path: php-coverage-unit/
+          if-no-files-found: error
+          retention-days: 3
+
+  # The plugin's lines that no test runs, unit nor e2e: the unit tests' coverage added up
+  # with that of the GLPI 12.0 e2e leg (PHP_COVERAGE=on), in the run's summary.
+  coverage-plugin:
+    needs: [coverage, e2e]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: php-coverage-*
+          path: php-coverage
+      - name: Coverage of the plugin, unit and e2e tests
+        run: |
+          ls php-coverage
+          php plugin/tests/coverage_report.php php-coverage/* | tee coverage.txt
+          { echo '## Coverage of the PHP plugin (unit tests and e2e on GLPI 12.0)'; echo '```'; cat coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   # The server, static (musl), for the end-to-end environments below. The binary is cached
   # by the hash of server/: a pull request that does not touch the server reuses it. (No
@@ -171,8 +198,8 @@ jobs:
           - { glpi: "11.0", shard: 2, shards: 2 }
           - { glpi: "12.0.0", shard: 1, shards: 2 }
           - { glpi: "12.0.0", shard: 2, shards: 2 }
-          - { glpi: "12.0", shard: 1, shards: 2 }
-          - { glpi: "12.0", shard: 2, shards: 2 }
+          - { glpi: "12.0", shard: 1, shards: 2, coverage: true }
+          - { glpi: "12.0", shard: 2, shards: 2, coverage: true }
           - { glpi: "12.0", upgrade: true, shard: 1, shards: 2 }
           - { glpi: "12.0", upgrade: true, shard: 2, shards: 2 }
     name: e2e (GLPI ${{ matrix.glpi }}${{ matrix.upgrade && ', upgrade' || '' }}${{ matrix.shards > 1 && format(', {0}/{1}', matrix.shard, matrix.shards) || '' }})
@@ -183,6 +210,8 @@ jobs:
       COMPOSE: docker compose
       E2E_ENV_FILE: ${{ github.workspace }}/.e2e.local.env
       SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+      # Which lines of the plugin the tests run (coverage-plugin): GLPI 12.0 only.
+      PHP_COVERAGE: ${{ matrix.coverage && 'on' || 'off' }}
     steps: &e2e-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -235,6 +264,15 @@ jobs:
       - name: No PHP error from the plugin
         if: ${{ !cancelled() }}
         run: e2e/env/php-errors.sh e2e/test-results/php-errors.log
+      - name: PHP coverage of the plugin
+        if: ${{ !cancelled() && matrix.coverage }}
+        run: e2e/env/php-coverage.sh php-coverage-e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.coverage }}
+        with:
+          name: php-coverage-e2e-${{ matrix.shard }}
+          path: php-coverage-e2e/
+          retention-days: 3
       - name: Logs
         if: failure()
         run: mkdir -p e2e/test-results && docker compose -f e2e/env/compose.yaml logs --no-color glpi > e2e/test-results/glpi.log 2>&1 || true

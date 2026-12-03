@@ -17,10 +17,18 @@
 #                            e2e/env/bin/glpi-realtime]
 #   RELEASE_ARCHIVE          a release archive (glpi-realtime-<version>-linux-x86_64.tar.gz):
 #                            installs it, server and plugin, instead of this repository
+#   PHP_COVERAGE             [off] on (or 1): records which lines of the plugin each PHP
+#                            request and console command runs, from the installation on;
+#                            e2e/env/php-coverage.sh copies them out after the tests
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 export GLPI_VERSION="${GLPI_VERSION:-12.0}"
+case "${PHP_COVERAGE:-off}" in
+    1 | on) export PHP_COVERAGE=on ;;
+    0 | off) export PHP_COVERAGE=off ;;
+    *) echo "!! PHP_COVERAGE: on or off, not '$PHP_COVERAGE'" >&2; exit 1 ;;
+esac
 ENV_FILE="${E2E_ENV_FILE:-$ROOT/.e2e.local.env}"
 URL=https://localhost:8443
 if [[ -z "${COMPOSE:-}" ]]; then

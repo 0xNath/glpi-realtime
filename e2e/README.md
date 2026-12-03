@@ -56,6 +56,14 @@ time: `scripts/test-all.sh` refuses `waitForTimeout`.
 - `RELEASE_ARCHIVE=<glpi-realtime-<version>-linux-x86_64.tar.gz>`: installs that release
   archive (server and plugin) instead of this repository: what the CI does with each
   published release.
+- `PHP_COVERAGE=on`: adds pcov to the image and records which lines of the plugin
+  (`src/`, `ajax/`, `front/`, `setup.php`, `hook.php`) each request and console command
+  runs, from the installation on (`plugin/tests/coverage_prepend.php`, one file per
+  distinct result). After the tests, `env/php-coverage.sh <dir> [<unit tests' dir>]`
+  copies them out and prints them per file, added up with the unit tests' when given
+  (`PHP_COVERAGE_OUT=<dir> scripts/coverage.sh`). The CI does it on GLPI 12.0 and shows
+  what no test runs, unit nor e2e, in the run's summary (job `coverage-plugin`). Off by
+  default: the environment is then the usual one.
 - Screenshots of the README and of GLPI's catalog, on a fresh environment:
   `npx playwright test --config screenshots.config.ts` (writes `docs/img/`).
 
