@@ -1,20 +1,24 @@
-//! Shared answer drafts (step 5).
+//! Shared answer drafts (step 5, v2).
 //!
-//! One shared draft per item and answer kind (followup, task, solution). Its writer pushes
-//! the editor's HTML as they type; members who joined (`draft_watch`) see it live,
-//! read-only, and may take over when the writer is inactive or gone. This is the only
+//! Multiple shared drafts per item, keyed by `(kind, draft_id)` (with `draft_id`
+//! defaulting to `"default"`), up to [`MAX_DRAFTS_PER_ROOM`] active drafts per room.
+//! Its writer pushes the editor's HTML as they type; members who joined (`draft_watch`)
+//! see it live, read-only, and may request the hand (`draft_request`) or take over when
+//! the writer is inactive, gone, open for handoff, or the same user. This is the only
 //! content that travels on the WebSocket: only to members with GLPI's right to add that
 //! kind of answer and to see private ones, never logged. Whether a draft is private is
 //! only known when it is sent (the box is often ticked after the text is typed, and what
 //! was pushed cannot be taken back): every draft is treated as private.
 //!
-//! - Valkey key `rt:d:{room}:{kind}`: JSON [`Draft`], kept `ttl` after the last change so
-//!   that a draft left by a closed tab can be taken over. Written atomically (Lua): only
-//!   its writer updates it.
-//! - Channel `rt:dc`: "draft (room, kind) changed". Instances re-read it and push `draft`
-//!   to their local watchers and `draft_info` (who writes, no content) to local members.
+//! - Valkey key `rt:d:{room}:{kind}:{draft_id}`: JSON [`Draft`], kept `ttl` after the
+//!   last change so that a draft left by a closed tab can be taken over. Written
+//!   atomically (Lua): only its writer updates it.
+//! - Valkey hash `rt:dl:{room}`: maps `"{kind}:{draft_id}" -> "1"` with field TTL
+//!   `HEXPIRE` = `ttl`, cleaned up with `HDEL` on `draft_end`.
+//! - Channel `rt:dc`: cross-instance notifications for draft changes, hand requests, and
+//!   targeted handoffs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use fred::prelude::*;
@@ -23,6 +27,7 @@ use tokio::sync::{mpsc, watch};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use crate::avatar::Anon;
 use crate::config::Config;
 use crate::events::{Delivery, Hub};
 use crate::locks::Holder;
@@ -32,6 +37,45 @@ use crate::store::{Grant, Listener, Received, Store};
 
 /// Largest draft accepted (HTML, after the client removed pasted images).
 pub const MAX_HTML: usize = 48 * 1024;
+
+/// Default draft identifier when omitted by a client (v1 compatibility).
+pub const DEFAULT_DRAFT_ID: &str = "default";
+
+/// Maximum length of a `draft_id`.
+pub const MAX_DRAFT_ID: usize = 32;
+
+/// Maximum active shared drafts per room.
+pub const MAX_DRAFTS_PER_ROOM: usize = 8;
+
+/// Limits on `Draft::meta`.
+pub const MAX_META_KEYS: usize = 16;
+pub const MAX_META_KEY_BYTES: usize = 64;
+pub const MAX_META_VAL_BYTES: usize = 256;
+
+/// `draft_id`: 1..=32 ASCII `[A-Za-z0-9_-]`.
+pub fn valid_draft_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_DRAFT_ID
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Resolves an optional `draft_id` to `"default"` or validates it.
+pub fn normalize_draft_id(raw: Option<&str>) -> Option<&str> {
+    match raw {
+        None => Some(DEFAULT_DRAFT_ID),
+        Some(s) if valid_draft_id(s) => Some(s),
+        Some(_) => None,
+    }
+}
+
+/// Validates `Draft::meta`: at most 16 entries, non-empty keys <= 64 bytes, values <= 256 bytes.
+pub fn valid_meta(meta: &BTreeMap<String, String>) -> bool {
+    meta.len() <= MAX_META_KEYS
+        && meta.iter().all(|(k, v)| {
+            !k.is_empty() && k.len() <= MAX_META_KEY_BYTES && v.len() <= MAX_META_VAL_BYTES
+        })
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -44,11 +88,20 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Kind; 3] = [Kind::Followup, Kind::Task, Kind::Solution];
 
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Kind::Followup => "followup",
             Kind::Task => "task",
             Kind::Solution => "solution",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "followup" => Some(Kind::Followup),
+            "task" => Some(Kind::Task),
+            "solution" => Some(Kind::Solution),
+            _ => None,
         }
     }
 
@@ -82,34 +135,96 @@ pub struct Draft {
     pub writer: Holder,
     pub html: String,
     pub private: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub meta: BTreeMap<String, String>,
     /// Unix seconds.
     pub updated: u64,
+    #[serde(default)]
+    pub rev: u64,
+    #[serde(default)]
+    pub handoff_open: bool,
 }
 
-/// Writes the draft if it has no writer or we are its writer (or `force`).
-/// ARGV: conn, draft JSON, force ("1"), ttl seconds. Returns the stored JSON.
+/// Who asked the active writer of a draft for the hand.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DraftRequester {
+    pub id: u64,
+    pub name: String,
+    pub conn: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anon: Option<Anon>,
+}
+
+/// Writes a draft atomically, incrementing `rev` and maintaining the room index hash.
+/// KEYS: `[draft_key, index_key]`
+/// ARGV: `[expected_conn, draft_json, mode ("write" | "owner"), ttl_secs, index_field, max_drafts]`
+/// Returns `[status, json]` where `status` is `"ok"`, `"locked"`, `"too_many_drafts"`, or `"not_found"`.
 const WRITE: &str = r#"
 local cur = redis.call('GET', KEYS[1])
-if cur and ARGV[3] ~= '1' and cjson.decode(cur).writer.conn ~= ARGV[1] then return cur end
-redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[4])
-return ARGV[2]
+local next_rev = 1
+if cur then
+  local decoded = cjson.decode(cur)
+  if decoded.writer.conn ~= ARGV[1] then
+    return {'locked', cur}
+  end
+  next_rev = (decoded.rev or 0) + 1
+else
+  if ARGV[3] == 'owner' then
+    return {'not_found', ''}
+  end
+  if not redis.call('HGET', KEYS[2], ARGV[5]) then
+    local existing = redis.call('HGETALL', KEYS[2])
+    if (#existing / 2) >= tonumber(ARGV[6]) then
+      return {'too_many_drafts', ''}
+    end
+  end
+end
+local obj = cjson.decode(ARGV[2])
+obj.rev = next_rev
+local encoded = cjson.encode(obj)
+redis.call('SET', KEYS[1], encoded, 'EX', ARGV[4])
+redis.call('HSET', KEYS[2], ARGV[5], '1')
+redis.call('HEXPIRE', KEYS[2], ARGV[4], 'FIELDS', 1, ARGV[5])
+return {'ok', encoded}
 "#;
 
-/// Deletes the draft if we are its writer. ARGV: conn.
+/// Deletes the draft if `writer.conn == ARGV[1]` and removes it from the room index hash.
+/// KEYS: `[draft_key, index_key]`
+/// ARGV: `[expected_conn, index_field]`
 const END: &str = r#"
 local cur = redis.call('GET', KEYS[1])
 if cur and cjson.decode(cur).writer.conn == ARGV[1] then
   redis.call('DEL', KEYS[1])
+  redis.call('HDEL', KEYS[2], ARGV[2])
   return 1
 end
 return 0
 "#;
 
 #[derive(Serialize, Deserialize)]
-struct Changed {
-    room: String,
-    kind: Kind,
-    from: String,
+#[serde(tag = "op", rename_all = "snake_case")]
+enum BusMsg {
+    Changed {
+        room: String,
+        kind: Kind,
+        draft_id: String,
+        from: String,
+    },
+    Request {
+        room: String,
+        kind: Kind,
+        draft_id: String,
+        to_conn: String,
+        by: DraftRequester,
+        from: String,
+    },
+    DeliverDraft {
+        room: String,
+        kind: Kind,
+        draft_id: String,
+        to_conn: String,
+        from: String,
+    },
 }
 
 struct Watcher {
@@ -117,12 +232,14 @@ struct Watcher {
     grant: Grant,
 }
 
+type WatchKey = (Room, Kind, String);
+
 pub struct Drafts {
     store: Store,
     hub: Arc<Hub>,
     instance: String,
     ttl_secs: u64,
-    watchers: Mutex<HashMap<(Room, Kind), HashMap<Uuid, Watcher>>>,
+    watchers: Mutex<HashMap<WatchKey, HashMap<Uuid, Watcher>>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -130,6 +247,11 @@ pub enum DraftError {
     /// Someone else writes it.
     Locked(Box<Draft>),
     TooLarge,
+    TooManyDrafts,
+    InvalidMeta,
+    InvalidTarget,
+    Forbidden,
+    NotFound,
     Unavailable,
 }
 
@@ -144,121 +266,341 @@ impl Drafts {
         })
     }
 
-    fn key(&self, room: &Room, kind: Kind) -> String {
-        format!("{}d:{room}:{}", self.store.prefix(), kind.as_str())
+    fn key(&self, room: &Room, kind: Kind, draft_id: &str) -> String {
+        format!(
+            "{}d:{room}:{}:{draft_id}",
+            self.store.prefix(),
+            kind.as_str()
+        )
+    }
+
+    fn index_key(&self, room: &Room) -> String {
+        format!("{}dl:{room}", self.store.prefix())
+    }
+
+    fn index_field(kind: Kind, draft_id: &str) -> String {
+        format!("{}:{draft_id}", kind.as_str())
+    }
+
+    fn parse_index_field(field: &str) -> Option<(Kind, String)> {
+        let (k, id) = field.split_once(':')?;
+        let kind = Kind::parse(k)?;
+        valid_draft_id(id).then(|| (kind, id.to_string()))
     }
 
     fn channel(&self) -> String {
         format!("{}dc", self.store.prefix())
     }
 
-    pub async fn get(&self, room: &Room, kind: Kind) -> Result<Option<Draft>, DraftError> {
+    pub async fn get(
+        &self,
+        room: &Room,
+        kind: Kind,
+        draft_id: &str,
+    ) -> Result<Option<Draft>, DraftError> {
         let raw: Option<String> = self
             .store
-            .with(|c| async move { c.get(self.key(room, kind)).await })
+            .with(|c| async move { c.get(self.key(room, kind, draft_id)).await })
             .await
             .map_err(|_| DraftError::Unavailable)?;
         Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
     }
 
+    /// Active `(kind, draft_id)` entries recorded in the room index hash.
+    async fn list_keys(&self, room: &Room) -> Result<Vec<(Kind, String)>, DraftError> {
+        let raw: HashMap<String, String> = self
+            .store
+            .with(|c| async move { c.hgetall(self.index_key(room)).await })
+            .await
+            .map_err(|_| DraftError::Unavailable)?;
+        let mut keys: Vec<(Kind, String)> = raw
+            .keys()
+            .filter_map(|f| Self::parse_index_field(f))
+            .collect();
+        keys.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()).then_with(|| a.1.cmp(&b.1)));
+        Ok(keys)
+    }
+
     /// The writer's new content. The first write makes the caller the writer.
+    #[allow(clippy::too_many_arguments)]
     pub async fn write(
         &self,
         room: &Room,
         kind: Kind,
+        draft_id: &str,
         writer: Holder,
         html: String,
         private: bool,
+        meta: BTreeMap<String, String>,
     ) -> Result<(), DraftError> {
         if html.len() > MAX_HTML {
             return Err(DraftError::TooLarge);
         }
+        if !valid_meta(&meta) {
+            return Err(DraftError::InvalidMeta);
+        }
+        let expected_conn = writer.conn.clone();
         let draft = Draft {
             writer,
             html,
             private,
+            meta,
             updated: now(),
+            rev: 0,
+            handoff_open: false,
         };
-        let stored = self.store_draft(room, kind, &draft, false).await?;
-        if stored.writer.conn != draft.writer.conn {
-            metrics::counter!("rt_drafts_total", "op" => "locked").increment(1);
-            return Err(DraftError::Locked(Box::new(stored)));
+        match self
+            .store_draft(room, kind, draft_id, &draft, &expected_conn, "write")
+            .await
+        {
+            Ok(_) => {
+                metrics::counter!("rt_drafts_total", "op" => "write").increment(1);
+                self.changed(room, kind, draft_id).await;
+                Ok(())
+            }
+            Err(DraftError::Locked(cur)) => {
+                metrics::counter!("rt_drafts_total", "op" => "locked").increment(1);
+                Err(DraftError::Locked(cur))
+            }
+            Err(e) => Err(e),
         }
-        metrics::counter!("rt_drafts_total", "op" => "write").increment(1);
-        self.changed(room, kind).await;
-        Ok(())
     }
 
     async fn store_draft(
         &self,
         room: &Room,
         kind: Kind,
+        draft_id: &str,
         draft: &Draft,
-        force: bool,
+        expected_conn: &str,
+        mode: &str,
     ) -> Result<Draft, DraftError> {
         let json = serde_json::to_string(draft).expect("draft serializes");
-        let cur: String = self
+        let keys = vec![self.key(room, kind, draft_id), self.index_key(room)];
+        let args = vec![
+            expected_conn.to_string(),
+            json,
+            mode.to_string(),
+            self.ttl_secs.to_string(),
+            Self::index_field(kind, draft_id),
+            MAX_DRAFTS_PER_ROOM.to_string(),
+        ];
+        let res: Vec<String> = self
             .store
-            .with(|c| async move {
-                c.eval(
-                    WRITE,
-                    self.key(room, kind),
-                    vec![
-                        draft.writer.conn.clone(),
-                        json,
-                        if force { "1" } else { "0" }.to_string(),
-                        self.ttl_secs.to_string(),
-                    ],
-                )
-                .await
-            })
+            .with(|c| async move { c.eval(WRITE, keys, args).await })
             .await
             .map_err(|e| {
                 warn!(error = %e, %room, "drafts: write failed");
                 DraftError::Unavailable
             })?;
-        serde_json::from_str(&cur).map_err(|_| DraftError::Unavailable)
+        match res.first().map(String::as_str) {
+            Some("ok") => {
+                let raw = res.get(1).ok_or(DraftError::Unavailable)?;
+                serde_json::from_str(raw).map_err(|_| DraftError::Unavailable)
+            }
+            Some("locked") => {
+                let raw = res.get(1).ok_or(DraftError::Unavailable)?;
+                let cur: Draft = serde_json::from_str(raw).map_err(|_| DraftError::Unavailable)?;
+                Err(DraftError::Locked(Box::new(cur)))
+            }
+            Some("too_many_drafts") => Err(DraftError::TooManyDrafts),
+            Some("not_found") => Err(DraftError::NotFound),
+            _ => Err(DraftError::Unavailable),
+        }
     }
 
-    /// Sent or discarded by its writer.
-    pub async fn end(&self, room: &Room, kind: Kind, conn: &str) {
+    /// Sent or discarded by its writer, or by the same user when their previous tab is away.
+    pub async fn end(&self, room: &Room, kind: Kind, draft_id: &str, conn: &str, uid: u64) {
+        let Ok(Some(d)) = self.get(room, kind, draft_id).await else {
+            return;
+        };
+        let allowed = d.writer.conn == conn
+            || (d.writer.id == uid
+                && (d.handoff_open || self.writer_away(room, &d.writer.conn).await));
+        if !allowed {
+            return;
+        }
+        let keys = vec![self.key(room, kind, draft_id), self.index_key(room)];
+        let args = vec![d.writer.conn, Self::index_field(kind, draft_id)];
         let res: Result<i64, _> = self
             .store
-            .with(|c| async move {
-                c.eval(END, self.key(room, kind), vec![conn.to_string()])
-                    .await
-            })
+            .with(|c| async move { c.eval(END, keys, args).await })
             .await;
         match res {
-            Ok(1) => self.changed(room, kind).await,
+            Ok(1) => self.changed(room, kind, draft_id).await,
             Ok(_) => {}
             Err(e) => warn!(error = %e, %room, "drafts: end failed"),
         }
     }
 
-    /// Takes over a draft whose writer is inactive or gone. Returns it, now ours.
+    /// Takes over a draft whose writer is inactive/gone, open for handoff, or the same user.
+    /// Returns it, now ours.
     pub async fn take(
         &self,
         room: &Room,
         kind: Kind,
+        draft_id: &str,
         me: Holder,
         grant: &Grant,
     ) -> Result<Option<Draft>, DraftError> {
-        let Some(mut d) = self.get(room, kind).await? else {
+        let Some(mut d) = self.get(room, kind, draft_id).await? else {
             return Ok(None);
         };
         if !kind.allows(grant) {
             return Ok(None);
         }
-        if d.writer.conn != me.conn && !self.writer_away(room, &d.writer.conn).await {
+        let prev_conn = d.writer.conn.clone();
+        let can_take = d.writer.conn == me.conn
+            || d.writer.id == me.id
+            || d.handoff_open
+            || self.writer_away(room, &d.writer.conn).await;
+        if !can_take {
             return Err(DraftError::Locked(Box::new(d)));
         }
         d.writer = me;
+        d.handoff_open = false;
         d.updated = now();
+        let stored = match self
+            .store_draft(room, kind, draft_id, &d, &prev_conn, "owner")
+            .await
+        {
+            Ok(s) => s,
+            Err(DraftError::NotFound) => return Ok(None),
+            Err(e) => return Err(e),
+        };
         metrics::counter!("rt_drafts_total", "op" => "take").increment(1);
-        let stored = self.store_draft(room, kind, &d, true).await?;
-        self.changed(room, kind).await;
+        self.changed(room, kind, draft_id).await;
         Ok(Some(stored))
+    }
+
+    /// Allowed member asks the active writer for the hand.
+    pub async fn request(
+        &self,
+        room: &Room,
+        kind: Kind,
+        draft_id: &str,
+        by: DraftRequester,
+        grant: &Grant,
+    ) -> Result<(), DraftError> {
+        if !kind.allows(grant) {
+            return Err(DraftError::Forbidden);
+        }
+        let Some(d) = self.get(room, kind, draft_id).await? else {
+            return Err(DraftError::NotFound);
+        };
+        if d.writer.conn == by.conn {
+            return Ok(());
+        }
+        let msg = protocol::encode(
+            &ServerMsg::DraftRequest {
+                room: room.to_string(),
+                kind,
+                draft_id: draft_id.to_string(),
+                by: by.clone(),
+            },
+            None,
+        );
+        let delivered = Uuid::parse_str(&d.writer.conn)
+            .ok()
+            .is_some_and(|u| self.hub.send_to_room_conn(room, u, Delivery::Text(msg)));
+        if !delivered {
+            self.publish(&BusMsg::Request {
+                room: room.to_string(),
+                kind,
+                draft_id: draft_id.to_string(),
+                to_conn: d.writer.conn,
+                by,
+                from: self.instance.clone(),
+            })
+            .await;
+        }
+        Ok(())
+    }
+
+    /// Current writer voluntarily hands off to a specific allowed member, or opens the
+    /// draft so anyone allowed can take over immediately.
+    pub async fn handoff(
+        &self,
+        room: &Room,
+        kind: Kind,
+        draft_id: &str,
+        caller_conn: &str,
+        to_conn: Option<&str>,
+        grant: &Grant,
+    ) -> Result<(), DraftError> {
+        if !kind.allows(grant) {
+            return Err(DraftError::Forbidden);
+        }
+        let Some(mut d) = self.get(room, kind, draft_id).await? else {
+            return Err(DraftError::NotFound);
+        };
+        if d.writer.conn != caller_conn {
+            return Err(DraftError::Locked(Box::new(d)));
+        }
+        match to_conn {
+            None => {
+                d.handoff_open = true;
+                d.updated = now();
+                self.store_draft(room, kind, draft_id, &d, caller_conn, "owner")
+                    .await?;
+                metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
+                self.changed(room, kind, draft_id).await;
+                Ok(())
+            }
+            Some(target_conn) => {
+                let target_uuid =
+                    Uuid::parse_str(target_conn).map_err(|_| DraftError::InvalidTarget)?;
+                if target_conn == caller_conn {
+                    return Ok(());
+                }
+                if let Some(target_grant) = self.hub.room_member_grant(room, target_uuid)
+                    && !kind.allows(&target_grant)
+                {
+                    return Err(DraftError::Forbidden);
+                }
+                let entries = self
+                    .store
+                    .presence_list(room)
+                    .await
+                    .map_err(|_| DraftError::Unavailable)?;
+                let entry: Entry = entries
+                    .get(target_conn)
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .ok_or(DraftError::InvalidTarget)?;
+                d.writer = Holder {
+                    conn: target_conn.to_string(),
+                    id: entry.uid,
+                    name: entry.name,
+                    since: now(),
+                    avatar: entry.avatar,
+                    reason: None,
+                    anon: entry.anon,
+                };
+                d.handoff_open = false;
+                d.updated = now();
+                let stored = self
+                    .store_draft(room, kind, draft_id, &d, caller_conn, "owner")
+                    .await?;
+                metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
+                self.unwatch(room, kind, draft_id, target_uuid);
+                let msg = draft_msg(room, kind, draft_id, Some(&stored));
+                let delivered =
+                    self.hub
+                        .send_to_room_conn(room, target_uuid, Delivery::Text(msg));
+                if !delivered {
+                    self.publish(&BusMsg::DeliverDraft {
+                        room: room.to_string(),
+                        kind,
+                        draft_id: draft_id.to_string(),
+                        to_conn: target_conn.to_string(),
+                        from: self.instance.clone(),
+                    })
+                    .await;
+                }
+                self.changed(room, kind, draft_id).await;
+                Ok(())
+            }
+        }
     }
 
     /// The writer's tab is inactive (presence) or their connection left the item.
@@ -276,6 +618,7 @@ impl Drafts {
         &self,
         room: &Room,
         kind: Kind,
+        draft_id: &str,
         conn: Uuid,
         tx: mpsc::Sender<Delivery>,
         grant: Grant,
@@ -283,14 +626,14 @@ impl Drafts {
         self.watchers
             .lock()
             .expect("drafts poisoned")
-            .entry((room.clone(), kind))
+            .entry((room.clone(), kind, draft_id.to_string()))
             .or_default()
             .insert(conn, Watcher { tx, grant });
     }
 
-    pub fn unwatch(&self, room: &Room, kind: Kind, conn: Uuid) {
+    pub fn unwatch(&self, room: &Room, kind: Kind, draft_id: &str, conn: Uuid) {
         let mut w = self.watchers.lock().expect("drafts poisoned");
-        let k = (room.clone(), kind);
+        let k = (room.clone(), kind, draft_id.to_string());
         if let Some(m) = w.get_mut(&k) {
             m.remove(&conn);
             if m.is_empty() {
@@ -300,88 +643,112 @@ impl Drafts {
     }
 
     pub fn unwatch_all(&self, room: &Room, conn: Uuid) {
-        for kind in Kind::ALL {
-            self.unwatch(room, kind, conn);
+        let mut w = self.watchers.lock().expect("drafts poisoned");
+        w.retain(|(r, _, _), m| {
+            if r == room {
+                m.remove(&conn);
+                !m.is_empty()
+            } else {
+                true
+            }
+        });
+    }
+
+    async fn publish(&self, msg: &BusMsg) {
+        let text = serde_json::to_string(msg).expect("serializes");
+        if let Err(e) = self.store.publish(&self.channel(), text).await {
+            warn!(error = %e, "drafts: cannot publish message");
         }
     }
 
     /// Re-reads the draft and pushes it here, then tells the other instances.
-    async fn changed(&self, room: &Room, kind: Kind) {
-        self.push(room, kind).await;
-        let msg = serde_json::to_string(&Changed {
+    async fn changed(&self, room: &Room, kind: Kind, draft_id: &str) {
+        self.push(room, kind, draft_id).await;
+        self.publish(&BusMsg::Changed {
             room: room.to_string(),
             kind,
+            draft_id: draft_id.to_string(),
             from: self.instance.clone(),
         })
-        .expect("serializes");
-        if let Err(e) = self.store.publish(&self.channel(), msg).await {
-            warn!(error = %e, "drafts: cannot publish change");
-        }
+        .await;
     }
 
     /// Content to the local watchers allowed to see it; who writes to every member
     /// (connections filter it with their grant, see `ws::rooms`).
-    async fn push(&self, room: &Room, kind: Kind) {
-        let Ok(draft) = self.get(room, kind).await else {
+    async fn push(&self, room: &Room, kind: Kind, draft_id: &str) {
+        let Ok(draft) = self.get(room, kind, draft_id).await else {
             return;
         };
         let watchers: Vec<(mpsc::Sender<Delivery>, bool)> = self
             .watchers
             .lock()
             .expect("drafts poisoned")
-            .get(&(room.clone(), kind))
+            .get(&(room.clone(), kind, draft_id.to_string()))
             .map(|m| {
                 m.values()
                     .map(|w| (w.tx.clone(), kind.allows(&w.grant)))
                     .collect()
             })
             .unwrap_or_default();
-        let content = draft_msg(room, kind, draft.as_ref());
+        let content = draft_msg(room, kind, draft_id, draft.as_ref());
         for (tx, ok) in watchers {
             if ok {
                 let _ = tx.try_send(Delivery::Text(content.clone()));
             }
         }
         let away = match &draft {
-            Some(d) => self.writer_away(room, &d.writer.conn).await,
+            Some(d) => d.handoff_open || self.writer_away(room, &d.writer.conn).await,
             None => false,
         };
         self.hub
-            .broadcast_info(room, &info(room, kind, draft.as_ref(), away), kind);
+            .broadcast_info(room, &info(room, kind, draft_id, draft.as_ref(), away), kind);
     }
 
-    /// What a member sees after subscribing: who writes each kind (no content).
+    /// What a member sees after subscribing: who writes each active draft (no content).
     pub async fn infos(&self, room: &Room) -> Vec<(Kind, ServerMsg)> {
         let mut out = vec![];
-        for kind in Kind::ALL {
-            if let Ok(Some(d)) = self.get(room, kind).await {
-                let away = self.writer_away(room, &d.writer.conn).await;
-                out.push((kind, info(room, kind, Some(&d), away)));
+        let Ok(keys) = self.list_keys(room).await else {
+            return out;
+        };
+        for (kind, draft_id) in keys {
+            if let Ok(Some(d)) = self.get(room, kind, &draft_id).await {
+                let away = d.handoff_open || self.writer_away(room, &d.writer.conn).await;
+                out.push((kind, info(room, kind, &draft_id, Some(&d), away)));
             }
         }
         out
     }
 
     /// The content for one connection that just joined.
-    pub async fn content(&self, room: &Room, kind: Kind, grant: &Grant) -> Option<String> {
+    pub async fn content(
+        &self,
+        room: &Room,
+        kind: Kind,
+        draft_id: &str,
+        grant: &Grant,
+    ) -> Option<String> {
         if !kind.allows(grant) {
             return None;
         }
-        let d = self.get(room, kind).await.ok()?;
-        Some(draft_msg(room, kind, d.as_ref()))
+        let d = self.get(room, kind, draft_id).await.ok()?;
+        Some(draft_msg(room, kind, draft_id, d.as_ref()))
     }
 
-    /// The writer's connection is gone: members are told the draft can be taken over.
+    /// The writer's connection is gone (or changed activity): members are told whether
+    /// the draft can be taken over.
     pub async fn writer_left(&self, room: &Room, conn: &str) {
-        for kind in Kind::ALL {
+        let Ok(keys) = self.list_keys(room).await else {
+            return;
+        };
+        for (kind, draft_id) in keys {
             if self
-                .get(room, kind)
+                .get(room, kind, &draft_id)
                 .await
                 .ok()
                 .flatten()
                 .is_some_and(|d| d.writer.conn == conn)
             {
-                self.changed(room, kind).await;
+                self.changed(room, kind, &draft_id).await;
             }
         }
     }
@@ -401,22 +768,78 @@ impl Drafts {
                         // read again and pushed (an ended one as `null`).
                         Received::Gap => {
                             for room in self.hub.rooms() {
-                                for kind in Kind::ALL {
-                                    self.push(&room, kind).await;
+                                let mut keys: HashSet<(Kind, String)> = self
+                                    .list_keys(&room)
+                                    .await
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .collect();
+                                {
+                                    let w = self.watchers.lock().expect("drafts poisoned");
+                                    for (r, k, id) in w.keys() {
+                                        if r == &room {
+                                            keys.insert((*k, id.clone()));
+                                        }
+                                    }
+                                }
+                                for (kind, draft_id) in keys {
+                                    self.push(&room, kind, &draft_id).await;
                                 }
                             }
                             continue;
                         }
                         Received::Closed => break,
                     };
-                    let Ok(c) = serde_json::from_str::<Changed>(&text) else { continue };
-                    if c.from == self.instance {
-                        continue;
-                    }
-                    let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes) else { continue };
-                    if self.hub.has_room(&room) {
-                        debug!(%room, "drafts: remote change");
-                        self.push(&room, c.kind).await;
+                    let Ok(msg) = serde_json::from_str::<BusMsg>(&text) else { continue };
+                    match msg {
+                        BusMsg::Changed { room, kind, draft_id, from } => {
+                            if from == self.instance {
+                                continue;
+                            }
+                            let Some(room) = Room::parse(&room, &cfg.security.allowed_itemtypes) else { continue };
+                            if self.hub.has_room(&room) && valid_draft_id(&draft_id) {
+                                debug!(%room, %draft_id, "drafts: remote change");
+                                self.push(&room, kind, &draft_id).await;
+                            }
+                        }
+                        BusMsg::Request { room, kind, draft_id, to_conn, by, from } => {
+                            if from == self.instance {
+                                continue;
+                            }
+                            let Some(room) = Room::parse(&room, &cfg.security.allowed_itemtypes) else { continue };
+                            let Ok(target_uuid) = Uuid::parse_str(&to_conn) else { continue };
+                            if !valid_draft_id(&draft_id) {
+                                continue;
+                            }
+                            let frame = protocol::encode(
+                                &ServerMsg::DraftRequest {
+                                    room: room.to_string(),
+                                    kind,
+                                    draft_id,
+                                    by,
+                                },
+                                None,
+                            );
+                            self.hub.send_to_room_conn(&room, target_uuid, Delivery::Text(frame));
+                        }
+                        BusMsg::DeliverDraft { room, kind, draft_id, to_conn, from } => {
+                            if from == self.instance {
+                                continue;
+                            }
+                            let Some(room) = Room::parse(&room, &cfg.security.allowed_itemtypes) else { continue };
+                            let Ok(target_uuid) = Uuid::parse_str(&to_conn) else { continue };
+                            if !valid_draft_id(&draft_id) {
+                                continue;
+                            }
+                            if let Some(grant) = self.hub.room_member_grant(&room, target_uuid)
+                                && kind.allows(&grant)
+                                && let Ok(Some(d)) = self.get(&room, kind, &draft_id).await
+                            {
+                                self.unwatch(&room, kind, &draft_id, target_uuid);
+                                let frame = draft_msg(&room, kind, &draft_id, Some(&d));
+                                self.hub.send_to_room_conn(&room, target_uuid, Delivery::Text(frame));
+                            }
+                        }
                     }
                 }
             }
@@ -425,27 +848,30 @@ impl Drafts {
     }
 }
 
-fn draft_msg(room: &Room, kind: Kind, d: Option<&Draft>) -> String {
+fn draft_msg(room: &Room, kind: Kind, draft_id: &str, d: Option<&Draft>) -> String {
     protocol::encode(
         &ServerMsg::Draft {
             room: room.to_string(),
             kind,
+            draft_id: draft_id.to_string(),
             draft: d.cloned(),
         },
         None,
     )
 }
 
-/// Who writes (no content), whether they left (the draft can be taken over), and
-/// whether it is private so far.
-fn info(room: &Room, kind: Kind, d: Option<&Draft>, away: bool) -> ServerMsg {
+/// Who writes (no content), whether they left or opened handoff (the draft can be taken
+/// over), whether it is private so far, and its revision.
+fn info(room: &Room, kind: Kind, draft_id: &str, d: Option<&Draft>, away: bool) -> ServerMsg {
     ServerMsg::DraftInfo {
         room: room.to_string(),
         kind,
+        draft_id: draft_id.to_string(),
         writer: d.map(|d| d.writer.clone()),
         private: d.is_some_and(|d| d.private),
         updated: d.map(|d| d.updated),
         away,
+        rev: d.map_or(0, |d| d.rev),
     }
 }
 
@@ -472,5 +898,44 @@ mod tests {
             Kind::Solution.allows(&grant(&["solve"])),
             "solutions are never private"
         );
+    }
+
+    #[test]
+    fn draft_id_validation() {
+        assert_eq!(normalize_draft_id(None), Some("default"));
+        assert_eq!(normalize_draft_id(Some("abc_1-Z")), Some("abc_1-Z"));
+        assert_eq!(
+            normalize_draft_id(Some(&"a".repeat(32))),
+            Some("a".repeat(32).as_str())
+        );
+        assert_eq!(normalize_draft_id(Some("")), None);
+        assert_eq!(normalize_draft_id(Some(&"a".repeat(33))), None);
+        assert_eq!(normalize_draft_id(Some("bad:id")), None);
+        assert_eq!(normalize_draft_id(Some("bad id")), None);
+        assert_eq!(normalize_draft_id(Some("é")), None);
+    }
+
+    #[test]
+    fn meta_validation() {
+        let mut m = BTreeMap::new();
+        assert!(valid_meta(&m));
+        for i in 0..MAX_META_KEYS {
+            m.insert(format!("k{i}"), "v".repeat(MAX_META_VAL_BYTES));
+        }
+        assert!(valid_meta(&m));
+        m.insert("extra".into(), "x".into());
+        assert!(!valid_meta(&m), "more than 16 keys");
+
+        let mut bad_key = BTreeMap::new();
+        bad_key.insert(String::new(), "x".into());
+        assert!(!valid_meta(&bad_key), "empty key");
+
+        let mut long_key = BTreeMap::new();
+        long_key.insert("k".repeat(MAX_META_KEY_BYTES + 1), "x".into());
+        assert!(!valid_meta(&long_key), "key > 64 bytes");
+
+        let mut long_val = BTreeMap::new();
+        long_val.insert("k".into(), "v".repeat(MAX_META_VAL_BYTES + 1));
+        assert!(!valid_meta(&long_val), "value > 256 bytes");
     }
 }

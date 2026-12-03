@@ -244,7 +244,7 @@ pub struct DraftsConfig {
 
 impl Default for DraftsConfig {
     fn default() -> Self {
-        Self { ttl_secs: 900 }
+        Self { ttl_secs: 86400 }
     }
 }
 

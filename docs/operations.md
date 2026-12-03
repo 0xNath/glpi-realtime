@@ -32,7 +32,7 @@ Prometheus, at `/metrics` next to `/health`. `deploy/examples/` has a Grafana da
 | `rt_events_rejected_total` | | event batches from Valkey refused as malformed |
 | `rt_notifications_total` | `alert`: `yes`, `no` | notifications pushed to tabs |
 | `rt_locks_total` | `scope`: `fields`, `solution`; `result` | single-editor requests (`taken`, `renewed`, `busy`) |
-| `rt_drafts_total` | `op`: `write`, `take`, `locked` | shared draft writes and takeovers |
+| `rt_drafts_total` | `op`: `write`, `take`, `handoff`, `locked` | shared draft writes, handoffs and takeovers |
 | `rt_watch_total` | | list pages watched (presence on the lists) |
 | `rt_pubsub_lagged_total` | `listener`: `events`, `presence`, `locks`, `drafts`, `keyspace` | pub/sub messages lost because the server fell behind (clients resync; raise `valkey.pubsub_buffer` if it recurs) |
 | `rt_pubsub_reconnects_total` | `listener` | pub/sub subscribers reconnected to Valkey (what was published meanwhile is lost: clients resync) |

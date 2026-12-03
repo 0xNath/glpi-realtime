@@ -259,6 +259,8 @@ impl ByRoom {
 pub struct Hub {
     registry: Arc<Registry>,
     rooms: ByRoom,
+    /// Current grant of each local room member (for draft handoff authorization).
+    grants: Mutex<HashMap<(Room, Uuid), Grant>>,
     /// Connections of list pages following an item (`watch`): told it `changed`, no more.
     watchers: ByRoom,
     users: Mutex<HashMap<u64, HashMap<Uuid, UserConn>>>,
@@ -269,6 +271,7 @@ impl Hub {
         Arc::new(Self {
             registry,
             rooms: ByRoom::default(),
+            grants: Mutex::default(),
             watchers: ByRoom::default(),
             users: Mutex::default(),
         })
@@ -301,12 +304,51 @@ impl Hub {
         }
     }
 
-    pub fn join(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>) {
+    pub fn join(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>, grant: Grant) {
         self.rooms.add(room, conn, tx);
+        self.grants
+            .lock()
+            .expect("hub poisoned")
+            .insert((room.clone(), conn), grant);
+    }
+
+    pub fn update_grant(&self, room: &Room, conn: Uuid, grant: Grant) {
+        self.grants
+            .lock()
+            .expect("hub poisoned")
+            .insert((room.clone(), conn), grant);
     }
 
     pub fn leave(&self, room: &Room, conn: Uuid) {
         self.rooms.remove(room, conn);
+        self.grants
+            .lock()
+            .expect("hub poisoned")
+            .remove(&(room.clone(), conn));
+    }
+
+    pub fn room_member_grant(&self, room: &Room, conn: Uuid) -> Option<Grant> {
+        self.grants
+            .lock()
+            .expect("hub poisoned")
+            .get(&(room.clone(), conn))
+            .cloned()
+    }
+
+    /// Delivers `d` to a specific local member of `room`. Returns `true` if the
+    /// connection is a local member of `room`.
+    pub fn send_to_room_conn(&self, room: &Room, conn: Uuid, d: Delivery) -> bool {
+        let tx = self
+            .rooms
+            .lock()
+            .get(room)
+            .and_then(|m| m.get(&conn).cloned());
+        if let Some(tx) = tx {
+            self.deliver(conn, &tx, d);
+            true
+        } else {
+            false
+        }
     }
 
     /// A list page follows `room` (its grant has `read`).

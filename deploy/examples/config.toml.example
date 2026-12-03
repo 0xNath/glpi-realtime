@@ -69,8 +69,8 @@ ttl_secs = 30
 sweep_secs = 5                      # how often expired locks are noticed
 
 [drafts]
-# A shared draft left by a closed tab can be taken over for this long.
-ttl_secs = 900
+# A shared draft left by a closed tab can be taken over for this long (24 h).
+ttl_secs = 86400
 
 [shutdown]
 grace_secs = 5

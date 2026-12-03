@@ -6,6 +6,14 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- Shared drafts v2: multiple active drafts per item (`draft_id`, optional and defaulting
+  to `"default"`, up to 8 per room with new error `too_many_drafts`), optional `meta`
+  key-value metadata, monotonic `rev` counter, voluntary handoff (`draft_request` and
+  `draft_handoff`, targeted or open), and reclaiming or discarding one's own draft across
+  reloads or tabs. Default `[drafts] ttl_secs` raised from `900` (15 min) to `86400`
+  (24 h); stored in `rt:d:{room}:{kind}:{draft_id}` with room index `rt:dl:{room}`.
+  Protocol v1 backwards-compatible (`docs/protocol.md`).
+
 Configuration: if your Valkey ACL user comes from the previous `valkey.conf.example`
 (`&__keyspace@*__:rt:*`), instant logout was silently off (sessions were checked every
 15 s): Valkey compares a subscribed pattern literally, and that rule did not allow the
