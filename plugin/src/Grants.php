@@ -30,7 +30,7 @@ final class Grants
     public static function onPostItemForm(mixed $params): void
     {
         $item = is_array($params) ? ($params['item'] ?? null) : null;
-        if (!$item instanceof CommonDBTM || $item->isNewItem()) {
+        if (!$item instanceof CommonDBTM || $item->isNewItem() || !Access::allowed()) {
             return;
         }
         // Opening an item reads its notifications (the user's other tabs refresh).

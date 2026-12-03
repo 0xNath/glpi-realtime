@@ -7,6 +7,14 @@ Server and plugin share one version number. Upgrades never change your configura
 
 Nothing to edit.
 
+- Who has the plugin is a profile right: Administration > Profiles > a profile >
+  Realtime, "Use" (to try it on a few people first, for instance). The upgrade gives it
+  to every existing profile, so nothing changes until you remove it; profiles created
+  afterwards start without it. Without it, GLPI behaves for that user as without the
+  plugin (no script, no WebSocket, no bell, no notification recorded for them, no single
+  editor or "one solution at a time" on their saves); what they do still reaches the
+  others. A change applies to open sessions at their next request. README, "Who has the
+  plugin".
 - Changes are no longer lost silently when the server's link to Valkey is cut (Valkey
   restarted, network) or when it falls behind a burst (a mass update, a mail collector
   run): Valkey's pub/sub keeps nothing for an absent or slow subscriber, and these

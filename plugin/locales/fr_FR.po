@@ -61,7 +61,7 @@ msgstr ""
 "/ws est traité par GLPI lui-même (HTTP 404) : le serveur web ne le transmet "
 "pas."
 
-#: src/SolutionGuard.php:53
+#: src/SolutionGuard.php:57
 msgid ""
 "A solution has already been proposed for this item. Refresh the page to see "
 "it."
@@ -510,6 +510,17 @@ msgstr "Plugin %s, serveur %s."
 msgid "Plugin tables"
 msgstr "Tables du plugin"
 
+#: src/ProfileTab.php:42
+msgid ""
+"Presence, live updates, single editor of forms, drafts and the notification "
+"bell. Without this right, GLPI behaves for the users of this profile as "
+"without the plugin; what they do still reaches the others."
+msgstr ""
+"Présence, mises à jour en direct, éditeur unique des formulaires, brouillons "
+"et cloche des notifications. Sans ce droit, GLPI se comporte pour les "
+"utilisateurs de ce profil comme sans le plugin ; ce qu'ils font parvient "
+"toujours aux autres."
+
 #: src/Health.php:690
 msgid "Rate-limited by the web server (HTTP 429): try again in a minute."
 msgstr "Limité par le serveur web (HTTP 429) : réessayez dans une minute."
@@ -518,7 +529,8 @@ msgstr "Limité par le serveur web (HTTP 429) : réessayez dans une minute."
 msgid "Read, write, publish and delete allowed."
 msgstr "Lecture, écriture, publication et suppression autorisées."
 
-#: front/config.php:35 src/EntityTab.php:22
+#: front/config.php:35 src/EntityTab.php:22 src/ProfileTab.php:24
+#: src/ProfileTab.php:45 src/ProfileTab.php:51
 msgid "Realtime"
 msgstr "Temps réel"
 
@@ -832,6 +844,10 @@ msgstr "Types d'éléments inconnus : %s."
 msgid "Upgrade to Valkey %s or later (or Redis %s or later)."
 msgstr "Passez à Valkey %s ou plus récent (ou Redis %s ou plus récent)."
 
+#: src/ProfileTab.php:47
+msgid "Use"
+msgstr "Utiliser"
+
 #: src/Health.php:524
 msgid ""
 "Use the same name: [security] cookie_name in config.toml, plugin setting "
@@ -967,7 +983,7 @@ msgstr ""
 "Nom d'utilisateur ou mot de passe incorrect : vérifiez valkey_username et "
 "valkey_password par rapport à valkey.conf."
 
-#: ajax/assign.php:46
+#: ajax/assign.php:48
 msgid "You are already assigned to this item."
 msgstr "Vous êtes déjà attribué à cet élément."
 

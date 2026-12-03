@@ -7,6 +7,7 @@
 namespace GlpiPlugin\Rtseed\Console;
 
 use Glpi\Console\AbstractCommand;
+use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\GlpiDirectory;
 use GlpiPlugin\Realtime\Inbox;
 use GlpiPlugin\Realtime\InboxStore;
@@ -82,6 +83,7 @@ final class SelftestCommand extends AbstractCommand
         $tickets = [];
         $groups = [];
         $users = [];
+        $profiles = [];
         $savedMode = SharedRead::stored(0);
         $savedInterval = $DB->request(['SELECT' => ['approval_reminder_repeat_interval'], 'FROM' => 'glpi_entities', 'WHERE' => ['id' => 0]])->current()['approval_reminder_repeat_interval'] ?? 0;
         $session = $_SESSION;
@@ -171,8 +173,40 @@ final class SelftestCommand extends AbstractCommand
             $this->check($members === $expected, 'group actors: groupMembers lists the active members, subgroups included (' . json_encode($members) . ')');
             $DB->update('glpi_groups', ['recursive_membership' => 0], ['id' => $parent]);
             $this->check(!isset($dir->actors('Ticket', $t)[$carol]), 'group actors: without recursive membership, the subgroup\'s members are not reached');
+
+            // --- The right to use the plugin (Access): profiles with and without it --------
+            $DB->insert('glpi_profiles', ['name' => 'selftest: without realtime', 'interface' => 'central']);
+            $without = $profiles[] = (int) $DB->insertId();
+            $DB->insert('glpi_profiles', ['name' => 'selftest: with realtime', 'interface' => 'central']);
+            $with = $profiles[] = (int) $DB->insertId();
+            $DB->insert('glpi_profilerights', ['profiles_id' => $without, 'name' => Access::RIGHT, 'rights' => 0]);
+            $DB->insert('glpi_profilerights', ['profiles_id' => $with, 'name' => Access::RIGHT, 'rights' => Access::USE]);
+            $DB->insert('glpi_users', ['name' => 'rt-selftest-without', 'is_active' => 1]);
+            $nope = $users[] = (int) $DB->insertId();
+            $DB->insert('glpi_users', ['name' => 'rt-selftest-both', 'is_active' => 1]);
+            $both = $users[] = (int) $DB->insertId();
+            $DB->insert('glpi_profiles_users', ['users_id' => $nope, 'profiles_id' => $without, 'entities_id' => 0]);
+            $DB->insert('glpi_profiles_users', ['users_id' => $both, 'profiles_id' => $without, 'entities_id' => 0]);
+            $DB->insert('glpi_profiles_users', ['users_id' => $both, 'profiles_id' => $with, 'entities_id' => 0]);
+            $got = (new GlpiDirectory())->withAccess([$alice, $nope, $both]);
+            sort($got);
+            $expected = [$alice, $both];
+            sort($expected);
+            $this->check($got === $expected, 'access: notified users are those with a profile that has the right (' . json_encode($got) . ')');
+            $_SESSION['glpiID'] = $nope;
+            $_SESSION['glpiactiveprofile'] = ['id' => $without, 'interface' => 'central'];
+            Access::reset();
+            $this->check(!Access::allowed(), 'access: read from the active profile (without the right)');
+            $_SESSION['glpiactiveprofile'] = ['id' => $with, 'interface' => 'central'];
+            $this->check(Access::allowed(), 'access: ... (with it)');
+            Access::reset();
         } finally {
             $_SESSION = $session;
+            foreach ($profiles as $p) {
+                $DB->delete('glpi_profiles_users', ['profiles_id' => $p]);
+                $DB->delete('glpi_profilerights', ['profiles_id' => $p]);
+                $DB->delete('glpi_profiles', ['id' => $p]);
+            }
             SharedRead::store(0, $savedMode === SharedRead::INHERIT ? SharedRead::USER : $savedMode);
             $DB->update('glpi_entities', ['approval_reminder_repeat_interval' => $savedInterval], ['id' => 0]);
             foreach ($groups as $g) {

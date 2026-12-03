@@ -48,6 +48,7 @@ with the values of your installation.
 | Symptom | Cause | Fix |
 |---|---|---|
 | No bell, no presence bar | The plugin is not active, or PHP serves an old copy of it | Setup > Plugins: activate it. After an upgrade, see [below](#the-plugin-was-deactivated-after-an-upgrade). |
+| No bell, no presence bar for some users only | Their active profile lacks the right to use the plugin | Administration > Profiles > their profile > Realtime: tick "Use" (README, "Who has the plugin"). |
 | "Web server forwards /ws": HTTP 404 | The vhost has no `/ws` location: GLPI answers | Add it (README, "Web server"), reload the web server. |
 | HTTP 502, 503 or 504 on `/ws` | The web server cannot reach the server's socket | `systemctl status glpi-realtime`. The socket is `0660`: the web server's user must be in `[listen] group` (Debian: `www-data`, RHEL: `nginx`/`apache`). |
 | HTTP 503 on `/ws` from the server itself (its log: `handshake rejected`, `unavailable` or `instance_full`) | The server cannot reach Valkey, or has `[limits] max_connections` open | See "Valkey" below; or raise `max_connections` (25 000 by default), or add an instance. |

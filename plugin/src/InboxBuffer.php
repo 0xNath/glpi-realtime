@@ -159,6 +159,7 @@ final class InboxBuffer
     {
         $rows = self::pendingRows();
         $broadcasts = self::$broadcasts;
+        [$rows, $broadcasts] = self::withAccess($rows, $broadcasts);
         $cleanups = self::$cleanups;
         $syncs = self::$syncs;
         self::$rows = self::$broadcasts = self::$cleanups = self::$syncs = [];
@@ -196,6 +197,35 @@ final class InboxBuffer
             $pushes[] = ['', 'inbox', array_keys($syncs), true];
         }
         return $pushes;
+    }
+
+    /**
+     * Only users who may use the plugin are told (Access): one lookup for the request.
+     *
+     * @param list<array<string, mixed>> $rows
+     * @param array<string, array{0: string, 1: string, 2: list<int>}> $broadcasts
+     * @return array{0: list<array<string, mixed>>, 1: array<string, array{0: string, 1: string, 2: list<int>}>}
+     */
+    private static function withAccess(array $rows, array $broadcasts): array
+    {
+        $uids = array_column($rows, 'users_id');
+        foreach ($broadcasts as [, , $list]) {
+            $uids = [...$uids, ...$list];
+        }
+        if ($uids === []) {
+            return [$rows, $broadcasts];
+        }
+        $allowed = array_flip(Inbox::dir()->withAccess(array_values(array_unique(array_map('intval', $uids)))));
+        $rows = array_values(array_filter($rows, static fn(array $r) => isset($allowed[(int) $r['users_id']])));
+        foreach ($broadcasts as $key => [$item, $event, $list]) {
+            $list = array_values(array_filter($list, static fn(int $u) => isset($allowed[$u])));
+            if ($list === []) {
+                unset($broadcasts[$key]);
+            } else {
+                $broadcasts[$key] = [$item, $event, $list];
+            }
+        }
+        return [$rows, $broadcasts];
     }
 
     /** @internal tests */
