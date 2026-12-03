@@ -1,0 +1,40 @@
+# Dedicated Valkey 9.0 container for a host installation whose distribution ships an older
+# Redis/Valkey (Debian 12 / Ubuntu 24.04: Redis 7.0, RHEL 9: Redis 6.2). Uses
+# deploy/examples/valkey.conf.example as-is, bound to a local unix socket and with no
+# network interface.
+#
+#   1. Create the host group and runtime directory (keep across reboots with tmpfiles.d):
+#        sudo groupadd --system valkey
+#        sudo install -d -m 750 -o 999 -g valkey /run/valkey
+#        echo 'd /run/valkey 0750 999 valkey -' | sudo tee /etc/tmpfiles.d/valkey-glpi.conf
+#      Add the glpi-realtime user and the user running PHP to the valkey group.
+#   2. Copy deploy/examples/valkey.conf.example to /etc/valkey/valkey.conf, replace the two
+#      ACL passwords, and restrict its permissions (0600, owned by 999:root, so services
+#      in the valkey group cannot read each other's ACL passwords).
+#   3. Start the container with the host group's GID:
+#        VALKEY_GID=$(getent group valkey | cut -d: -f3) docker compose -f valkey-compose.yaml up -d
+#      (or set VALKEY_GID in .env; works with `podman compose` too).
+#
+# glpi-realtime and the plugin then reach /run/valkey/valkey.sock with their default settings.
+name: glpi-valkey
+services:
+  valkey:
+    image: docker.io/valkey/valkey:9.0
+    command: ["valkey-server", "/etc/valkey/valkey.conf", "--dir", "/data"]
+    user: "999:${VALKEY_GID:-999}"
+    network_mode: none
+    volumes:
+      - /etc/valkey/valkey.conf:/etc/valkey/valkey.conf:ro
+      - /run/valkey:/run/valkey
+      - valkey-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -s /run/valkey/valkey.sock ping 2>&1 | grep -qE 'PONG|NOAUTH'"]
+      interval: 10s
+      timeout: 3s
+    restart: unless-stopped
+
+volumes:
+  valkey-data:

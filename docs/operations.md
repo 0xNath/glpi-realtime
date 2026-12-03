@@ -37,6 +37,60 @@ Prometheus, at `/metrics` next to `/health`. `deploy/examples/` has a Grafana da
 | `rt_pubsub_lagged_total` | `listener`: `events`, `presence`, `locks`, `drafts`, `keyspace` | pub/sub messages lost because the server fell behind (clients resync; raise `valkey.pubsub_buffer` if it recurs) |
 | `rt_pubsub_reconnects_total` | `listener` | pub/sub subscribers reconnected to Valkey (what was published meanwhile is lost: clients resync) |
 
+## Multi-instance and high availability
+
+### Multiple server instances
+
+You can run several `glpi-realtime` instances behind a load balancer (for example an nginx
+`upstream` with multiple `server` entries, or a TCP load balancer with
+`[listen] type = "tcp"` on each instance) sharing one Valkey (`[valkey] url`, `db`,
+`key_prefix`, and matching `[security] cookie_name` and `allowed_origins`).
+
+- **No sticky sessions are required.** Each browser tab keeps one WebSocket on whichever
+  instance handled the upgrade; sessions, grants, presence, single-editor locks, shared
+  drafts, item events, notifications and logout revocations synchronize through Valkey.
+- **Health checks see every instance.** Each server publishes its status under
+  `rt:srv:<id>` in Valkey, so **Setup > Plugins > Realtime** and
+  `plugins:realtime:check` report all running instances and verify their settings agree.
+- **Restarts and crashes.** When an instance stops cleanly (`shutdown.grace_secs`, 5 s) or
+  crashes, browsers reconnect through the load balancer to a remaining instance and show
+  "Live updates were interrupted" so changes missed while disconnected are not lost
+  silently. Presence entries from a crashed instance expire after `presence.ttl_secs`
+  (45 s by default).
+
+The following stay **per-instance**:
+
+- **Connection limits:** `[limits] max_connections` and `max_connections_per_user` are
+  enforced in memory on each instance (total capacity scales with the instance count, and
+  a user may hold up to `max_connections_per_user` tabs per instance).
+- **Rate limits:** `messages_per_second`, `burst`, `user_messages_per_second`,
+  `user_burst` and `max_violations` are tracked per instance.
+- **Metrics and health:** `/metrics` and `/health` reflect that instance only; scrape each
+  instance separately in Prometheus and aggregate across them (e.g. `sum(rt_connections)`).
+
+### Valkey topologies
+
+- **Single Valkey:** the default setup. Valkey holds only ephemeral real-time state, never
+  GLPI's database. If Valkey restarts (even without persistence), GLPI keeps working
+  (fail-open, 50 ms timeout), every server instance reconnects automatically (exponential
+  backoff up to 5 s) and re-subscribes, and open tabs obtain a new session token and
+  grants from GLPI without reloading.
+- **Primary / replica with Sentinel failover:** neither the server (`[valkey] url` takes a
+  single `unix://` or `redis://` endpoint) nor the PHP plugin (`valkey_socket`) speaks the
+  Sentinel protocol directly. Put a proxy or virtual IP in front of the current primary
+  (for example HAProxy checking `ROLE`, or a VIP moved by Sentinel's
+  `client-reconfig-script`) and point both `[valkey] url` and `valkey_socket` to it.
+  Configure `notify-keyspace-events Kgx` on replicas too so instant logout keeps working
+  after promotion. On failover, the server reconnects to `[valkey] url`, re-subscribes
+  (`rt_pubsub_reconnects_total`), and tells browsers to resync so missed pub/sub messages
+  are flagged; the plugin reconnects on the next GLPI request.
+- **Valkey / Redis Cluster is not supported:** both sides select a numbered database
+  (`valkey.db`, default `6`; Cluster allows only database `0`), keys carry no hash tags
+  (`rt:s:*`, `rt:g:*`, `rt:p:*`, `rt:l:*`, `rt:d:*`) while the plugin issues multi-key
+  `DEL`, `MULTI`/`EXEC` pipelines and `SCAN` across `rt:srv:*` (and the server uses Lua
+  scripts and keyspace subscriptions without hash-tagged slots), and keyspace
+  notifications (`__keyspace@<db>__:rt:s:*`) are local to each shard.
+
 ## Debugging in a browser
 
 ```js

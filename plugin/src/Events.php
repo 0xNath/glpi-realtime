@@ -388,4 +388,11 @@ final class Events
     {
         return self::$pending;
     }
+
+    /** Clears per-request buffered events and shutdown registration state. */
+    public static function reset(): void
+    {
+        self::$pending = [];
+        self::$flushRegistered = false;
+    }
 }

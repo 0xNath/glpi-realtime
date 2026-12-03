@@ -13,12 +13,12 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
-- Load test (`server/examples/loadtest.rs`): added chaos / restart resilience options
-  `--restart-server` (restarts the embedded server mid-run on the same address) and
-  `--flush-valkey` (runs `FLUSHDB` to simulate a Valkey restart without persistence,
-  verifies revocation, and re-seeds/reconnects with `--recovery-jitter-ms`), both gated
-  by `--check` for 100% recovery and post-recovery event p99. docs/operations.md,
-  "Performance".
+- Docs: multi-instance and high-availability guidance in `docs/operations.md` (load
+  balancing without sticky sessions, per-instance limits and metrics, Sentinel failover
+  via a single primary endpoint, why Cluster is not supported), and a hardened
+  `deploy/examples/valkey-compose.yaml` example (referenced from `docs/install.md`) for
+  running Valkey 9.0 on a local unix socket on hosts whose distribution ships an older
+  Redis.
 - Recovery AJAX calls to GLPI after a server or Valkey restart (`resync` / reconnection
   bell reloads on `ajax/inbox.php`, `regrant` on `ajax/grant.php`, session refreshes on
   `ajax/session.php`) are spread with bounded random jitter (up to 5 s for the bell, up
@@ -41,6 +41,12 @@ other changes are to the examples, for new installs: compare yours with them.
 - `compose.yaml`: Caddy, glpi-realtime and Valkey with a read-only root file system,
   capabilities dropped, `no-new-privileges`; Valkey as its own user, with a health check
   the server waits for; a `caddy-config` volume.
+- Load test (`server/examples/loadtest.rs`): added chaos / restart resilience options
+  `--restart-server` (restarts the embedded server mid-run on the same address) and
+  `--flush-valkey` (runs `FLUSHDB` to simulate a Valkey restart without persistence,
+  verifies revocation, and re-seeds/reconnects with `--recovery-jitter-ms`), both gated
+  by `--check` for 100% recovery and post-recovery event p99. docs/operations.md,
+  "Performance".
 - The server is published as packages too (.deb for Debian and Ubuntu, .rpm for RHEL and
   its derivatives; x86_64 and aarch64): binary, unit, system user, and a configuration
   created from the example only when there is none. They change nothing of a manual
