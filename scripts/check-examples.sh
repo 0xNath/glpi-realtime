@@ -120,6 +120,8 @@ check "Caddyfile.example" run -e GLPI_HOST=glpi.example.org -v "$EX/Caddyfile.ex
 echo "== Compose"
 # shellcheck disable=SC2086
 check "compose.yaml" env GLPI_HOST=glpi.example.org GLPI_DB_PASSWORD=example $COMPOSE -f "$EX/compose.yaml" config
+# shellcheck disable=SC2086
+check "valkey-compose.yaml" env VALKEY_GID=999 $COMPOSE -f "$EX/valkey-compose.yaml" config
 
 echo "== Prometheus"
 check "prometheus-rules.yml" run --entrypoint promtool -v "$EX/prometheus-rules.yml:/conf/prometheus-rules.yml:ro" "$PROMETHEUS" \
