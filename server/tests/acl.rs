@@ -63,7 +63,12 @@ async fn the_example_acl_user_is_enough_for_the_server() {
         .client
         .custom(
             fred::cmd!("HTTL"),
-            vec!["rt:p:Ticket:1", "FIELDS", "1", presence_field(&vk).await.as_str()],
+            vec![
+                "rt:p:Ticket:1",
+                "FIELDS",
+                "1",
+                presence_field(&vk).await.as_str(),
+            ],
         )
         .await
         .unwrap();
