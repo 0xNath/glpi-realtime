@@ -32,7 +32,15 @@ $configuration = $read('docs/configuration.md');
 $operations = $read('docs/operations.md');
 $trouble = $read('docs/troubleshooting.md');
 $security = $read('docs/security.md');
-$health = $read('plugin/src/Health.php');
+$healthFiles = glob("$root/plugin/src/Health*.php") ?: [];
+sort($healthFiles);
+$health = '';
+$healthDocs = [];
+foreach ($healthFiles as $f) {
+    $content = (string) file_get_contents($f);
+    $health .= $content . "\n";
+    $healthDocs['plugin/src/' . basename($f)] = $content;
+}
 $configPage = $read('plugin/front/config.php');
 $examples = '';
 foreach (glob("$root/deploy/examples/*") as $f) {
@@ -40,12 +48,12 @@ foreach (glob("$root/deploy/examples/*") as $f) {
 }
 $docs = ['README.md' => $readme, 'docs/install.md' => $install, 'docs/configuration.md' => $configuration,
     'docs/operations.md' => $operations, 'CONTRIBUTING.md' => $read('CONTRIBUTING.md'), 'docs/maintainers.md' => $read('docs/maintainers.md'), 'docs/troubleshooting.md' => $trouble, 'docs/security.md' => $security,
-    'deploy/examples' => $examples, 'plugin/src/Health.php' => $health, 'plugin/front/config.php' => $configPage];
+    'deploy/examples' => $examples, 'plugin/front/config.php' => $configPage] + $healthDocs;
 
 // --- Checks: a troubleshooting row each, with the French name of fr_FR.po ---------------
 $unescape = static fn(string $l): string => str_replace("\\'", "'", $l);
 preg_match_all("/\\\$label = __\\('((?:[^'\\\\]|\\\\.)+)', 'realtime'\\)/", $health, $a);
-preg_match_all("/self::check\\('\\w+', __\\('((?:[^'\\\\]|\\\\.)+)', 'realtime'\\)/", $health, $b);
+preg_match_all("/(?:self|Health)::check\\('\\w+', __\\('((?:[^'\\\\]|\\\\.)+)', 'realtime'\\)/", $health, $b);
 // The browser's own checks on the configuration page.
 preg_match_all("/'(?:location|ws)'\\s*=> __\\('((?:[^'\\\\]|\\\\.)+)', 'realtime'\\)/", $configPage, $c);
 $labels = array_values(array_unique(array_map($unescape, [...$a[1], ...$b[1], ...$c[1]])));

@@ -18,12 +18,12 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
-- Shared draft expiration can now be configured in GLPI (**Setup > Plugins > Realtime**,
-  `draft_ttl_minutes`, default `1440` = 24 hours; `5`..`43200` minutes, or `0` to disable)
-  and is enforced by a new `draftpurge` GLPI automatic action (every 15 minutes). It scans
-  shared drafts in Valkey (both v1 and v2 formats), deletes those untouched past the
-  configured duration along with their index and pasted image keys, and notifies running
-  server instances on `dc` so open browsers clear them immediately.
+- Docs: multi-instance and high-availability guidance in `docs/operations.md` (load
+  balancing without sticky sessions, per-instance limits and metrics, Sentinel failover
+  via a single primary endpoint, why Cluster is not supported), and a hardened
+  `deploy/examples/valkey-compose.yaml` example (referenced from `docs/install.md`) for
+  running Valkey 9.0 on a local unix socket on hosts whose distribution ships an older
+  Redis.
 - Recovery AJAX calls to GLPI after a server or Valkey restart (`resync` / reconnection
   bell reloads on `ajax/inbox.php`, `regrant` on `ajax/grant.php`, session refreshes on
   `ajax/session.php`) are spread with bounded random jitter (up to 5 s for the bell, up
@@ -40,6 +40,12 @@ other changes are to the examples, for new installs: compare yours with them.
   `RemoveIPC`, `SystemCallErrorNumber=EPERM` (a refused system call fails instead of
   killing the server), runtime directory `0711`; network limited to the loopback as
   commented lines, for installs with Valkey on the same host.
+- Shared draft expiration can now be configured in GLPI (**Setup > Plugins > Realtime**,
+  `draft_ttl_minutes`, default `1440` = 24 hours; `5`..`43200` minutes, or `0` to disable)
+  and is enforced by a new `draftpurge` GLPI automatic action (every 15 minutes). It scans
+  shared drafts in Valkey (both v1 and v2 formats), deletes those untouched past the
+  configured duration along with their index and pasted image keys, and notifies running
+  server instances on `dc` so open browsers clear them immediately.
 - nginx and Apache examples: WebSocket timeouts of 5 minutes instead of 1 hour (above
   the server's 30 s pings and 90 s idle timeout), only `GET` on `/ws`. Caddy: only
   `GET /ws` to the server.
