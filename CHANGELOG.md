@@ -6,6 +6,18 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+Configuration: if your Valkey ACL user `rt-glpi` comes from the previous
+`valkey.conf.example`, add `+hdel` (`ACL SETUSER rt-glpi +hdel`, and in `valkey.conf`)
+so the new `draftpurge` automatic action can remove expired shared drafts from room
+indexes (`rt:dl:*`). The plugin's health check ("Valkey permissions") now checks `HDEL`.
+
+Configuration: if your Valkey ACL user comes from the previous `valkey.conf.example`
+(`&__keyspace@*__:rt:*`), instant logout was silently off (sessions were checked every
+15 s): Valkey compares a subscribed pattern literally, and that rule did not allow the
+server's subscription to session deletions. Add it, with your `db` and `key_prefix`:
+`ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
+other changes are to the examples, for new installs: compare yours with them.
+
 - Shared drafts v2 (pasted images): pasted `image/png`, `image/jpeg`, `image/gif` and
   `image/webp` images (≤ 256 KiB decoded, max 8 per draft; SVG refused) are uploaded once
   via `draft_image_put`, verified by magic bytes, stored in Valkey (`rt:di:...`, TTL
@@ -20,13 +32,12 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
   (24 h); stored in `rt:d:{room}:{kind}:{draft_id}` with room index `rt:dl:{room}`.
   Protocol v1 backwards-compatible (`docs/protocol.md`).
 
-Configuration: if your Valkey ACL user comes from the previous `valkey.conf.example`
-(`&__keyspace@*__:rt:*`), instant logout was silently off (sessions were checked every
-15 s): Valkey compares a subscribed pattern literally, and that rule did not allow the
-server's subscription to session deletions. Add it, with your `db` and `key_prefix`:
-`ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
-other changes are to the examples, for new installs: compare yours with them.
-
+- **Security**: approval events (`validation.*`) are now filtered by GLPI's approval view
+  rights (`see_validation`, from `TicketValidation::canView()` / `ChangeValidation::canView()`),
+  and always delivered to the approval's requester, validator, and target group members.
+  Readers whose profile cannot view approvals no longer receive `validation.*` events (and
+  list pages are no longer notified of them). Grants written before the upgrade lack
+  `see_validation` and fail closed until refreshed.
 - Docs: multi-instance and high-availability guidance in `docs/operations.md` (load
   balancing without sticky sessions, per-instance limits and metrics, Sentinel failover
   via a single primary endpoint, why Cluster is not supported), and a hardened
@@ -38,6 +49,9 @@ other changes are to the examples, for new installs: compare yours with them.
   `ajax/session.php`) are spread with bounded random jitter (up to 5 s for the bell, up
   to 3 s for regrant and session refresh) so thousands of tabs do not hit PHP-FPM and
   MariaDB at once. Initial page load and live notifications are not delayed.
+- Translations: added Spanish (`es_ES`), German (`de_DE`), Brazilian Portuguese (`pt_BR`)
+  and Italian (`it_IT`) catalogs for both the GLPI plugin (`plugin/locales/*.{po,mo}`)
+  and the browser client (`plugin/locales/client/*.json`).
 - A tab whose own connection dropped (network, server restart) now says so once
   reconnected: items show "Live updates were interrupted: ... may have changed" with
   *Refresh*, lists are marked, the bell reloads, as when the server loses messages.
@@ -45,22 +59,43 @@ other changes are to the examples, for new installs: compare yours with them.
 - `valkey.conf.example`: two ACL users allowed only the commands each side sends,
   `rt-glpi` (GLPI) and `rt-server`, and the default user off; the keyspace rule is the
   server's exact pattern. A test runs the server as `rt-server`.
+- Prometheus latency histograms (`rt_handshake_duration_seconds`,
+  `rt_valkey_duration_seconds`, `rt_event_fanout_duration_seconds`) with configured
+  buckets, a `GlpiRealtimeValkeySlow` example alert rule, an optional `[metrics] listen`
+  secondary HTTP listener serving only `/metrics` and `/health` (not `/ws`) for scraping
+  when `[listen]` uses a unix socket, and Dynatrace scraping documentation in
+  `docs/operations.md`.
 - `glpi-realtime.service` (and the packages' unit): also `ProcSubset=pid`, `PrivateIPC`,
   `RemoveIPC`, `SystemCallErrorNumber=EPERM` (a refused system call fails instead of
   killing the server), runtime directory `0711`; network limited to the loopback as
   commented lines, for installs with Valkey on the same host.
+- Shared draft expiration can now be configured in GLPI (**Setup > Plugins > Realtime**,
+  `draft_ttl_minutes`, default `1440` = 24 hours; `5`..`43200` minutes, or `0` to disable)
+  and is enforced by a new `draftpurge` GLPI automatic action (every 15 minutes). It scans
+  shared drafts in Valkey (both v1 and v2 formats), deletes those untouched past the
+  configured duration along with their index and pasted image keys, and notifies running
+  server instances on `dc` so open browsers clear them immediately.
 - nginx and Apache examples: WebSocket timeouts of 5 minutes instead of 1 hour (above
   the server's 30 s pings and 90 s idle timeout), only `GET` on `/ws`. Caddy: only
   `GET /ws` to the server.
 - `compose.yaml`: Caddy, glpi-realtime and Valkey with a read-only root file system,
   capabilities dropped, `no-new-privileges`; Valkey as its own user, with a health check
   the server waits for; a `caddy-config` volume.
+- Load test (`server/examples/loadtest.rs`): added chaos / restart resilience options
+  `--restart-server` (restarts the embedded server mid-run on the same address) and
+  `--flush-valkey` (runs `FLUSHDB` to simulate a Valkey restart without persistence,
+  verifies revocation, and re-seeds/reconnects with `--recovery-jitter-ms`), both gated
+  by `--check` for 100% recovery and post-recovery event p99. docs/operations.md,
+  "Performance".
 - The server is published as packages too (.deb for Debian and Ubuntu, .rpm for RHEL and
   its derivatives; x86_64 and aarch64): binary, unit, system user, and a configuration
   created from the example only when there is none. They change nothing of a manual
   installation (its configuration, unit and binary stay; the installation says so), and
   `deploy/install.sh` leaves a packaged server to its package (new setting `SERVER`,
   `auto` by default). docs/install.md, "With packages".
+- Browser client styles are now served from `plugin/public/realtime.css` (registered via
+  `Hooks::ADD_CSS`) instead of injected inline `<style>` tags, compatible with strict
+  Content-Security-Policy (`style-src 'self'`).
 - When a GLPI version changes its pages, the features that depend on them turn
   themselves off instead of misbehaving, and the plugin's checks say so: a new check,
   "GLPI's pages", lists what browsers did not find (which feature, what, on which page and

@@ -21,6 +21,7 @@ pub struct Config {
     pub drafts: DraftsConfig,
     pub shutdown: ShutdownConfig,
     pub log: LogConfig,
+    pub metrics: MetricsConfig,
 }
 
 /// Smallest outbound queue: two full batches of item events (one frame per event).
@@ -277,6 +278,15 @@ impl Default for LogConfig {
             filter: "info".into(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetricsConfig {
+    /// Optional secondary HTTP listener serving only `/metrics` and `/health` (not `/ws`),
+    /// e.g. `127.0.0.1:9090`, for Prometheus or Dynatrace scraping when `[listen]` uses a
+    /// unix socket.
+    pub listen: Option<SocketAddr>,
 }
 
 impl Config {
@@ -560,10 +570,24 @@ mod tests {
         .unwrap();
         let c = Config::load(Some(&p)).unwrap();
         assert!(matches!(c.listen, Listen::Tcp { .. }));
+        assert_eq!(c.metrics.listen, None);
         assert_eq!(
             c.limits.listen_backlog, 4096,
             "other sections keep their defaults"
         );
+    }
+
+    #[test]
+    fn metrics_listener_from_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("c.toml");
+        std::fs::write(
+            &p,
+            "[security]\nallowed_origins = [\"https://g\"]\n[metrics]\nlisten = \"127.0.0.1:9090\"\n",
+        )
+        .unwrap();
+        let c = Config::load(Some(&p)).unwrap();
+        assert_eq!(c.metrics.listen, Some("127.0.0.1:9090".parse().unwrap()));
     }
 
     #[test]

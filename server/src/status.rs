@@ -48,7 +48,7 @@ pub fn keyspace_ok(flags: &str) -> bool {
 
 async fn keyspace_config(store: &Store) -> String {
     let res: Result<Vec<String>, _> = store
-        .with(|c| async move {
+        .with("status", |c| async move {
             c.custom(fred::cmd!("CONFIG"), vec!["GET", "notify-keyspace-events"])
                 .await
         })
@@ -106,7 +106,7 @@ pub async fn announce(
         let json = serde_json::to_string(&status).expect("status serializes");
         let key = &key;
         let res: Result<(), _> = store
-            .with(|c| async move {
+            .with("status", |c| async move {
                 c.set(key, json, Some(Expiration::EX(TTL_SECS)), None, false)
                     .await
             })
@@ -115,7 +115,9 @@ pub async fn announce(
             warn!(error = %e, "status: cannot publish");
         }
     }
-    let _: Result<i64, _> = store.with(|c| async move { c.del(key).await }).await;
+    let _: Result<i64, _> = store
+        .with("status", |c| async move { c.del(key).await })
+        .await;
 }
 
 #[cfg(test)]

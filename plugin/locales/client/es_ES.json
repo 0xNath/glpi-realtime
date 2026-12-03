@@ -1,0 +1,363 @@
+{
+  "drafts": {
+    "join": "Unirse",
+    "leave": "Salir",
+    "take": "Tomar el relevo",
+    "left": "Borrador de {1} dejado por {0}",
+    "taken": "{0} ha tomado el relevo de este borrador: envíelo solo si está seguro.",
+    "shared": "{0} ya está redactando este borrador compartido: el suyo sigue siendo personal.",
+    "tooLarge": "El borrador es demasiado grande para compartirlo."
+  },
+  "drafts.kinds": {
+    "followup": "seguimiento",
+    "task": "tarea",
+    "solution": "solución"
+  },
+  "editor": {
+    "other": "{0} está editando los campos de {2} {1}.",
+    "solution": "{0} está añadiendo una solución: el estado de {1} cambiará, sus campos están bloqueados hasta que se envíe.",
+    "pending": "{0} está poniendo {1} en espera: sus campos están bloqueados hasta que se envíe.",
+    "takeOver": "Tomar el relevo",
+    "stale": "{0} ha modificado {1}. Actualice la página antes de editar sus campos.",
+    "mineStale": "{0} ha modificado {1} mientras lo editaba: compruébelo antes de guardar.",
+    "lost": "{0} ha tomado el relevo de los campos. Sus cambios sin guardar ya no se pueden guardar.",
+    "refresh": "Actualizar",
+    "since": "desde hace {0} min"
+  },
+  "inbox": {
+    "title": "Notificaciones",
+    "tabs": {
+      "all": "Todas",
+      "new": "Nuevas",
+      "mine": "Mías",
+      "team": "Equipo",
+      "other": "Otras",
+      "resolved": "Resueltos",
+      "closed": "Cerrados",
+      "ended": "Finalizados"
+    },
+    "empty": "Sin notificaciones",
+    "markAll": "Marcar todo como leído",
+    "showRead": "Mostrar leídas",
+    "viewAll": "Ver todo",
+    "prefs": "Preferencias",
+    "close": "Cerrar",
+    "minimize": "Minimizar",
+    "read": "Marcar como leída",
+    "unread": "Marcar como no leída",
+    "assume": "Asumir",
+    "assumed": "Caso asumido",
+    "open": "Abrir",
+    "updates": "{0} actualizaciones",
+    "plural": {
+      "commented": "{0} nuevos seguimientos",
+      "followup_updated": "{0} seguimientos editados",
+      "followup_deleted": "{0} seguimientos eliminados",
+      "task_added": "{0} nuevas tareas",
+      "task_updated": "{0} tareas editadas",
+      "task_deleted": "{0} tareas eliminadas",
+      "document_added": "{0} nuevos documentos"
+    },
+    "glpi": "GLPI",
+    "colon": ": ",
+    "ago": {
+      "now": "ahora mismo",
+      "m": "hace {0} min",
+      "h": "hace {0} h",
+      "d": "hace {0} d"
+    },
+    "events": {
+      "created": "Nuevo elemento que le concierne",
+      "created_new": "Nuevo caso sin asignar",
+      "assigned": "Se le ha asignado",
+      "assigned_group": "Se ha asignado a su grupo",
+      "commented": "Nuevo seguimiento",
+      "task_added": "Nueva tarea",
+      "solution": "Solución propuesta",
+      "solution_refused": "Solución rechazada",
+      "status_changed": "Estado modificado",
+      "updated": "Elemento actualizado",
+      "validation_asked": "Validación solicitada",
+      "validation_accepted": "Validación aceptada",
+      "validation_refused": "Validación rechazada",
+      "transferred": "Transferido a su entidad",
+      "mentioned": "Ha sido mencionado",
+      "ttr_soon": "Tiempo de resolución próximo",
+      "ttr_late": "Tiempo de resolución superado",
+      "actor_added_requester": "Ha sido añadido como solicitante",
+      "actor_added_observer": "Ha sido añadido como observador",
+      "actor_added_requester_group": "Su grupo ha sido añadido como solicitante",
+      "actor_added_observer_group": "Su grupo ha sido añadido como observador",
+      "document_added": "Nuevo documento",
+      "pending_added": "Puesto en espera",
+      "pending_removed": "Ya no está en espera",
+      "followup_updated": "Seguimiento editado",
+      "followup_deleted": "Seguimiento eliminado",
+      "task_updated": "Tarea editada",
+      "task_deleted": "Tarea eliminada",
+      "planning_recall": "Recordatorio de planificación",
+      "validation_reminder": "Validación aún pendiente"
+    },
+    "mentionIn": {
+      "description": "en la descripción",
+      "followup": "en un seguimiento",
+      "task": "en una tarea",
+      "solution": "en una solución",
+      "validation": "en una validación"
+    },
+    "fields": {
+      "itilcategories_id": "Categoría modificada",
+      "priority": "Prioridad modificada",
+      "content": "Descripción actualizada",
+      "name": "Título modificado",
+      "type": "Tipo modificado",
+      "time_to_resolve": "Fecha de vencimiento modificada",
+      "plan_start_date": "Planificación modificada",
+      "multiple": "Varios cambios"
+    },
+    "columns": [
+      "Elemento",
+      "N.º",
+      "Fecha",
+      "Estado",
+      "Prioridad",
+      "Entidad",
+      "Solicitante",
+      "Tipo",
+      "Usuario",
+      "Evento",
+      "Detalle",
+      "Acciones"
+    ],
+    "allStatuses": "Todos los estados",
+    "statusFilter": "Filtrar por estado",
+    "periodFilter": "Filtrar por periodo",
+    "periods": {
+      "": "Todos los periodos",
+      "today": "Hoy",
+      "week": "Últimos 7 días",
+      "month": "Últimos 30 días"
+    },
+    "p": {
+      "receive": "Recibir",
+      "direct": "Que me conciernen",
+      "group": "Mis grupos",
+      "types": {
+        "ticket": "Casos",
+        "change": "Cambios",
+        "problem": "Problemas",
+        "projecttask": "Tareas de proyecto"
+      },
+      "others": "Actividad en casos, cambios y problemas que puedo ver (pestaña Otras)",
+      "mentions": "Cuando me mencionan (@)",
+      "edits": "Seguimientos y tareas editados o eliminados",
+      "shared": "Lectura compartida: lo que leo queda leído para los demás técnicos en lectura compartida, y viceversa (cuando la entidad deja la elección)",
+      "sound": "Sonido",
+      "desktop": "Notificaciones de escritorio mientras GLPI está en segundo plano (este navegador)",
+      "soundQueues": {
+        "sound_new": "Nuevas",
+        "sound_mine": "Mías",
+        "sound_team": "Equipo",
+        "sound_other": "Otras",
+        "sound_ended": "Resueltos / cerrados"
+      },
+      "style": "Varios cambios",
+      "styles": {
+        "priority": "El más importante",
+        "combined": "Combinados",
+        "multiple": "\"Varios cambios\""
+      },
+      "showResolved": "Mostrar resueltos",
+      "showClosed": "Mostrar cerrados",
+      "ended": "Resueltos y cerrados",
+      "endedStyles": {
+        "separate": "Pestañas separadas",
+        "ended": "Una pestaña \"Finalizados\""
+      },
+      "sla": "Tiempo de resolución de mis casos",
+      "slaChoices": {
+        "0": "No avisar",
+        "30": "Avisar 30 min antes",
+        "60": "Avisar 1 h antes",
+        "240": "Avisar 4 h antes"
+      },
+      "save": "Guardar",
+      "cancel": "Cancelar"
+    }
+  },
+  "list": {
+    "changed": "Elementos modificados en esta lista: {0}",
+    "refresh": "Actualizar",
+    "row": "Modificado desde que se mostró la lista",
+    "stale": "Las actualizaciones en tiempo real se interrumpieron: esta lista puede haber cambiado."
+  },
+  "notifications.items": {
+    "Ticket": "caso",
+    "Change": "cambio",
+    "Problem": "problema"
+  },
+  "notifications.text": {
+    "assigned": "{0} le ha asignado {1}",
+    "created": "{0} ha creado {1}",
+    "commented": "{0} ha añadido un seguimiento en {1}",
+    "task_added": "{0} ha añadido una tarea en {1}",
+    "solution": "{0} ha propuesto una solución para {1}",
+    "solution_refused": "{0} ha rechazado la solución de {1}",
+    "status_changed": "{0} ha cambiado el estado de {1}",
+    "validation_asked": "{0} solicita su validación en {1}",
+    "validation_done": "{0} ha respondido a la validación de {1}",
+    "transferred": "{0} ha transferido {1}",
+    "actor_added": "{0} le ha añadido a {1}",
+    "document_added": "{0} ha añadido un documento a {1}",
+    "pending_added": "{0} ha puesto {1} en espera",
+    "pending_removed": "{0} ha quitado {1} de espera",
+    "followup_updated": "{0} ha editado un seguimiento de {1}",
+    "followup_deleted": "{0} ha eliminado un seguimiento de {1}",
+    "task_updated": "{0} ha editado una tarea de {1}",
+    "task_deleted": "{0} ha eliminado una tarea de {1}",
+    "planning_recall": "Recordatorio de planificación: {1}",
+    "validation_reminder": "Su validación sigue pendiente en {1}",
+    "other": "{0} ha actualizado {1}"
+  },
+  "notifications.ui": {
+    "title": "Notificación",
+    "open": "Abrir",
+    "close": "Cerrar"
+  },
+  "presence": {
+    "also": "También en %:",
+    "more": "y {0} más",
+    "active": "activo en %",
+    "inactive": "inactivo (pestaña en segundo plano o sin usar)",
+    "status": {
+      "live": "En directo",
+      "connecting": "Conectando…",
+      "retrying": "Desconectado",
+      "offline": "Desconectado",
+      "unavailable": "Sin tiempo real"
+    },
+    "statusTitle": {
+      "live": "Conectado: los cambios y quién está presente se muestran en directo.",
+      "connecting": "Conectando con el servidor en tiempo real…",
+      "retrying": "Conexión perdida, reintentando. Recargue la página para ver los últimos cambios.",
+      "offline": "Desconectado. Recargue la página para volver a conectar.",
+      "unavailable": "El tiempo real no está disponible para este elemento."
+    }
+  },
+  "timeline": {
+    "composing": {
+      "followup": "{0} está escribiendo un seguimiento…",
+      "task": "{0} está escribiendo una tarea…",
+      "solution": "{0} está escribiendo una solución…",
+      "validation": "{0} está preparando una solicitud de validación…",
+      "document": "{0} está añadiendo un documento…"
+    },
+    "solutionBusy": "{0} ya está escribiendo una solución.",
+    "solutionDone": "{0} ya ha propuesto una solución. Actualice la página para verla.",
+    "solutionLost": "{0} ha tomado el relevo de la solución: la suya no se puede guardar.",
+    "fieldsBusy": "{0} está editando los campos de {1}: espere a que guarde antes de añadir una solución o ponerlo en espera."
+  },
+  "unread": {
+    "since": "Novedades desde su última visita",
+    "row": "Notificaciones no leídas"
+  },
+  "updates.actions": {
+    "followup.add": "ha añadido un seguimiento",
+    "followup.update": "ha editado un seguimiento",
+    "followup.delete": "ha eliminado un seguimiento",
+    "task.add": "ha añadido una tarea",
+    "task.update": "ha editado una tarea",
+    "task.delete": "ha eliminado una tarea",
+    "solution.add": "ha propuesto una solución",
+    "solution.update": "ha actualizado la solución",
+    "solution.delete": "ha eliminado la solución",
+    "validation.add": "ha solicitado una validación",
+    "validation.update": "ha actualizado una validación",
+    "validation.delete": "ha eliminado una validación",
+    "document.add": "ha adjuntado un documento",
+    "document.delete": "ha eliminado un documento",
+    "actor.add": "ha añadido un actor",
+    "actor.update": "ha modificado un actor",
+    "actor.delete": "ha eliminado un actor"
+  },
+  "updates.fields": {
+    "status": "el estado",
+    "priority": "la prioridad",
+    "urgency": "la urgencia",
+    "impact": "el impacto",
+    "name": "el título",
+    "content": "la descripción",
+    "itilcategories_id": "la categoría",
+    "type": "el tipo",
+    "time_to_resolve": "la fecha de vencimiento",
+    "locations_id": "la ubicación",
+    "entities_id": "la entidad"
+  },
+  "updates.item": {
+    "item.update": "ha actualizado %",
+    "item.delete": "ha movido % a la papelera",
+    "item.restore": "ha restaurado %",
+    "item.purge": "ha eliminado %"
+  },
+  "updates.nouns": {
+    "Ticket": {
+      "the": "el caso",
+      "this": "este caso"
+    },
+    "Change": {
+      "the": "el cambio",
+      "this": "este cambio"
+    },
+    "Problem": {
+      "the": "el problema",
+      "this": "este problema"
+    },
+    "Project": {
+      "the": "el proyecto",
+      "this": "este proyecto"
+    },
+    "ProjectTask": {
+      "the": "la tarea de proyecto",
+      "this": "esta tarea de proyecto"
+    },
+    "Computer": {
+      "the": "el ordenador",
+      "this": "este ordenador"
+    },
+    "Monitor": {
+      "the": "el monitor",
+      "this": "este monitor"
+    },
+    "NetworkEquipment": {
+      "the": "el dispositivo de red",
+      "this": "este dispositivo de red"
+    },
+    "Peripheral": {
+      "the": "el periférico",
+      "this": "este periférico"
+    },
+    "Phone": {
+      "the": "el teléfono",
+      "this": "este teléfono"
+    },
+    "Printer": {
+      "the": "la impresora",
+      "this": "esta impresora"
+    },
+    "_item": {
+      "the": "el elemento",
+      "this": "este elemento"
+    }
+  },
+  "updates.text": {
+    "you": "Usted",
+    "glpi": "GLPI",
+    "changed": "ha modificado {0}",
+    "and": " y ",
+    "more": " (+{0} cambio más)",
+    "refresh": "Actualizar",
+    "dismiss": "Descartar",
+    "lost": "Ya no tiene acceso a {0}.",
+    "stale": "Las actualizaciones en tiempo real se interrumpieron: {0} puede haber cambiado."
+  }
+}

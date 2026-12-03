@@ -6,6 +6,7 @@
 
 use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\Anchors;
+use GlpiPlugin\Realtime\DraftPurge;
 use GlpiPlugin\Realtime\Inbox;
 use GlpiPlugin\Realtime\Reads;
 use GlpiPlugin\Realtime\SharedRead;
@@ -98,6 +99,10 @@ function plugin_realtime_install(): bool
     ]);
     CronTask::register(Inbox::class, 'slaalert', 5 * MINUTE_TIMESTAMP, [
         'comment' => 'Realtime: bell alerts (time to resolve, planning reminders of tasks, approval reminders)',
+        'mode'    => CronTask::MODE_EXTERNAL,
+    ]);
+    CronTask::register(DraftPurge::class, 'draftpurge', 15 * MINUTE_TIMESTAMP, [
+        'comment' => 'Realtime: purge shared drafts older than the configured expiration',
         'mode'    => CronTask::MODE_EXTERNAL,
     ]);
     return true;

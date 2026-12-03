@@ -261,46 +261,60 @@ impl Store {
     }
 
     /// Runs `f` on a connected client (see [`Store::client`]), for modules with their
-    /// own keys (locks, drafts, status).
-    pub async fn with<T, Fut>(&self, f: impl FnOnce(Client) -> Fut) -> Result<T, Error>
+    /// own keys (locks, drafts, status), recording `rt_valkey_duration_seconds`.
+    pub async fn with<T, Fut>(
+        &self,
+        op: &'static str,
+        f: impl FnOnce(Client) -> Fut,
+    ) -> Result<T, Error>
     where
         Fut: std::future::Future<Output = Result<T, Error>>,
     {
-        f(self.client()?.clone()).await
+        timed(op, async { f(self.client()?.clone()).await }).await
     }
 
     pub async fn ping(&self) -> Result<(), Error> {
-        let _: String = self.client()?.ping(None).await?;
-        Ok(())
+        timed("ping", async {
+            let _: String = self.client()?.ping(None).await?;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn session(&self, hash: &str) -> Result<Option<Session>, Error> {
-        let h: HashMap<String, String> = self.client()?.hgetall(self.session_key(hash)).await?;
-        let uid = h
-            .get("uid")
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&u| u > 0);
-        Ok(uid.map(|uid| Session {
-            uid,
-            name: h.get("name").cloned().unwrap_or_default(),
-            avatar: h.get("avatar").and_then(|a| Avatar::from_json(a)),
-            groups: h
-                .get("groups")
-                .and_then(|g| serde_json::from_str::<Vec<u64>>(g).ok())
-                .unwrap_or_default(),
-            anon: h.get("anon").and_then(|a| Anon::from_json(a)),
-            anon_view: h.get("anon_view").is_some_and(|v| v == "1"),
-        }))
+        timed("session", async {
+            let h: HashMap<String, String> = self.client()?.hgetall(self.session_key(hash)).await?;
+            let uid = h
+                .get("uid")
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&u| u > 0);
+            Ok(uid.map(|uid| Session {
+                uid,
+                name: h.get("name").cloned().unwrap_or_default(),
+                avatar: h.get("avatar").and_then(|a| Avatar::from_json(a)),
+                groups: h
+                    .get("groups")
+                    .and_then(|g| serde_json::from_str::<Vec<u64>>(g).ok())
+                    .unwrap_or_default(),
+                anon: h.get("anon").and_then(|a| Anon::from_json(a)),
+                anon_view: h.get("anon_view").is_some_and(|v| v == "1"),
+            }))
+        })
+        .await
     }
 
     pub async fn grant(&self, hash: &str, room: &Room) -> Result<Option<Grant>, Error> {
-        let h: HashMap<String, String> = self.client()?.hgetall(self.grant_key(hash, room)).await?;
-        if h.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Grant::from_flags(
-            h.into_iter().map(|(k, v)| (k, v == "1")),
-        )))
+        timed("grant", async {
+            let h: HashMap<String, String> =
+                self.client()?.hgetall(self.grant_key(hash, room)).await?;
+            if h.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(Grant::from_flags(
+                h.into_iter().map(|(k, v)| (k, v == "1")),
+            )))
+        })
+        .await
     }
 
     /// For each room, whether this session has a grant with `read=1`. One pipeline.
@@ -308,28 +322,37 @@ impl Store {
         if rooms.is_empty() {
             return Ok(vec![]);
         }
-        let client = self.client()?;
-        let pipe = client.pipeline();
-        for r in rooms {
-            let _: () = pipe.hget(self.grant_key(hash, r), "read").await?;
-        }
-        let res: Vec<Option<String>> = pipe.all().await?;
-        Ok(res.into_iter().map(|v| v.as_deref() == Some("1")).collect())
+        timed("grant", async {
+            let client = self.client()?;
+            let pipe = client.pipeline();
+            for r in rooms {
+                let _: () = pipe.hget(self.grant_key(hash, r), "read").await?;
+            }
+            let res: Vec<Option<String>> = pipe.all().await?;
+            Ok(res.into_iter().map(|v| v.as_deref() == Some("1")).collect())
+        })
+        .await
     }
 
     /// For each session hash, whether its key still exists. Pipelined in chunks.
     pub async fn sessions_alive(&self, hashes: &[String]) -> Result<Vec<bool>, Error> {
-        let mut out = Vec::with_capacity(hashes.len());
-        for chunk in hashes.chunks(1000) {
-            let client = self.client()?;
-            let pipe = client.pipeline();
-            for h in chunk {
-                let _: () = pipe.exists(self.session_key(h)).await?;
-            }
-            let res: Vec<i64> = pipe.all().await?;
-            out.extend(res.into_iter().map(|n| n > 0));
+        if hashes.is_empty() {
+            return Ok(vec![]);
         }
-        Ok(out)
+        timed("session", async {
+            let mut out = Vec::with_capacity(hashes.len());
+            for chunk in hashes.chunks(1000) {
+                let client = self.client()?;
+                let pipe = client.pipeline();
+                for h in chunk {
+                    let _: () = pipe.exists(self.session_key(h)).await?;
+                }
+                let res: Vec<i64> = pipe.all().await?;
+                out.extend(res.into_iter().map(|n| n > 0));
+            }
+            Ok(out)
+        })
+        .await
     }
 
     // --- Presence: `rt:p:{room}` hash, one field per connection, field TTL ---------------
@@ -355,23 +378,32 @@ impl Store {
         entry: &str,
         ttl_secs: i64,
     ) -> Result<(), Error> {
-        let key = self.presence_key(room);
-        let client = self.client()?;
-        let pipe = client.pipeline();
-        let _: () = pipe.hset(&key, (conn, entry)).await?;
-        let _: () = pipe.hexpire(&key, ttl_secs, None, conn).await?;
-        let _: Vec<Value> = pipe.all().await?;
-        Ok(())
+        timed("presence", async {
+            let key = self.presence_key(room);
+            let client = self.client()?;
+            let pipe = client.pipeline();
+            let _: () = pipe.hset(&key, (conn, entry)).await?;
+            let _: () = pipe.hexpire(&key, ttl_secs, None, conn).await?;
+            let _: Vec<Value> = pipe.all().await?;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn presence_del(&self, room: &Room, conn: &str) -> Result<(), Error> {
-        let _: i64 = self.client()?.hdel(self.presence_key(room), conn).await?;
-        Ok(())
+        timed("presence", async {
+            let _: i64 = self.client()?.hdel(self.presence_key(room), conn).await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Raw entries (connection id → JSON); expired fields are already gone.
     pub async fn presence_list(&self, room: &Room) -> Result<HashMap<String, String>, Error> {
-        self.client()?.hgetall(self.presence_key(room)).await
+        timed("presence", async {
+            self.client()?.hgetall(self.presence_key(room)).await
+        })
+        .await
     }
 
     /// Refreshes the TTL of this instance's fields, one pipeline for all rooms.
@@ -380,23 +412,40 @@ impl Store {
         rooms: &[(Room, Vec<String>)],
         ttl_secs: i64,
     ) -> Result<(), Error> {
-        for chunk in rooms.chunks(500) {
-            let client = self.client()?;
-            let pipe = client.pipeline();
-            for (room, conns) in chunk {
-                if !conns.is_empty() {
-                    let _: () = pipe
-                        .hexpire(self.presence_key(room), ttl_secs, None, conns.clone())
-                        .await?;
-                }
-            }
-            let _: Vec<Value> = pipe.all().await?;
+        if rooms.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        timed("presence", async {
+            for chunk in rooms.chunks(500) {
+                let client = self.client()?;
+                let pipe = client.pipeline();
+                for (room, conns) in chunk {
+                    if !conns.is_empty() {
+                        let _: () = pipe
+                            .hexpire(self.presence_key(room), ttl_secs, None, conns.clone())
+                            .await?;
+                    }
+                }
+                let _: Vec<Value> = pipe.all().await?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub async fn publish(&self, channel: &str, message: String) -> Result<(), Error> {
-        let _: i64 = self.client()?.publish(channel, message).await?;
-        Ok(())
+        timed("publish", async {
+            let _: i64 = self.client()?.publish(channel, message).await?;
+            Ok(())
+        })
+        .await
     }
+}
+
+async fn timed<T>(op: &'static str, fut: impl std::future::Future<Output = T>) -> T {
+    let start = std::time::Instant::now();
+    let res = fut.await;
+    metrics::histogram!("rt_valkey_duration_seconds", "op" => op)
+        .record(start.elapsed().as_secs_f64());
+    res
 }

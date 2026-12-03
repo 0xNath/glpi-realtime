@@ -186,24 +186,6 @@ export function summary(events: Array<ItemEvent & { by: Actor }>, selfId: number
   return events.length > 1 ? last + TEXT[l].more(events.length - 1) : last;
 }
 
-const STYLE_ID = "glpi-rt-updates-style";
-const CSS = `
-.glpi-rt-updates { display:flex; align-items:center; gap:.75rem; flex-wrap:wrap; margin:.5rem 0; padding:.5rem .75rem;
-  border-radius:var(--tblr-border-radius, 4px); background:var(--tblr-info-lt, #e8f3fc); color:var(--tblr-body-color, #1d273b);
-  border:1px solid var(--tblr-info, #4299e1); position:sticky; top:0; z-index:10; }
-.glpi-rt-updates[hidden] { display:none !important; }
-.glpi-rt-updates.is-lost { background:var(--tblr-warning-lt, #fdf3e3); border-color:var(--tblr-warning, #f59f00); }
-.glpi-rt-updates .glpi-rt-updates-text { flex:1 1 12rem; }
-`;
-
-function ensureStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement("style");
-  style.id = STYLE_ID;
-  style.textContent = CSS;
-  doc.head.appendChild(style);
-}
-
 function anchor(doc: Document): { parent: Element; before: Node | null } | null {
   const container = doc.getElementById(SEL.itilContainer);
   if (container) return { parent: container, before: container.firstChild };
@@ -267,7 +249,6 @@ export class UpdatesBanner {
     if (existing) return existing;
     const at = anchor(this.doc);
     if (!at) return null;
-    ensureStyle(this.doc);
     const t = TEXT[this.l()];
     const bar = this.doc.createElement("div");
     bar.id = id;

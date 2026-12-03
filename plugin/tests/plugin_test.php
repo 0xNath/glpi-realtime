@@ -90,6 +90,15 @@ $g = $r->hGetAll(Valkey::key('g:' . $h3 . ':Ticket:42'));
 check(($g['read'] ?? null) === '1' && ($g['update'] ?? null) === '1', 'grant flags read/update');
 check(($g['see_private_followup'] ?? null) === '1' && ($g['see_private_task'] ?? null) === '0', 'private visibility flags follow GLPI rights');
 check(($g['see_private_followup_groups'] ?? null) === '0', 'group private flag');
+check(($g['see_validation'] ?? null) === '0', 'see_validation is 0 without ticketvalidation right');
+Session::$rights['ticketvalidation'] = TicketValidation::VALIDATE;
+check(Grants::flags($t)['see_validation'] === true, 'see_validation is true with ticketvalidation right');
+$ch = new Change(['id' => 11]);
+check(Grants::flags($ch)['see_validation'] === false, 'change: see_validation is false without changevalidation right');
+Session::$rights['changevalidation'] = ChangeValidation::VALIDATE;
+check(Grants::flags($ch)['see_validation'] === true, 'change: see_validation is true with changevalidation right');
+check(Grants::flags(new Problem(['id' => 12]))['see_validation'] === false, 'problem: see_validation is always false');
+unset(Session::$rights['ticketvalidation'], Session::$rights['changevalidation']);
 // GLPI 11's Session::haveRight() returns the profile's bits (an int): flags stay booleans.
 Session::$glpi11 = true;
 $flags = Grants::flags($t);

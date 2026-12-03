@@ -76,7 +76,7 @@ allow() { out=$(dry "$@"); [ "$out" = OK ] || { echo "rt-glpi refused: $* ($out)
 deny() { out=$(dry "$@"); [ "$out" != OK ] || { echo "rt-glpi allowed: $*"; exit 1; }; }
 allow PING; allow SELECT 6; allow INFO server; allow AUTH rt-glpi x
 allow MULTI; allow EXEC; allow DISCARD
-allow HSET rt:s:h uid 1; allow HMSET rt:g:h:Ticket:1 read 1; allow HGETALL rt:s:h
+allow HSET rt:s:h uid 1; allow HMSET rt:g:h:Ticket:1 read 1; allow HGETALL rt:s:h; allow HDEL rt:dl:Ticket:1 followup:abc
 allow EXPIRE rt:s:h 60; allow TTL rt:s:h; allow EXISTS rt:s:h; allow GET rt:srv:x; allow DEL rt:g:h:Ticket:1
 allow SADD rt:gs:h rt:g:h:Ticket:1; allow SREM rt:gs:h x; allow SMEMBERS rt:gs:h
 allow SCAN 0 MATCH 'rt:srv:*' COUNT 100; allow PUBLISH rt:ev '{}'
@@ -136,7 +136,7 @@ echo "== Metrics"
 names() { grep -ohE "$1" "${@:2}" | grep -oE 'rt_[a-z_]+' | sort -u; }
 names 'metrics::(counter|gauge|histogram)!\("rt_[a-z_]+"' -r "$ROOT/server/src" > "$TMP/server"
 names '`rt_[a-z_]+`' "$ROOT/docs/operations.md" > "$TMP/readme"
-names 'rt_[a-z_]+' "$EX/grafana-dashboard.json" "$EX/prometheus-rules.yml" > "$TMP/used"
+names 'rt_[a-z_]+' "$EX/grafana-dashboard.json" "$EX/prometheus-rules.yml" | sed -E 's/_(bucket|sum|count)$//' | sort -u > "$TMP/used"
 check "docs/operations.md lists every metric of the server" diff "$TMP/server" "$TMP/readme"
 check "dashboard and alerts use the server's metrics only" sh -c "comm -13 '$TMP/server' '$TMP/used' | (! grep .)"
 

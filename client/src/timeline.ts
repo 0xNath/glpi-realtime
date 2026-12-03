@@ -1,5 +1,5 @@
 import { own, register } from "./i18n.ts";
-import { draftKey, isDraftKind, SharedDrafts } from "./drafts.ts";
+import { type DraftClient, draftKey, isDraftKind, SharedDrafts } from "./drafts.ts";
 import { h, icon } from "./dom.ts";
 import { noun } from "./updates.ts";
 import { look } from "./presence.ts";
@@ -195,26 +195,12 @@ export function syncTimeline(
   return res;
 }
 
-const STYLE = `
-.glpi-rt-composing .timeline-content { border-style:dashed; opacity:.85; }
-.glpi-rt-composing .glpi-rt-muted { color:var(--tblr-body-color, #1d273b); font-style:italic; }
-.glpi-rt-composing .glpi-rt-dots::after { content:"…"; animation:glpi-rt-dots 1.2s steps(4) infinite; display:inline-block; width:1.2em; overflow:hidden; vertical-align:bottom; }
-@keyframes glpi-rt-dots { 0% { width:0 } 100% { width:1.2em } }
-.glpi-rt-composing .glpi-rt-avatar { width:2.5rem; height:2.5rem; border-radius:50%; display:inline-flex; align-items:center; justify-content:center;
-  font-weight:600; background-size:cover; background-position:center; }
-.timeline-item.glpi-rt-new { animation:glpi-rt-new 2.5s ease-out; }
-@keyframes glpi-rt-new { 0% { box-shadow:0 0 0 3px var(--tblr-primary, #206bc4); border-radius:6px; } 100% { box-shadow:none; } }
-.glpi-rt-solution-note { font-size:.8rem; color:var(--tblr-warning, #f59f00); margin:.25rem 0; }
-`;
-
-export interface TimelineClient {
-  conn: string | null;
+export interface TimelineClient extends DraftClient {
   user: { id: number; name: string } | null;
   lockTtl: number;
   lock(room: string, force?: boolean, scope?: "fields" | "solution", reason?: "solution" | "pending"): void;
   unlock(room: string, scope?: "fields" | "solution"): void;
   compose(room: string, kind: string | null): void;
-  on(type: string, h: (msg: any) => void): () => void;
 }
 
 export class LiveTimeline {
@@ -245,13 +231,10 @@ export class LiveTimeline {
     this.room = room;
     this.t = TEXT[langOf(lang)];
     this.it = noun(itemtypeOf(room), langOf(lang)).this;
-    this.drafts = new SharedDrafts(doc, client as any, room, lang);
+    this.drafts = new SharedDrafts(doc, client, room, lang);
     // "Put on hold" changes the status like a solution: the fields must be free.
     doc.addEventListener("change", (e) => this.onPending(e.target as Element), true);
     this.drafts.onChange = () => this.renderComposing();
-    const style = doc.createElement("style");
-    style.textContent = STYLE;
-    doc.head.appendChild(style);
 
     // Bootstrap's collapse events bubble: GLPI's answer blocks open and close.
     doc.addEventListener("shown.bs.collapse", (e) => this.onAnswer(e.target as Element, true));
@@ -553,7 +536,7 @@ export class LiveTimeline {
     if (!resp?.ok) return null;
     const remote = new DOMParser().parseFromString(await resp.text(), "text/html").querySelector(SEL.timeline);
     if (!remote) return null;
-    const $ = (globalThis as any).jQuery;
+    const $ = globalThis.jQuery;
     const res = syncTimeline(timeline, remote, changed, (html, where) => {
       // jQuery runs the inline scripts GLPI puts in timeline items (rich text, tooltips).
       if ($) {

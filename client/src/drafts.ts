@@ -1,7 +1,9 @@
 import { own, register } from "./i18n.ts";
 import { h, icon } from "./dom.ts";
-import type { Holder } from "./protocol.ts";
+import type { ClientMsg, DraftKind, Holder, ServerMsg, ServerMsgOf } from "./protocol.ts";
 import { SEL } from "./glpi.ts";
+
+export type { DraftKind };
 
 /**
  * Shared answer drafts (v2): multiple simultaneous drafts per item and kind
@@ -18,8 +20,6 @@ import { SEL } from "./glpi.ts";
  *   or released the draft.
  * - Own drafts from before a reload or another tab show "Resume your draft" / "Discard".
  */
-
-export type DraftKind = "followup" | "task" | "solution";
 
 /** GLPI answer blocks (`#new-{Class}-block`) whose drafts are shared. */
 export const DRAFT_BLOCKS: Record<string, DraftKind> = {
@@ -294,8 +294,8 @@ export function captureMeta(block: Element): Record<string, string> {
  */
 export function restoreMeta(block: Element, meta?: Record<string, string>): void {
   if (!meta || typeof meta !== "object") return;
-  const $ = (globalThis as any).jQuery;
-  const Ev = block.ownerDocument?.defaultView?.Event ?? (globalThis as any).window?.Event ?? globalThis.Event;
+  const $ = globalThis.jQuery;
+  const Ev = block.ownerDocument?.defaultView?.Event ?? globalThis.Event;
 
   for (const el of Array.from(block.querySelectorAll("input, select, textarea"))) {
     const ctrl = isMetaControl(el);
@@ -599,24 +599,11 @@ const TEXT = register("drafts", {
   },
 });
 
-const STYLE = `
-.glpi-rt-draft-view { margin-top:.5rem; }
-.glpi-rt-draft-view iframe { width:100%; height:12rem; border:1px solid var(--tblr-border-color, #e6e7e9); border-radius:4px; background:#fff; }
-.glpi-rt-draft-actions { display:flex; gap:.4rem; margin-top:.4rem; flex-wrap:wrap; }
-.glpi-rt-draft-note { font-size:.8rem; color:var(--tblr-warning, #f59f00); margin:.25rem 0; }
-.glpi-rt-draft-bar { display:flex; justify-content:flex-end; gap:.4rem; margin-bottom:.4rem; }
-.glpi-rt-draft-request, .glpi-rt-draft-local { display:flex; align-items:center; justify-content:space-between; gap:.5rem; flex-wrap:wrap;
-  font-size:.85rem; padding:.4rem .6rem; margin-bottom:.4rem; border-radius:4px;
-  border:1px solid var(--tblr-border-color, #e6e7e9); background:var(--tblr-bg-surface-secondary, #f8fafc); }
-.glpi-rt-draft-request-actions, .glpi-rt-draft-local-actions { display:flex; gap:.35rem; }
-.glpi-rt-draft-own .timeline-content { border-color:var(--tblr-primary, #206bc4); }
-`;
-
 export interface DraftClient {
   conn: string | null;
   user: { id: number } | null;
-  send(msg: any): number;
-  on(type: string, h: (msg: any) => void): () => void;
+  send(msg: ClientMsg): number;
+  on<K extends ServerMsg["t"]>(type: K, h: (msg: ServerMsgOf<K>) => void): () => void;
 }
 
 export interface Editor {
@@ -634,12 +621,12 @@ export interface SharedDraftsOptions {
  * The TinyMCE editor of an answer block. Looks at least once (timeout 0: right now), then
  * every 200 ms until `timeoutMs`, since GLPI loads the form and starts TinyMCE late.
  */
-export async function findEditor(block: Element, timeoutMs: number, tm: any = (globalThis as any).tinymce): Promise<Editor | null> {
+export async function findEditor(block: Element, timeoutMs: number, tm: TinyMceGlobal | undefined = globalThis.tinymce): Promise<Editor | null> {
   const started = Date.now();
   for (;;) {
     const area = block.querySelector<HTMLTextAreaElement>("textarea[name='content']");
-    const ed = area?.id ? (tm ?? (globalThis as any).tinymce)?.get?.(area.id) : null;
-    if (ed && ed.initialized !== false) return ed as Editor;
+    const ed = area?.id ? (tm ?? globalThis.tinymce)?.get?.(area.id) : null;
+    if (ed && ed.initialized !== false) return ed;
     if (Date.now() - started >= timeoutMs) return null;
     await new Promise((r) => setTimeout(r, 200));
   }
@@ -679,9 +666,6 @@ export class SharedDrafts {
     this.lang = lang.slice(0, 2).toLowerCase() === "fr" ? "fr" : "en";
     this.storage = opts.storage !== undefined ? opts.storage : defaultStorage();
     this.now = opts.now ?? (() => Date.now());
-    const style = doc.createElement("style");
-    style.textContent = STYLE;
-    doc.head.appendChild(style);
 
     doc.addEventListener("shown.bs.collapse", (e) => void this.opened(e.target as Element));
     doc.addEventListener("hidden.bs.collapse", (e) => {
@@ -740,9 +724,10 @@ export class SharedDrafts {
 
     client.on("draft", (m) => {
       if (m.room !== room || !isDraftKind(m.kind) || !isValidDraftId(m.draft_id)) return;
-      const key = draftKey(m.kind, m.draft_id);
+      const kind = m.kind;
+      const key = draftKey(kind, m.draft_id);
       if (m.draft?.writer?.conn && m.draft.writer.conn === client.conn) {
-        void this.continueWith(m.kind, m.draft_id, m.draft.html, !!m.draft.private, m.draft.meta);
+        void this.continueWith(kind, m.draft_id, m.draft.html, !!m.draft.private, m.draft.meta);
         return;
       }
       const frame = this.frames.get(key);
@@ -754,7 +739,7 @@ export class SharedDrafts {
         const hasDraftImgs = draftImageIds(html).length > 0;
         if (hasDocImgs || hasDraftImgs) {
           void (async () => {
-            let full = hasDraftImgs ? await this.resolveDraftImages(m.kind, m.draft_id, html) : html;
+            let full = hasDraftImgs ? await this.resolveDraftImages(kind, m.draft_id, html) : html;
             if (hasDocImgs) full = await inlineImages(full, this.images);
             if (this.frames.get(key) === frame && full !== html) frame.srcdoc = frameDoc(full);
           })();
@@ -797,7 +782,7 @@ export class SharedDrafts {
       const key = m.id !== undefined ? this.pending.get(m.id) : undefined;
       const w = this.writing;
       if (!key || !w || draftKey(w.kind, w.draftId) !== key) return;
-      this.pending.delete(m.id);
+      if (m.id !== undefined) this.pending.delete(m.id);
       if (m.code === "locked") {
         w.shared = false;
         this.incomingRequests.clear();
@@ -1013,13 +998,9 @@ export class SharedDrafts {
     const w = this.writing;
     if (!w?.shared) return;
     clearTimeout(w.timer);
-    const msg: Record<string, unknown> = {
-      t: "draft_handoff",
-      room: this.room,
-      kind: w.kind,
-      draft_id: w.draftId,
-    };
-    if (toConn) msg.to_conn = toConn;
+    const msg: ClientMsg = toConn
+      ? { t: "draft_handoff", room: this.room, kind: w.kind, draft_id: w.draftId, to_conn: toConn }
+      : { t: "draft_handoff", room: this.room, kind: w.kind, draft_id: w.draftId };
     this.client.send(msg);
     w.shared = false;
     this.incomingRequests.clear();
@@ -1112,7 +1093,8 @@ export class SharedDrafts {
         const timer = setTimeout(() => {
           if (this.imageRequests.delete(reqId)) resolve(null);
         }, 10_000);
-        if (typeof (timer as any).unref === "function") (timer as any).unref();
+        const handle = timer as unknown as { unref?: () => void };
+        if (typeof handle.unref === "function") handle.unref();
         this.imageRequests.set(reqId, (img) => {
           clearTimeout(timer);
           resolve(img);
@@ -1212,7 +1194,7 @@ export class SharedDrafts {
     }
     this.renderWriterBar(block);
 
-    const bs = (globalThis as any).bootstrap;
+    const bs = globalThis.bootstrap;
     bs?.Collapse?.getOrCreateInstance?.(block, { toggle: false })?.show?.();
     const [ed, resolvedHtml] = await Promise.all([
       this.editorIn(block),

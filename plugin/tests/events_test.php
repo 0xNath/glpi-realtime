@@ -97,9 +97,23 @@ check($b['events'][0]['vis'] === ['right' => 'task', 'private' => true, 'uids' =
 Events::onAdd(new ITILSolution(['id' => 50, 'itemtype' => 'Ticket', 'items_id' => 5]));
 check(take('Ticket:5')['events'][0]['kind'] === 'solution.add', 'solution');
 Group_User::$members = [9 => [21, 22]];
-Events::onAdd(new TicketValidation(['id' => 60, 'tickets_id' => 5, 'itemtype_target' => 'Group', 'items_id_target' => 9]));
+Events::onAdd(new TicketValidation(['id' => 60, 'tickets_id' => 5, 'users_id' => 7, 'itemtype_target' => 'Group', 'items_id_target' => 9]));
 $b = take('Ticket:5');
-check($b['events'][0]['kind'] === 'validation.add', 'validation request');
+check($b['events'][0] === [
+    'kind' => 'validation.add',
+    'item' => ['type' => 'TicketValidation', 'id' => 60],
+    'vis'  => ['right' => 'validation', 'uids' => [7], 'groups' => [9]],
+], 'validation request to a group carries requester and target group visibility');
+Events::onUpdate(new TicketValidation(['id' => 62, 'tickets_id' => 5, 'users_id' => 7, 'users_id_validate' => 21, 'itemtype_target' => 'User', 'items_id_target' => 21]));
+$b = take('Ticket:5');
+check($b['events'][0] === [
+    'kind' => 'validation.update',
+    'item' => ['type' => 'TicketValidation', 'id' => 62],
+    'vis'  => ['right' => 'validation', 'uids' => [7, 21]],
+], 'validation for a user carries requester and validator uids');
+Events::onAdd(new ChangeValidation(['id' => 63, 'changes_id' => 8, 'users_id' => 7, 'users_id_validate' => 15]));
+$b = take('Change:8');
+check($b['events'][0]['vis'] === ['right' => 'validation', 'uids' => [7, 15]], 'change validation carries visibility');
 
 // --- Documents --------------------------------------------------------------------------
 Events::onAdd(new Document_Item(['id' => 70, 'itemtype' => 'Ticket', 'items_id' => 5, 'documents_id' => 3]));

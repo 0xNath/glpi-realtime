@@ -88,15 +88,6 @@ function startInbox(client: RealtimeClient, rootDoc: string): void {
   });
 }
 
-/** Users who asked their system for less motion get no animation from us. */
-function reducedMotion(): void {
-  const style = document.createElement("style");
-  style.textContent = `@media (prefers-reduced-motion: reduce) {
-  [class*="glpi-rt-"], [class*="glpi-rt-"] *, .timeline-item.glpi-rt-new { animation: none !important; transition: none !important; }
-}`;
-  document.head.appendChild(style);
-}
-
 /**
  * The web server's location to the server: the plugin setting `ws_path`, which the plugin
  * writes in every page's head (and as the session cookie's Path). "/ws" without it.
@@ -108,10 +99,9 @@ export function wsPath(doc: Document): string {
 
 function boot(): void {
   if (window.glpiRealtime || !("WebSocket" in window)) return;
-  reducedMotion();
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   const debug = localStorage?.getItem?.("glpi-realtime-debug") === "1" ? console.debug.bind(console) : undefined;
-  const rootDoc: string = (window as any).CFG_GLPI?.root_doc ?? "";
+  const rootDoc: string = window.CFG_GLPI?.root_doc ?? "";
   const client = new RealtimeClient({
     url: `${scheme}//${location.host}${wsPath(document)}`,
     ...(debug ? { debug } : {}),
@@ -278,7 +268,7 @@ function boot(): void {
 export async function start(): Promise<void> {
   const lang = document.documentElement.lang || navigator.language || "en";
   if (needsCatalog(lang)) {
-    const root: string = (window as any).CFG_GLPI?.root_doc ?? "";
+    const root: string = window.CFG_GLPI?.root_doc ?? "";
     try {
       const resp = await fetch(`${root}/plugins/realtime/ajax/i18n.php`, { credentials: "same-origin" });
       if (resp.ok) applyCatalog(await resp.json());

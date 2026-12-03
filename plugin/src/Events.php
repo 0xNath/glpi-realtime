@@ -199,7 +199,23 @@ final class Events
 
         if (isset(self::VALIDATIONS[$class])) {
             [$parent, $fk] = self::VALIDATIONS[$class];
-            self::event(self::itilRoom($parent, (int) ($f[$fk] ?? 0)), ['kind' => 'validation.' . $sub, 'item' => ['type' => $class, 'id' => $id]]);
+            $isGroup = ($f['itemtype_target'] ?? 'User') === 'Group';
+            $target = $f['items_id_target'] ?? 0;
+            $vis = [
+                'right' => 'validation',
+                'uids'  => self::ids([$f['users_id'] ?? 0, $f['users_id_validate'] ?? 0, $isGroup ? 0 : $target]),
+            ];
+            if ($isGroup) {
+                $groups = self::ids([$target]);
+                if ($groups !== []) {
+                    $vis['groups'] = $groups;
+                }
+            }
+            self::event(self::itilRoom($parent, (int) ($f[$fk] ?? 0)), [
+                'kind' => 'validation.' . $sub,
+                'item' => ['type' => $class, 'id' => $id],
+                'vis'  => $vis,
+            ]);
             return;
         }
 

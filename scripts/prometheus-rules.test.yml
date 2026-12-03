@@ -94,3 +94,26 @@ tests:
             exp_annotations:
               summary: "glpi-realtime on rt1 lost messages from Valkey"
               description: "It fell behind a burst; browsers were told to refresh. If this recurs, raise [valkey] pubsub_buffer in config.toml."
+
+  - name: Valkey commands slow
+    interval: 1m
+    input_series:
+      # rt1: most commands fall in the 0.25s bucket (p99 > 0.1s). rt2: all under 0.01s.
+      - { series: 'rt_valkey_duration_seconds_bucket{instance="rt1",op="session",le="0.01"}', values: "0+1x30" }
+      - { series: 'rt_valkey_duration_seconds_bucket{instance="rt1",op="session",le="0.1"}', values: "0+2x30" }
+      - { series: 'rt_valkey_duration_seconds_bucket{instance="rt1",op="session",le="0.25"}', values: "0+10x30" }
+      - { series: 'rt_valkey_duration_seconds_bucket{instance="rt1",op="session",le="+Inf"}', values: "0+10x30" }
+      - { series: 'rt_valkey_duration_seconds_count{instance="rt1",op="session"}', values: "0+10x30" }
+      - { series: 'rt_valkey_duration_seconds_bucket{instance="rt2",op="session",le="0.01"}', values: "0+10x30" }
+      - { series: 'rt_valkey_duration_seconds_bucket{instance="rt2",op="session",le="0.1"}', values: "0+10x30" }
+      - { series: 'rt_valkey_duration_seconds_bucket{instance="rt2",op="session",le="+Inf"}', values: "0+10x30" }
+      - { series: 'rt_valkey_duration_seconds_count{instance="rt2",op="session"}', values: "0+10x30" }
+    alert_rule_test:
+      - { eval_time: 4m, alertname: GlpiRealtimeValkeySlow, exp_alerts: [] }
+      - eval_time: 12m
+        alertname: GlpiRealtimeValkeySlow
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: rt1 }
+            exp_annotations:
+              summary: "Valkey commands from glpi-realtime on rt1 are slow"
+              description: "p99 Valkey command latency has been above 100 ms for 5 minutes. Check Valkey load, memory and network."

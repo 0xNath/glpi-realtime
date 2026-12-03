@@ -56,6 +56,7 @@ const SERVER_SAMPLES: ServerMsg[] = [
     private: false,
     updated: 1_700_000_001,
     away: false,
+    rev: 1,
   },
   {
     v: 1,
