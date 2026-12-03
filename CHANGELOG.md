@@ -13,9 +13,12 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
-- Browser client styles are now served from `plugin/public/realtime.css` (registered via
-  `Hooks::ADD_CSS`) instead of injected inline `<style>` tags, compatible with strict
-  Content-Security-Policy (`style-src 'self'`).
+- Docs: multi-instance and high-availability guidance in `docs/operations.md` (load
+  balancing without sticky sessions, per-instance limits and metrics, Sentinel failover
+  via a single primary endpoint, why Cluster is not supported), and a hardened
+  `deploy/examples/valkey-compose.yaml` example (referenced from `docs/install.md`) for
+  running Valkey 9.0 on a local unix socket on hosts whose distribution ships an older
+  Redis.
 - Recovery AJAX calls to GLPI after a server or Valkey restart (`resync` / reconnection
   bell reloads on `ajax/inbox.php`, `regrant` on `ajax/grant.php`, session refreshes on
   `ajax/session.php`) are spread with bounded random jitter (up to 5 s for the bell, up
@@ -44,6 +47,9 @@ other changes are to the examples, for new installs: compare yours with them.
   installation (its configuration, unit and binary stay; the installation says so), and
   `deploy/install.sh` leaves a packaged server to its package (new setting `SERVER`,
   `auto` by default). docs/install.md, "With packages".
+- Browser client styles are now served from `plugin/public/realtime.css` (registered via
+  `Hooks::ADD_CSS`) instead of injected inline `<style>` tags, compatible with strict
+  Content-Security-Policy (`style-src 'self'`).
 - When a GLPI version changes its pages, the features that depend on them turn
   themselves off instead of misbehaving, and the plugin's checks say so: a new check,
   "GLPI's pages", lists what browsers did not find (which feature, what, on which page and
