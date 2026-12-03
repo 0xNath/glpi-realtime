@@ -472,51 +472,92 @@ final class Health
             )];
         }
 
-        $out = [];
-        $count = count($statuses);
         $conns = array_sum(array_map(static fn($s) => (int) ($s['connections'] ?? 0), $statuses));
-        $out[] = self::check('server', $label, self::OK, sprintf(__('Instances: %d, connections: %d.', 'realtime'), $count, $conns));
+        return [
+            self::check('server', $label, self::OK, sprintf(__('Instances: %d, connections: %d.', 'realtime'), count($statuses), $conns)),
+            self::serverVersion($statuses),
+            self::cookie($statuses),
+            self::allowedOrigin($statuses),
+            self::itemtypes($statuses),
+            self::keyspace($statuses[0]),
+        ];
+    }
 
+    /**
+     * @param non-empty-list<array<string, mixed>> $statuses
+     * @return Check
+     */
+    private static function serverVersion(array $statuses): array
+    {
+        $label = __('Server version', 'realtime');
         $plugin = self::$version ?? (defined('PLUGIN_REALTIME_VERSION') ? PLUGIN_REALTIME_VERSION : '');
         $versions = array_values(array_unique(array_map(static fn($s) => (string) ($s['version'] ?? '?'), $statuses)));
-        $out[] = $versions === [$plugin]
-            ? self::check('server_version', __('Server version', 'realtime'), self::OK, $plugin)
-            : self::check(
-                'server_version',
-                __('Server version', 'realtime'),
-                self::WARNING,
-                sprintf(__('Plugin %s, server %s.', 'realtime'), $plugin, implode(', ', $versions)),
-                __('Install the same version of both: deploy/install.sh installs the binary and the plugin together.', 'realtime')
-            );
+        if ($versions === [$plugin]) {
+            return self::check('server_version', $label, self::OK, $plugin);
+        }
+        return self::check(
+            'server_version',
+            $label,
+            self::WARNING,
+            sprintf(__('Plugin %s, server %s.', 'realtime'), $plugin, implode(', ', $versions)),
+            __('Install the same version of both: deploy/install.sh installs the binary and the plugin together.', 'realtime')
+        );
+    }
 
+    /**
+     * @param non-empty-list<array<string, mixed>> $statuses
+     * @return Check
+     */
+    private static function cookie(array $statuses): array
+    {
+        $label = __('Session cookie name', 'realtime');
         $cookie = Settings::get('cookie_name');
         $bad = array_values(array_filter($statuses, static fn($s) => ($s['cookie_name'] ?? '') !== $cookie));
-        $out[] = $bad === []
-            ? self::check('cookie', __('Session cookie name', 'realtime'), self::OK, $cookie)
-            : self::check(
-                'cookie',
-                __('Session cookie name', 'realtime'),
-                self::ERROR,
-                sprintf(__('The plugin sets "%s", the server reads "%s": every connection is refused (401).', 'realtime'), $cookie, (string) $bad[0]['cookie_name']),
-                __('Use the same name: [security] cookie_name in config.toml, plugin setting cookie_name.', 'realtime')
-            );
+        if ($bad === []) {
+            return self::check('cookie', $label, self::OK, $cookie);
+        }
+        return self::check(
+            'cookie',
+            $label,
+            self::ERROR,
+            sprintf(__('The plugin sets "%s", the server reads "%s": every connection is refused (401).', 'realtime'), $cookie, (string) $bad[0]['cookie_name']),
+            __('Use the same name: [security] cookie_name in config.toml, plugin setting cookie_name.', 'realtime')
+        );
+    }
 
+    /**
+     * @param non-empty-list<array<string, mixed>> $statuses
+     * @return Check
+     */
+    private static function allowedOrigin(array $statuses): array
+    {
+        $label = __('Allowed origin', 'realtime');
         $origin = self::browserOrigin();
         $bad = array_values(array_filter($statuses, static function ($s) use ($origin) {
             $allowed = array_map(static fn($o) => strtolower(rtrim((string) $o, '/')), (array) ($s['allowed_origins'] ?? []));
             return !in_array($origin, $allowed, true);
         }));
-        $out[] = $bad === []
-            ? self::check('origin', __('Allowed origin', 'realtime'), self::OK, $origin)
-            : self::check(
-                'origin',
-                __('Allowed origin', 'realtime'),
-                self::ERROR,
-                sprintf(__('Browsers open the WebSocket from %s, the server only accepts %s: every connection is refused (403).', 'realtime'), $origin, implode(', ', (array) ($bad[0]['allowed_origins'] ?? [])) ?: '—'),
-                sprintf(__('Add "%s" to [security] allowed_origins in config.toml, then restart the server.', 'realtime'), $origin)
-            );
+        if ($bad === []) {
+            return self::check('origin', $label, self::OK, $origin);
+        }
+        return self::check(
+            'origin',
+            $label,
+            self::ERROR,
+            sprintf(__('Browsers open the WebSocket from %s, the server only accepts %s: every connection is refused (403).', 'realtime'), $origin, implode(', ', (array) ($bad[0]['allowed_origins'] ?? [])) ?: '—'),
+            sprintf(__('Add "%s" to [security] allowed_origins in config.toml, then restart the server.', 'realtime'), $origin)
+        );
+    }
 
-        // The server follows GLPI's list unless config.toml restricts it (allowed_itemtypes).
+    /**
+     * The server follows GLPI's list unless config.toml restricts it (allowed_itemtypes).
+     *
+     * @param non-empty-list<array<string, mixed>> $statuses
+     * @return Check
+     */
+    private static function itemtypes(array $statuses): array
+    {
+        $label = __('Item types', 'realtime');
         $enabled = Settings::enabledItemtypes();
         $missing = [];
         foreach ($statuses as $s) {
@@ -526,40 +567,51 @@ final class Health
             }
         }
         $missing = array_values(array_unique($missing));
-        // Types of the default list this install does not have (upgrades keep their list).
-        $available = array_values(array_diff(json_decode(Settings::DEFAULTS['enabled_itemtypes'], true), $enabled));
         if ($missing !== []) {
-            $out[] = self::check(
+            return self::check(
                 'itemtypes',
-                __('Item types', 'realtime'),
+                $label,
                 self::WARNING,
                 sprintf(__('Enabled in GLPI but refused by the server: %s.', 'realtime'), implode(', ', $missing)),
                 __('Remove allowed_itemtypes from [security] in config.toml (the server then follows GLPI\'s list), or add them to it; then restart the server.', 'realtime')
             );
-        } elseif ($available !== []) {
-            $out[] = self::check(
+        }
+        // Types of the default list this install does not have (upgrades keep their list).
+        $available = array_values(array_diff(json_decode(Settings::DEFAULTS['enabled_itemtypes'], true), $enabled));
+        if ($available !== []) {
+            return self::check(
                 'itemtypes',
-                __('Item types', 'realtime'),
+                $label,
                 self::INFO,
                 sprintf(__('Enabled: %s. Also available (presence and a single editor of their form): %s.', 'realtime'), implode(', ', $enabled), implode(', ', $available)),
                 __('Enable them in the plugin\'s settings (Setup > Plugins > Realtime, "Item types").', 'realtime')
             );
-        } else {
-            $out[] = self::check('itemtypes', __('Item types', 'realtime'), self::OK, implode(', ', $enabled));
         }
-
-        $s = $statuses[0];
-        if (empty($s['keyspace_events'])) {
-            $out[] = self::check('keyspace', __('Instant logout', 'realtime'), self::INFO, __('Off ([revocation] keyspace_events = false): a closed GLPI session is noticed within 15 s.', 'realtime'), __('For instant revocation: notify-keyspace-events Kgx in valkey.conf, and keyspace_events = true in config.toml.', 'realtime'));
-        } elseif (($s['keyspace_config'] ?? '') === 'ok') {
-            $out[] = self::check('keyspace', __('Instant logout', 'realtime'), self::OK, __('Keyspace notifications are on.', 'realtime'));
-        } elseif (str_starts_with((string) ($s['keyspace_config'] ?? ''), 'missing')) {
-            $out[] = self::check('keyspace', __('Instant logout', 'realtime'), self::WARNING, sprintf(__('Valkey\'s notify-keyspace-events is %s: logouts are only noticed within 15 s.', 'realtime'), substr((string) $s['keyspace_config'], 8)), __('Set "notify-keyspace-events Kgx" in valkey.conf (or CONFIG SET notify-keyspace-events Kgx) and restart Valkey.', 'realtime'));
-        } else {
-            $out[] = self::check('keyspace', __('Instant logout', 'realtime'), self::INFO, __('Cannot be verified: Valkey refuses CONFIG GET to the server (ACL). Make sure notify-keyspace-events contains K, g and x.', 'realtime'));
-        }
-        return $out;
+        return self::check('itemtypes', $label, self::OK, implode(', ', $enabled));
     }
+
+    /**
+     * Instant revocation, as one instance's status reports it.
+     *
+     * @param array<string, mixed> $s
+     * @return Check
+     */
+    private static function keyspace(array $s): array
+    {
+        $label = __('Instant logout', 'realtime');
+        $config = (string) ($s['keyspace_config'] ?? '');
+        if (empty($s['keyspace_events'])) {
+            return self::check('keyspace', $label, self::INFO, __('Off ([revocation] keyspace_events = false): a closed GLPI session is noticed within 15 s.', 'realtime'), __('For instant revocation: notify-keyspace-events Kgx in valkey.conf, and keyspace_events = true in config.toml.', 'realtime'));
+        }
+        if ($config === 'ok') {
+            return self::check('keyspace', $label, self::OK, __('Keyspace notifications are on.', 'realtime'));
+        }
+        if (str_starts_with($config, 'missing')) {
+            return self::check('keyspace', $label, self::WARNING, sprintf(__('Valkey\'s notify-keyspace-events is %s: logouts are only noticed within 15 s.', 'realtime'), substr($config, 8)), __('Set "notify-keyspace-events Kgx" in valkey.conf (or CONFIG SET notify-keyspace-events Kgx) and restart Valkey.', 'realtime'));
+        }
+        return self::check('keyspace', $label, self::INFO, __('Cannot be verified: Valkey refuses CONFIG GET to the server (ACL). Make sure notify-keyspace-events contains K, g and x.', 'realtime'));
+    }
+
     // ------------------------------------------------------------------ web server
 
     /** @return array{0: int, 1: string} HTTP status (0: no answer) and body, or the error */

@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::avatar::{Anon, Avatar};
 use crate::config::Config;
-use crate::events::{Delivery, Hub};
+use crate::events::Hub;
 use crate::presence::{Entry, now};
 use crate::protocol::{self, Room, ServerMsg};
 use crate::store::{Listener, Received, Store};
@@ -290,7 +290,7 @@ impl Locks {
             },
             None,
         );
-        self.hub.broadcast(room, Delivery::Text(text));
+        self.hub.broadcast(room, &text);
     }
 
     /// The state of one scope, for a reply or a connection that just joined.
