@@ -54,3 +54,11 @@ test("GLPI images of a followed draft are inlined, nothing else", async () => {
   const notImage = (async () => ({ ok: true, blob: async () => new Blob(["<html>"], { type: "text/html" }) })) as unknown as typeof fetch;
   assert.ok((await inlineImages(html, new Map(), notImage)).includes('src="/front/document.send.php'), "not an image: left as is");
 });
+
+test("a followed draft cannot make the follower's session request other GLPI pages", async () => {
+  const { imageSources } = await import("../src/drafts.ts");
+  // The writer chooses the HTML; the follower's page fetches its images with its own
+  // cookies: only GLPI's document endpoint, never a page with side effects (logout...).
+  const html = `<img src="/front/logout.php"><img src="/ajax/whatever.php?x=1"><img src="/front/document.send.php/../logout.php"><img src="/glpi/front/document.send.php?docid=4">`;
+  assert.deepEqual(imageSources(html), ["/glpi/front/document.send.php?docid=4"]);
+});

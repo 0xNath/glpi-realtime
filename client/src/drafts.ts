@@ -55,12 +55,19 @@ export function frameDoc(html: string): string {
   );
 }
 
+/**
+ * GLPI's document endpoint (under GLPI's root path, whatever it is). The draft's HTML is
+ * chosen by its writer and the follower's page fetches these with its own session: no
+ * other GLPI page may be requested that way (logout, actions on GET).
+ */
+const DOCUMENT_SRC = /^\/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*\/)*front\/document\.send\.php\?[A-Za-z0-9/._~?=&%+-]*$/;
+
 /** Same-origin image sources of a draft (documents uploaded to GLPI). */
 export function imageSources(html: string): string[] {
   const out = new Set<string>();
   for (const [, raw = ""] of html.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) {
     const src = raw.replace(/&amp;/g, "&");
-    if (/^\/(?!\/)[A-Za-z0-9/._~?=&%+-]*$/.test(src)) out.add(src);
+    if (DOCUMENT_SRC.test(src)) out.add(src);
   }
   return [...out];
 }

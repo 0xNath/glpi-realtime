@@ -26,6 +26,9 @@ Nothing to edit.
 - Bell: a ticket, change or problem put in the trash by an update that also removes
   actors (one API call, for instance) now leaves every bell; only the removed actors'
   notifications about it went.
+- Shared drafts: a followed draft's pictures are fetched only from GLPI's document
+  endpoint (`front/document.send.php`); other same-origin addresses in a draft's HTML are
+  no longer requested with the follower's session.
 - Plugin: "Valkey unavailable" is logged again (`files/_log/realtime.log`) where APCu is
   installed but disabled, as in the CLI by default (GLPI's cron, the console): the
   once-a-minute throttle took the disabled cache for "already logged".
