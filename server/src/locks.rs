@@ -157,7 +157,10 @@ impl Locks {
     pub async fn holder(&self, room: &Room, scope: Scope) -> Result<Option<Holder>, LockError> {
         let raw: Option<String> = self
             .store
-            .with(|c| async move { c.get(self.key(room, scope)).await })
+            .with(
+                "lock",
+                |c| async move { c.get(self.key(room, scope)).await },
+            )
             .await
             .map_err(|_| LockError::Unavailable)?;
         Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
@@ -177,7 +180,7 @@ impl Locks {
         let json = serde_json::to_string(&me).expect("holder serializes");
         let cur: String = self
             .store
-            .with(|c| async move {
+            .with("lock", |c| async move {
                 c.eval(
                     ACQUIRE,
                     self.key(room, scope),
@@ -219,7 +222,7 @@ impl Locks {
     pub async fn release(&self, room: &Room, scope: Scope, conn: &str) {
         let res: Result<i64, _> = self
             .store
-            .with(|c| async move {
+            .with("lock", |c| async move {
                 c.eval(RELEASE, self.key(room, scope), vec![conn.to_string()])
                     .await
             })

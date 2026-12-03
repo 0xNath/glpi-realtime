@@ -136,7 +136,7 @@ echo "== Metrics"
 names() { grep -ohE "$1" "${@:2}" | grep -oE 'rt_[a-z_]+' | sort -u; }
 names 'metrics::(counter|gauge|histogram)!\("rt_[a-z_]+"' -r "$ROOT/server/src" > "$TMP/server"
 names '`rt_[a-z_]+`' "$ROOT/docs/operations.md" > "$TMP/readme"
-names 'rt_[a-z_]+' "$EX/grafana-dashboard.json" "$EX/prometheus-rules.yml" > "$TMP/used"
+names 'rt_[a-z_]+' "$EX/grafana-dashboard.json" "$EX/prometheus-rules.yml" | sed -E 's/_(bucket|sum|count)$//' | sort -u > "$TMP/used"
 check "docs/operations.md lists every metric of the server" diff "$TMP/server" "$TMP/readme"
 check "dashboard and alerts use the server's metrics only" sh -c "comm -13 '$TMP/server' '$TMP/used' | (! grep .)"
 

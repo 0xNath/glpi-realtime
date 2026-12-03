@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use clap::Parser;
 use glpi_realtime::config::Config;
 use glpi_realtime::server;
-use metrics_exporter_prometheus::PrometheusBuilder;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -47,7 +46,7 @@ async fn main() -> anyhow::Result<()> {
         fmt.init();
     }
 
-    let metrics = PrometheusBuilder::new().install_recorder()?;
+    let metrics = server::prometheus_builder().install_recorder()?;
     server::start(cfg, Some(metrics))
         .await?
         .run_until(server::shutdown_signal())

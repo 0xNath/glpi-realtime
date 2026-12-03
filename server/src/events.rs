@@ -353,6 +353,7 @@ impl Hub {
 
     /// Fans a batch out to the local members of its room, then sends its notifications.
     pub fn dispatch(&self, room: Option<&Room>, batch: Batch) {
+        let start = std::time::Instant::now();
         let batch = Arc::new(batch);
         if let Some(room) = room
             && (!batch.events.is_empty() || batch.regrant)
@@ -366,6 +367,8 @@ impl Hub {
             let item = n.item.clone().or_else(|| room.map(Room::to_string));
             self.notify(item.unwrap_or_default(), &batch.by, n);
         }
+        metrics::histogram!("rt_event_fanout_duration_seconds")
+            .record(start.elapsed().as_secs_f64());
     }
 
     /// List pages: that the item changed, when anyone who may read it sees the change

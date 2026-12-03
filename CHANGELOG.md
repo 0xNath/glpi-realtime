@@ -31,6 +31,12 @@ other changes are to the examples, for new installs: compare yours with them.
 - `valkey.conf.example`: two ACL users allowed only the commands each side sends,
   `rt-glpi` (GLPI) and `rt-server`, and the default user off; the keyspace rule is the
   server's exact pattern. A test runs the server as `rt-server`.
+- Prometheus latency histograms (`rt_handshake_duration_seconds`,
+  `rt_valkey_duration_seconds`, `rt_event_fanout_duration_seconds`) with configured
+  buckets, a `GlpiRealtimeValkeySlow` example alert rule, an optional `[metrics] listen`
+  secondary HTTP listener serving only `/metrics` and `/health` (not `/ws`) for scraping
+  when `[listen]` uses a unix socket, and Dynatrace scraping documentation in
+  `docs/operations.md`.
 - `glpi-realtime.service` (and the packages' unit): also `ProcSubset=pid`, `PrivateIPC`,
   `RemoveIPC`, `SystemCallErrorNumber=EPERM` (a refused system call fails instead of
   killing the server), runtime directory `0711`; network limited to the loopback as
