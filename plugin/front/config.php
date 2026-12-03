@@ -143,6 +143,17 @@ echo $field('cookie_name', __('Session cookie name', 'realtime'), Settings::get(
 echo $field('ws_path', __('WebSocket path', 'realtime'), Settings::get('ws_path'), __('The web server\'s location to the server (/ws).', 'realtime'));
 echo '</div></div></fieldset>';
 
+echo '<fieldset class="mt-4"><legend class="h4">' . htmlescape(__('Shared drafts', 'realtime')) . '</legend>';
+echo '<div class="row"><div class="col-12 col-lg-6">';
+echo $field(
+    'draft_ttl_minutes',
+    __('Draft expiration (minutes)', 'realtime'),
+    Settings::get('draft_ttl_minutes'),
+    __('Delete shared drafts untouched for this many minutes via the "draftpurge" automatic action (5 to 43200, default 1440 = 24 hours). Set to 0 to disable and rely only on the server\'s Valkey TTL.', 'realtime'),
+    'number'
+);
+echo '</div></div></fieldset>';
+
 echo '</div><div class="card-footer text-end"><button type="submit" name="save_settings" value="1" class="btn btn-primary">'
     . '<i class="ti ti-device-floppy me-1" aria-hidden="true"></i>' . htmlescape(__('Save', 'realtime')) . '</button></div>';
 Html::closeForm();

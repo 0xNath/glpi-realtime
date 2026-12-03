@@ -21,6 +21,7 @@ Two places, which must agree where they overlap (Valkey, key prefix, cookie name
 | `key_prefix` | `rt:` | prefix of every Valkey key and channel; the server's `[valkey] key_prefix` |
 | `cookie_name` | `glpi_rt` | the WebSocket session cookie; the server's `[security] cookie_name` |
 | `ws_path` | `/ws` | the web server's location for WebSockets |
+| `draft_ttl_minutes` | `1440` (24 hours) | shared draft expiration enforced by the `draftpurge` automatic action (5 to 43200 minutes; `0` disables automatic cleanup and relies solely on the server's `[drafts] ttl_secs`) |
 | `valkey_timeout` | `0.05` | how long GLPI waits for Valkey on each call, in seconds; command line only |
 
 From the command line (scripts, `valkey_timeout`), as the user running GLPI:
