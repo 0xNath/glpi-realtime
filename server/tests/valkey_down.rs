@@ -31,7 +31,12 @@ async fn requests_fail_fast_while_valkey_is_down_then_work_again() {
         &vk,
         &tok,
         "Ticket:5",
-        &[("read", "1"), ("update", "1"), ("add_followup", "1")],
+        &[
+            ("read", "1"),
+            ("update", "1"),
+            ("add_followup", "1"),
+            ("see_private_followup", "1"),
+        ],
     )
     .await;
     let mut ws = connect(addr, Some(ORIGIN), Some(&tok)).await.unwrap();
@@ -98,7 +103,12 @@ async fn every_request_is_answered_during_the_outage() {
         &vk,
         &tok,
         "Ticket:5",
-        &[("read", "1"), ("update", "1"), ("add_followup", "1")],
+        &[
+            ("read", "1"),
+            ("update", "1"),
+            ("add_followup", "1"),
+            ("see_private_followup", "1"),
+        ],
     )
     .await;
     let mut ws = connect(addr, Some(ORIGIN), Some(&tok)).await.unwrap();

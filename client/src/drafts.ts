@@ -245,6 +245,9 @@ export class SharedDrafts {
       if (m.code === "locked") {
         this.writing.shared = false;
         this.note(this.writing.block, TEXT[this.lang].shared(this.infos.get(kind)?.writer?.name ?? "?"));
+      } else if (m.code === "forbidden") {
+        // Not shared: only those who may see private answers share theirs (the form works as usual).
+        this.writing.shared = false;
       } else if (m.code === "too_large") {
         this.note(this.writing.block, TEXT[this.lang].tooLarge);
       }

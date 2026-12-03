@@ -7,6 +7,12 @@ Server and plugin share one version number. Upgrades never change your configura
 
 Nothing to edit.
 
+- Shared drafts no longer reach requesters. A followup or task draft is only shared with,
+  and followed by, those who may see private answers, whatever its "Private" box says:
+  the box is often ticked after the text is typed, and what had been pushed live could
+  not be taken back (a requester following a ticket could read an internal note being
+  written). Requesters' own drafts are no longer shared either. Solutions are unchanged
+  (they are never private). docs/security.md, "Shared drafts".
 - Who has the plugin is a profile right: Administration > Profiles > a profile >
   Realtime, "Use" (to try it on a few people first, for instance). The upgrade gives it
   to every existing profile, so nothing changes until you remove it; profiles created

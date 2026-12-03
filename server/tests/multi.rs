@@ -33,7 +33,12 @@ async fn presence_locks_drafts_and_events_cross_instances() {
     let (b_srv, b_addr) = start(config(&vk)).await;
     let alice = session(&vk, 10, "Alice").await;
     let bob = session(&vk, 11, "Bob").await;
-    let flags = [("read", "1"), ("update", "1"), ("add_followup", "1")];
+    let flags = [
+        ("read", "1"),
+        ("update", "1"),
+        ("add_followup", "1"),
+        ("see_private_followup", "1"),
+    ];
     grant(&vk, &alice, "Ticket:5", &flags).await;
     grant(&vk, &bob, "Ticket:5", &flags).await;
 
