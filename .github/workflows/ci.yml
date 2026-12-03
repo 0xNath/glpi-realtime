@@ -301,6 +301,36 @@ jobs:
     env: *e2e-env
     steps: *e2e-steps
 
+  # The Monday run: a GLPI nightly leg that failed opens an issue (or comments on the open
+  # one), so that a GLPI change breaking the plugin is not left as a warning nobody reads.
+  e2e-nightly-report:
+    needs: e2e-nightly
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Failed nightly legs, to an issue
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            -q '.jobs[] | select(.name | test("^e2e \\(GLPI .*nightly")) | [.name, .conclusion // "none", .html_url] | @tsv' > legs.tsv
+          cat legs.tsv
+          failed=$(awk -F'\t' '$2 != "success" && $2 != "skipped" { printf "- %s: %s (%s)\n", $1, $2, $3 }' legs.tsv)
+          [ -n "$failed" ] || exit 0
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body=$(printf 'The end-to-end tests against GLPI nightly builds failed on %s:\n\n%s\n\nRun: %s\n\nA GLPI change may break the plugin in its next release: the check "GLPI'"'"'s pages" and the failing tests say what. Close this issue once the nightly legs pass again.' "$(date -u +%F)" "$failed" "$run_url")
+          gh label create glpi-nightly --color D93F0B --description "GLPI nightly builds break the plugin" 2>/dev/null || true
+          open=$(gh issue list --label glpi-nightly --state open --json number -q '.[0].number')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "GLPI nightly builds: end-to-end tests fail" --label glpi-nightly --body "$body"
+          fi
+
   # One check per required e2e leg, under the name it had before the shards ("e2e (GLPI
   # 12.0)", ...: the names branch protection requires): green when all its shards are.
   e2e-result:
