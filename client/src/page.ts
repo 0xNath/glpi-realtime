@@ -127,10 +127,7 @@ export class InboxPage {
       // Assume, the row's main action: primary (white on blue); Tabler's outline green on a
       // light row has a contrast of 2.55:1, under WCAG's 4.5:1 (axe).
       g.queue === "new" && o.can_assign
-        ? h("button", { type: "button", class: "btn btn-primary", title: t.assume, "aria-label": t.assume, onclick: async () => {
-            await this.api.assign(g.key);
-            await this.ctl.load();
-          } }, icon("user-plus"), " ", t.assume)
+        ? h("button", { type: "button", class: "btn btn-primary", title: t.assume, "aria-label": t.assume, onclick: () => void this.api.assign(g.key).then(() => this.ctl.load()) }, icon("user-plus"), " ", t.assume)
         : null,
     );
     return h("tr", { class: g.unread ? "is-unread" : "", "data-key": g.key },

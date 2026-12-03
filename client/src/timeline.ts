@@ -1,9 +1,10 @@
-import { register } from "./i18n.ts";
+import { own, register } from "./i18n.ts";
 import { type DraftKind, SharedDrafts } from "./drafts.ts";
 import { h, icon } from "./dom.ts";
 import { noun } from "./updates.ts";
 import { look } from "./presence.ts";
 import type { Holder, PresenceUser } from "./protocol.ts";
+import { itemtypeOf } from "./room.ts";
 
 /**
  * The ticket timeline, live:
@@ -41,7 +42,7 @@ const TEXT = register("timeline", {
       solution: (n: string) => `${n} rédige une solution…`,
       validation: (n: string) => `${n} prépare une demande de validation…`,
       document: (n: string) => `${n} ajoute un document…`,
-    } as Record<string, (n: string) => string>,
+    },
     solutionBusy: (n: string) => `${n} rédige déjà une solution.`,
     solutionDone: (n: string) => `${n} a déjà proposé une solution. Actualisez la page pour la voir.`,
     solutionLost: (n: string) => `${n} a pris la main sur la solution : la vôtre ne peut pas être enregistrée.`,
@@ -54,7 +55,7 @@ const TEXT = register("timeline", {
       solution: (n: string) => `${n} is writing a solution…`,
       validation: (n: string) => `${n} is preparing an approval request…`,
       document: (n: string) => `${n} is adding a document…`,
-    } as Record<string, (n: string) => string>,
+    },
     solutionBusy: (n: string) => `${n} is already writing a solution.`,
     solutionDone: (n: string) => `${n} already proposed a solution. Refresh the page to see it.`,
     solutionLost: (n: string) => `${n} took over the solution: yours cannot be saved.`,
@@ -242,7 +243,7 @@ export class LiveTimeline {
     this.client = client;
     this.room = room;
     this.t = TEXT[langOf(lang)];
-    this.it = noun(room.split(":")[0], langOf(lang)).this;
+    this.it = noun(itemtypeOf(room), langOf(lang)).this;
     this.drafts = new SharedDrafts(doc, client as any, room, lang);
     // "Put on hold" changes the status like a solution: the fields must be free.
     doc.addEventListener("change", (e) => this.onPending(e.target as Element), true);
@@ -310,8 +311,8 @@ export class LiveTimeline {
   }
 
   private kindOf(block: Element | null): string | null {
-    const m = block?.id.match(/^new-(\w+)-block$/);
-    return m ? (ANSWER_KINDS[m[1]] ?? null) : null;
+    const [, cls] = block?.id.match(/^new-(\w+)-block$/) ?? [];
+    return cls ? (own(ANSWER_KINDS, cls) ?? null) : null;
   }
 
   private onAnswer(target: Element, shown: boolean): void {
@@ -458,7 +459,7 @@ export class LiveTimeline {
     const existing = new Map<string, Element>();
     timeline.querySelectorAll(":scope > .glpi-rt-composing:not(.glpi-rt-draft-left)").forEach((el) => existing.set((el as HTMLElement).dataset.uid!, el));
     for (const u of writers) {
-      const text = (this.t.composing[u.composing!] ?? this.t.composing.followup)(u.name).replace(/…$/, "");
+      const text = (own(this.t.composing, u.composing ?? "") ?? this.t.composing.followup)(u.name).replace(/…$/, "");
       let el = existing.get(String(u.id)) as HTMLElement | undefined;
       existing.delete(String(u.id));
       if (!el) {

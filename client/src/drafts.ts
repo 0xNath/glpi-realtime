@@ -1,4 +1,4 @@
-import { register } from "./i18n.ts";
+import { own, register } from "./i18n.ts";
 import { h, icon } from "./dom.ts";
 import type { Holder } from "./protocol.ts";
 
@@ -65,8 +65,8 @@ const DOCUMENT_SRC = /^\/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*\/)*front\/document\.s
 /** Same-origin image sources of a draft (documents uploaded to GLPI). */
 export function imageSources(html: string): string[] {
   const out = new Set<string>();
-  for (const m of html.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) {
-    const src = m[1].replace(/&amp;/g, "&");
+  for (const [, raw = ""] of html.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) {
+    const src = raw.replace(/&amp;/g, "&");
     if (DOCUMENT_SRC.test(src)) out.add(src);
   }
   return [...out];
@@ -194,7 +194,7 @@ export class SharedDrafts {
     style.textContent = STYLE;
     doc.head.appendChild(style);
 
-    doc.addEventListener("shown.bs.collapse", (e) => this.opened(e.target as Element));
+    doc.addEventListener("shown.bs.collapse", (e) => void this.opened(e.target as Element));
     doc.addEventListener("hidden.bs.collapse", (e) => {
       if (this.writing?.block === e.target) this.stopWriting();
     });
@@ -251,7 +251,7 @@ export class SharedDrafts {
     });
     client.on("subscribed", (m) => {
       // Reconnected: our draft is ours again only if nobody took it meanwhile.
-      if (m.room === room && this.writing?.shared) this.share();
+      if (m.room === room && this.writing?.shared) void this.share();
     });
   }
 
@@ -319,8 +319,8 @@ export class SharedDrafts {
   }
 
   private kindOf(block: Element): DraftKind | null {
-    const m = block.id?.match(/^new-(\w+)-block$/);
-    return m ? (DRAFT_BLOCKS[m[1]] ?? null) : null;
+    const [, cls] = block.id.match(/^new-(\w+)-block$/) ?? [];
+    return cls ? (own(DRAFT_BLOCKS, cls) ?? null) : null;
   }
 
   /** GLPI loads the answer form when the block opens: wait for its editor. */
@@ -334,13 +334,13 @@ export class SharedDrafts {
     const holder = this.infos.get(kind)?.writer;
     const shared = !holder || holder.conn === this.client.conn;
     this.writing = { kind, block, shared };
-    if (!shared) this.note(block, TEXT[this.lang].shared(holder!.name));
+    if (holder && !shared) this.note(block, TEXT[this.lang].shared(holder.name));
     const ed = await this.editorIn(block);
     if (!ed || this.writing?.block !== block) return;
     const schedule = () => {
       if (!this.writing?.shared) return;
       clearTimeout(this.writing.timer);
-      this.writing.timer = setTimeout(() => this.share(), 700);
+      this.writing.timer = setTimeout(() => void this.share(), 700);
     };
     ed.on("input change keyup undo redo SetContent", schedule);
     block.querySelector("input[name='is_private']")?.addEventListener("change", schedule);

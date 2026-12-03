@@ -36,7 +36,7 @@ function setup(regrant?: (room: string) => Promise<unknown>) {
     setTimeout: () => 0,
     clearTimeout: () => {},
     random: () => 0.5,
-    regrant,
+    ...(regrant ? { regrant } : {}),
   });
   const seen: Record<string, any>[] = [];
   c.on("*", (m) => seen.push(m));
@@ -119,6 +119,10 @@ test("event sentences", () => {
   );
   assert.equal(describe({ kind: "item.update", fields: ["status", "global_validation"], by: bob }, 2, "en"), "Bob updated the ticket", "unnamed field: generic");
   assert.equal(describe({ kind: "brand.new", by: bob }, 2, "en"), "Bob updated the ticket");
+  // Names from the event are looked up in the tables' own entries, not Object.prototype's.
+  assert.equal(describe({ kind: "item.update", fields: ["constructor"], by: bob }, 2, "en"), "Bob updated the ticket");
+  assert.equal(describe({ kind: "toString", by: bob }, 2, "en"), "Bob updated the ticket");
+  assert.equal(describe({ kind: "item.update", by: bob }, 2, "en", "constructor"), "Bob updated the item");
   assert.equal(who({ id: 2, name: "me" }, 2, "en"), "You");
   assert.equal(who({ id: 0, name: "" }, 2, "fr"), "GLPI");
   assert.equal(who({ id: 5, name: "" }, 2, "fr"), "#5");

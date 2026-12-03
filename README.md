@@ -268,7 +268,7 @@ the plugin's static analysis against GLPI 11's and 12's sources, downloaded once
 without composer, run by the CI).
 
 ```bash
-./scripts/test-all.sh          # Rust unit + integration, PHP plugin (tests, PHPStan), client
+./scripts/test-all.sh          # Rust unit + integration, PHP plugin (tests, PHPStan), client (tsc, oxlint, tests)
 (cd server && cargo build --release)
 (cd client && npm ci && npm run build)
 ```
