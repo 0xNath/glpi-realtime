@@ -8,12 +8,16 @@ declare(strict_types=1);
 
 namespace GlpiPlugin\Realtime;
 
+use Change;
+use ChangeValidation;
 use CommonDBTM;
 use CommonITILObject;
 use CommonITILTask;
 use ITILFollowup;
 use Redis;
 use Session;
+use Ticket;
+use TicketValidation;
 
 /**
  * Per-item rights, computed by GLPI and written to Valkey for the Rust server:
@@ -163,6 +167,11 @@ final class Grants
             'see_private_followup_groups' => self::haveRight(ITILFollowup::$rightname, ITILFollowup::SEEPRIVATEGROUPS),
             'see_private_task'        => self::haveRight(CommonITILTask::$rightname, CommonITILTask::SEEPRIVATE),
             'see_private_task_groups' => self::haveRight(CommonITILTask::$rightname, CommonITILTask::SEEPRIVATEGROUPS),
+            'see_validation'          => match ($item::class) {
+                Ticket::class => TicketValidation::canView(),
+                Change::class => ChangeValidation::canView(),
+                default       => false,
+            },
         ];
         return $flags;
     }

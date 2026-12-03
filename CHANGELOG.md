@@ -18,6 +18,12 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
+- **Security**: approval events (`validation.*`) are now filtered by GLPI's approval view
+  rights (`see_validation`, from `TicketValidation::canView()` / `ChangeValidation::canView()`),
+  and always delivered to the approval's requester, validator, and target group members.
+  Readers whose profile cannot view approvals no longer receive `validation.*` events (and
+  list pages are no longer notified of them). Grants written before the upgrade lack
+  `see_validation` and fail closed until refreshed.
 - Docs: multi-instance and high-availability guidance in `docs/operations.md` (load
   balancing without sticky sessions, per-instance limits and metrics, Sentinel failover
   via a single primary endpoint, why Cluster is not supported), and a hardened
