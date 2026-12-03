@@ -128,10 +128,11 @@ grants and keep receiving events.
 Removing or changing an actor, or moving the ticket to another entity, may remove
 someone's access. The plugin then deletes **every** grant on the item (index
 `rt:gi:{room}`) and marks the batch `regrant`. Each member receives `regrant` and from then
-on no event for that room. The client calls `ajax/grant.php` (GLPI rewrites the grant, or
-deletes it if `READ` is now refused) and sends `sub` again: `subscribed`, or `forbidden`
-and the connection leaves the room. Without a new `sub` within
-`events.regrant_timeout_secs` (30 s), the server sends `unsubscribed{reason: forbidden}`.
+on no event for that room. The client waits a short random jitter (up to 3 s), calls
+`ajax/grant.php` (GLPI rewrites the grant, or deletes it if `READ` is now refused) and
+sends `sub` again: `subscribed`, or `forbidden` and the connection leaves the room.
+Without a new `sub` within `events.regrant_timeout_secs` (30 s), the server sends
+`unsubscribed{reason: forbidden}`.
 
 ### Lost messages
 
@@ -156,6 +157,13 @@ The same loss happens to a tab whose own WebSocket drops (network, server restar
 was published while it reconnected never reaches it. The client handles it as a `resync`
 of its own, once it is subscribed again to every item it shows (or at `hello` when it
 shows none); not on the tab's first connection.
+
+To protect GLPI (PHP-FPM and MariaDB) from a thundering herd when thousands of tabs
+recover together after a server or Valkey restart, the client spreads recovery AJAX calls
+with bounded random jitter (`client/src/backoff.ts`): up to 5 s on top of the 250 ms
+debounce for bell reloads (`ajax/inbox.php` on `resync` or reconnection `hello`), and up
+to 3 s for grant recomputation (`ajax/grant.php`) and session refresh (`ajax/session.php`).
+Initial page load and live notifications are not delayed.
 
 ## Single editor
 

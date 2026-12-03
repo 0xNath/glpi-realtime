@@ -584,9 +584,9 @@ impl Drafts {
                 metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
                 self.unwatch(room, kind, draft_id, target_uuid);
                 let msg = draft_msg(room, kind, draft_id, Some(&stored));
-                let delivered =
-                    self.hub
-                        .send_to_room_conn(room, target_uuid, Delivery::Text(msg));
+                let delivered = self
+                    .hub
+                    .send_to_room_conn(room, target_uuid, Delivery::Text(msg));
                 if !delivered {
                     self.publish(&BusMsg::DeliverDraft {
                         room: room.to_string(),
@@ -700,8 +700,11 @@ impl Drafts {
             Some(d) => d.handoff_open || self.writer_away(room, &d.writer.conn).await,
             None => false,
         };
-        self.hub
-            .broadcast_info(room, &info(room, kind, draft_id, draft.as_ref(), away), kind);
+        self.hub.broadcast_info(
+            room,
+            &info(room, kind, draft_id, draft.as_ref(), away),
+            kind,
+        );
     }
 
     /// What a member sees after subscribing: who writes each active draft (no content).

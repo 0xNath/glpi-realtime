@@ -184,14 +184,9 @@ impl Connection {
         }
         match self.app.drafts.content(&r, kind, draft_id, &grant).await {
             Some(text) => {
-                self.app.drafts.watch(
-                    &r,
-                    kind,
-                    draft_id,
-                    self.reg.id,
-                    self.ev_tx.clone(),
-                    grant,
-                );
+                self.app
+                    .drafts
+                    .watch(&r, kind, draft_id, self.reg.id, self.ev_tx.clone(), grant);
                 self.out.text(text)
             }
             _ => self.error(ErrorCode::Forbidden, "cannot follow this draft", id),

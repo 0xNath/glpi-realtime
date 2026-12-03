@@ -1,0 +1,20 @@
+{
+  "name": "glpi-realtime",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
+  "remoteUser": "dev",
+  "updateRemoteUserUID": true,
+  "postCreateCommand": "cd client && npm ci",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "bmewburn.vscode-intelephense-client",
+        "oxc.oxc-vscode"
+      ]
+    }
+  }
+}

@@ -15,9 +15,11 @@ changes, without reloading the page.
 - **Notification bell**: what GLPI would mail (followups, tasks, solutions, approvals,
   mentions, time to resolve), with read and unread, and "Assume".
 
-Presence and the single editor work on every GLPI item (assets, projects). The live
-timeline, drafts and the bell are for tickets, changes and problems. GLPI works
-unchanged when the server, Valkey or the plugin is missing.
+Presence, list change markers and the single editor work on every enabled GLPI item
+(assets, projects). The live timeline, shared drafts, unread markers and the bell are for
+tickets, changes and problems (see the [feature matrix](docs/configuration.md#feature-matrix)
+by role and item type). GLPI works unchanged when the server, Valkey or the plugin is
+missing.
 
 | | |
 |---|---|
@@ -64,7 +66,7 @@ RHEL (.deb, .rpm), a container setup, and how to upgrade.
 ## Documentation
 
 - [Install and upgrade](docs/install.md)
-- [Configuration](docs/configuration.md): settings, who has the plugin, item types
+- [Configuration](docs/configuration.md): settings, who has the plugin, item types, [feature matrix](docs/configuration.md#feature-matrix)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Operations](docs/operations.md): health, metrics, performance
 - [Security model](docs/security.md), [reporting a vulnerability](SECURITY.md)
