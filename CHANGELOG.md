@@ -35,6 +35,9 @@ other changes are to the examples, for new installs: compare yours with them.
   `ajax/session.php`) are spread with bounded random jitter (up to 5 s for the bell, up
   to 3 s for regrant and session refresh) so thousands of tabs do not hit PHP-FPM and
   MariaDB at once. Initial page load and live notifications are not delayed.
+- Translations: added Spanish (`es_ES`), German (`de_DE`), Brazilian Portuguese (`pt_BR`)
+  and Italian (`it_IT`) catalogs for both the GLPI plugin (`plugin/locales/*.{po,mo}`)
+  and the browser client (`plugin/locales/client/*.json`).
 - A tab whose own connection dropped (network, server restart) now says so once
   reconnected: items show "Live updates were interrupted: ... may have changed" with
   *Refresh*, lists are marked, the bell reloads, as when the server loses messages.
