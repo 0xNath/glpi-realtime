@@ -56,7 +56,10 @@ Nothing to edit.
   before the oldest are lost (4096; it was fred's default of 32).
 - Docs: the README is now a short presentation; installing, upgrading, configuration and
   operations moved to docs/install.md, docs/configuration.md and docs/operations.md,
-  building and testing to CONTRIBUTING.md. The docs list every setting of
+  building and testing to CONTRIBUTING.md, releases, packages and the CI's schedule to
+  docs/maintainers.md. Troubleshooting: HTTP errors on `/ws` by status, and the longer
+  answers (instant logout, GLPI's automatic actions, interrupted live updates, GLPI's
+  pages) in sections of their own. The docs list every setting of
   `deploy/install.sh` and every plugin setting
   (`valkey_timeout` included); troubleshooting covers the configuration page's browser
   check, HTTP 429 and 503 refused by the server itself, and when each check fails; the

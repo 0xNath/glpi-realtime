@@ -39,7 +39,7 @@ foreach (glob("$root/deploy/examples/*") as $f) {
     $examples .= file_get_contents($f) . "\n";
 }
 $docs = ['README.md' => $readme, 'docs/install.md' => $install, 'docs/configuration.md' => $configuration,
-    'docs/operations.md' => $operations, 'CONTRIBUTING.md' => $read('CONTRIBUTING.md'), 'docs/troubleshooting.md' => $trouble, 'docs/security.md' => $security,
+    'docs/operations.md' => $operations, 'CONTRIBUTING.md' => $read('CONTRIBUTING.md'), 'docs/maintainers.md' => $read('docs/maintainers.md'), 'docs/troubleshooting.md' => $trouble, 'docs/security.md' => $security,
     'deploy/examples' => $examples, 'plugin/src/Health.php' => $health, 'plugin/front/config.php' => $configPage];
 
 // --- Checks: a troubleshooting row each, with the French name of fr_FR.po ---------------
