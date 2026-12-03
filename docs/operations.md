@@ -64,6 +64,18 @@ cd server && cargo run --release --example loadtest -- --valkey unix:///path/to/
     --connections 20000 --rooms 2000 [--addr 127.0.0.1:8090 --server-pid PID]   # without --addr: starts its own server
 ```
 
+Chaos / restart resilience options (combinable with `--check --max-p99-ms N` to gate 100%
+recovery and post-recovery p99 latency):
+
+- `--restart-server`: stops and restarts the embedded server on the same address while all
+  clients are connected, then reconnects, re-subscribes and verifies every client receives
+  a post-restart event (cannot be used with `--addr`).
+- `--flush-valkey`: runs `FLUSHDB` on db 6 to simulate a Valkey restart without
+  persistence, verifies every client is revoked (`bye`/`4001`), re-seeds sessions and
+  grants with bounded per-client jitter (`--recovery-jitter-ms`, default `200`),
+  reconnects, re-subscribes and verifies every client receives a post-recovery event.
+
 It uses Valkey db 6 with the `rt:` prefix (sessions `rt:s:5eed…`) and removes its keys at
-the end: point it to a test Valkey, not production's.
+the end (`--flush-valkey` clears all of db 6): point it to a test Valkey, not
+production's.
 

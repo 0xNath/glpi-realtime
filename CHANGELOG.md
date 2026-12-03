@@ -13,6 +13,13 @@ server's subscription to session deletions. Add it, with your `db` and `key_pref
 `ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
 other changes are to the examples, for new installs: compare yours with them.
 
+- Load test (`server/examples/loadtest.rs`): added chaos / restart resilience options
+  `--restart-server` (restarts the embedded server mid-run on the same address) and
+  `--flush-valkey` (runs `FLUSHDB` to simulate a Valkey restart without persistence,
+  verifies revocation, and re-seeds/reconnects with `--recovery-jitter-ms`), both gated
+  by `--check` for 100% recovery and post-recovery event p99. docs/operations.md,
+  "Performance".
+
 - A tab whose own connection dropped (network, server restart) now says so once
   reconnected: items show "Live updates were interrupted: ... may have changed" with
   *Refresh*, lists are marked, the bell reloads, as when the server loses messages.
