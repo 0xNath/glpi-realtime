@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { type DraftClient, isValidDraftId, SharedDrafts } from "../src/drafts.ts";
+import { type DraftClient, isValidDraftId, saveLocalDraft, SharedDrafts } from "../src/drafts.ts";
 import { event, page, tick } from "./dom.ts";
 
 // Shared drafts v2 in a DOM without a browser: multi-drafts, writing, handoff/request,
@@ -606,5 +606,46 @@ test("beforeunload prevents unload only while pendingSync is true, and status pi
   block.querySelector("form")!.dispatchEvent(event("submit", {}, { bubbles: true }));
   assert.equal(fireBeforeUnload().defaultPrevented, false, "submit clears pendingSync");
 
+  drafts.destroy();
+});
+
+test("resume banner and own-draft card display relative age and plain-text preview snippet", async () => {
+  const { document, drafts, emit, storage } = setup("fr");
+  const now = Date.now();
+  saveLocalDraft(
+    ROOM,
+    "followup",
+    { html: "<p>Bonjour, nous avons <b>redémarré</b> le serveur VPN &amp; vérifié les logs.</p>", private: false, meta: {} },
+    storage,
+    now - 12 * 60_000,
+  );
+
+  // 1. Local fallback banner shows age and safe text snippet.
+  const { block } = answerBlock(document);
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  const title = block.querySelector(".glpi-rt-draft-local-title")?.textContent ?? "";
+  const preview = block.querySelector(".glpi-rt-draft-local .glpi-rt-draft-preview")?.textContent ?? "";
+  assert.match(title, /12 min/);
+  assert.equal(preview, "Bonjour, nous avons redémarré le serveur VPN & vérifié les logs.");
+
+  // 2. Server-side own-draft card (from another tab/F5) shows updated age and local preview snippet.
+  emit("draft_info", {
+    room: ROOM,
+    kind: "followup",
+    draft_id: "d-own-age",
+    writer: { id: ME.id, name: ME.name, conn: "old-conn" },
+    private: false,
+    updated: Math.floor((now - 5 * 60_000) / 1000),
+    away: true,
+    rev: 2,
+  });
+  const card = document.createElement("div");
+  drafts.decorate(card, drafts.info("followup", "d-own-age")!);
+  assert.match(card.querySelector(".glpi-rt-draft-age")?.textContent ?? "", /5 min/);
+  assert.equal(
+    card.querySelector(".glpi-rt-draft-own-meta .glpi-rt-draft-preview")?.textContent,
+    "Bonjour, nous avons redémarré le serveur VPN & vérifié les logs.",
+  );
   drafts.destroy();
 });

@@ -454,6 +454,40 @@ export function clearLocalDraft(room: string, kind: DraftKind, storage: Storage 
   }
 }
 
+/** Extracts a short, safe plain-text preview snippet from draft HTML (never executes HTML). */
+export function draftPreview(html: string, maxLen = 100): string {
+  if (!html) return "";
+  const text = html
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
+    .replace(/<img\b[^>]*>/gi, " [image] ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return "";
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+/** Formats a relative age label from a millisecond timestamp. */
+export function draftAge(
+  savedAtMs: number,
+  nowMs: number,
+  ago: { now: string; m: (n: number) => string; h: (n: number) => string; d: (n: number) => string },
+): string {
+  const sec = Math.max(0, Math.floor((nowMs - savedAtMs) / 1000));
+  if (sec < 60) return ago.now;
+  if (sec < 3600) return ago.m(Math.floor(sec / 60));
+  if (sec < 86_400) return ago.h(Math.floor(sec / 3600));
+  return ago.d(Math.floor(sec / 86_400));
+}
+
 /** Removes what must not be shared: pasted images (data URLs, huge) and scripts. */
 export function cleanHtml(html: string): string {
   return html
@@ -560,6 +594,9 @@ const TEXT = register("drafts", {
     discard: "Supprimer",
     restoreLocal: "Restaurer",
     localSaved: "Un brouillon local a été enregistré précédemment.",
+    localSavedAge: (age: string) => `Brouillon local enregistré (${age}).`,
+    savedAgo: (age: string) => `Enregistré ${age}`,
+    ago: { now: "à l'instant", m: (n: number) => `il y a ${n} min`, h: (n: number) => `il y a ${n} h`, d: (n: number) => `il y a ${n} j` },
     requestFrom: (n: string) => `${n} demande à reprendre ce brouillon`,
     handedOff: "Vous avez cédé la main sur ce brouillon.",
     handedOffTo: (n: string) => `Vous avez cédé la main à ${n}.`,
@@ -592,6 +629,9 @@ const TEXT = register("drafts", {
     discard: "Discard",
     restoreLocal: "Restore",
     localSaved: "A local draft was saved earlier.",
+    localSavedAge: (age: string) => `Local draft saved (${age}).`,
+    savedAgo: (age: string) => `Saved ${age}`,
+    ago: { now: "just now", m: (n: number) => `${n} min ago`, h: (n: number) => `${n} h ago`, d: (n: number) => `${n} d ago` },
     requestFrom: (n: string) => `${n} requests to take over this draft`,
     handedOff: "You handed off this draft.",
     handedOffTo: (n: string) => `You handed off this draft to ${n}.`,
@@ -904,6 +944,7 @@ export class SharedDrafts {
     const body = el.querySelector(SEL.cardBody) ?? el;
     body.querySelector(".glpi-rt-draft-actions")?.remove();
     body.querySelector(".glpi-rt-draft-view")?.remove();
+    body.querySelector(".glpi-rt-draft-own-meta")?.remove();
     if (info.writer?.conn === this.client.conn) return;
 
     const t = TEXT[this.lang];
@@ -911,6 +952,20 @@ export class SharedDrafts {
     const actions = h("div", { class: "glpi-rt-draft-actions" });
 
     if (this.isOwnOtherSession(info)) {
+      const nowMs = this.now();
+      const age = info.updated > 0 ? draftAge(info.updated > 1e12 ? info.updated : info.updated * 1000, nowMs, t.ago) : "";
+      const local = loadLocalDraft(this.room, info.kind, this.storage, nowMs);
+      const preview = local ? draftPreview(local.html) : "";
+      if (age || preview) {
+        body.append(
+          h(
+            "div",
+            { class: "glpi-rt-draft-own-meta" },
+            age ? h("div", { class: "glpi-rt-draft-age", text: t.savedAgo(age) }) : null,
+            preview ? h("div", { class: "glpi-rt-draft-preview", text: preview }) : null,
+          ),
+        );
+      }
       actions.append(
         h("button", {
           type: "button",
@@ -1370,10 +1425,17 @@ export class SharedDrafts {
     const body = block.querySelector(SEL.cardBody) ?? block;
     body.querySelector(".glpi-rt-draft-local")?.remove();
     const t = TEXT[this.lang];
+    const age = draftAge(local.savedAt, this.now(), t.ago);
+    const preview = draftPreview(local.html);
     const banner = h(
       "div",
       { class: "glpi-rt-draft-local", role: "status" },
-      h("span", { text: t.localSaved }),
+      h(
+        "div",
+        { class: "glpi-rt-draft-local-info" },
+        h("span", { class: "glpi-rt-draft-local-title", text: t.localSavedAge(age) }),
+        preview ? h("div", { class: "glpi-rt-draft-preview", text: preview }) : null,
+      ),
       h(
         "div",
         { class: "glpi-rt-draft-local-actions" },

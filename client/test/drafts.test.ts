@@ -313,3 +313,21 @@ test("extractPastedImages extracts and deduplicates allowed images, rejects SVG 
   );
   assert.ok(!badSvg.includes("svg"), "SVG never re-injected");
 });
+
+test("draftPreview extracts safe plain-text snippet and draftAge formats relative age", async () => {
+  const { draftPreview, draftAge } = await import("../src/drafts.ts");
+  assert.equal(draftPreview("<p>Hello <b>world</b> &amp; team</p>"), "Hello world & team");
+  assert.equal(draftPreview("<script>alert(1)</script><p>Safe&nbsp;text</p>"), "Safe text");
+  assert.equal(draftPreview('<p><img src="data:image/png;base64,abc"></p>'), "[image]");
+  assert.equal(draftPreview("   <p></p>  "), "");
+  const long = draftPreview(`<p>${"a".repeat(120)}</p>`, 20);
+  assert.equal(long.length, 20);
+  assert.ok(long.endsWith("…"));
+
+  const ago = { now: "just now", m: (n: number) => `${n} min ago`, h: (n: number) => `${n} h ago`, d: (n: number) => `${n} d ago` };
+  const now = 1_700_000_000_000;
+  assert.equal(draftAge(now - 20_000, now, ago), "just now");
+  assert.equal(draftAge(now - 12 * 60_000, now, ago), "12 min ago");
+  assert.equal(draftAge(now - 3 * 3_600_000, now, ago), "3 h ago");
+  assert.equal(draftAge(now - 2 * 86_400_000, now, ago), "2 d ago");
+});
