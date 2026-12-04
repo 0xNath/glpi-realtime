@@ -6,6 +6,23 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- Bell & notifications history page UX improvements:
+  - Notification links in both the bell popover and `front/notifications.php` now respect
+    `Ctrl`/`Cmd`/`Shift`/`Alt`-click and middle-click (`auxclick`) to open in a new tab or
+    window natively while still marking the notification read in the background.
+  - *Assume* / *Prendre en charge* buttons in both the bell and `front/notifications.php`
+    now disable while the assignment request is in flight and display an accessible
+    auto-dismissing status notice (`role="status"`, `aria-live="polite"`) confirming
+    success or surfacing the server's error message.
+  - Added a 1-click *Mute / Unmute notification sound* toggle button in the bell header
+    (`aria-pressed`, optimistic icon/disabled state, persisted via `preferences.php`).
+  - Added a compact toggleable quick-search bar in the bell popover (matching `#id`, title,
+    entity, requesters, event summary, and authors; `Escape` clears first, then hides the
+    search bar without closing the bell).
+  - Added a live search filter to `front/notifications.php` (preserving input focus across
+    live updates) and expandable grouped-event details (`.glpi-rt-sub-toggle`) in the
+    *Detail* column matching the bell. Updated client translations (`fr`, `en`, `de_DE`,
+    `es_ES`, `it_IT`, `pt_BR`).
 - Notification bell UX clarity improvements:
   - Compact filter tabs in both the bell popover and the full notifications page now carry
     explanatory hover tooltips (`title`) describing each queue.

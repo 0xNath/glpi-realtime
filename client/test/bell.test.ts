@@ -40,6 +40,9 @@ function fakeApi(initial: InboxList) {
   const calls: { method: string; body?: unknown }[] = [];
   let current = initial;
   let gate: Promise<void> | null = null;
+  let assignGate: Promise<void> | null = null;
+  let saveGate: Promise<void> | null = null;
+  let assignResult: { ok: boolean; message: string } | null = { ok: true, message: "" };
   const api = {
     list: async () => {
       calls.push({ method: "list" });
@@ -47,18 +50,37 @@ function fakeApi(initial: InboxList) {
       return current;
     },
     act: async (body: Record<string, unknown>) => (calls.push({ method: "act", body }), current),
-    savePreferences: async (p: Partial<Preferences>) => (calls.push({ method: "savePreferences", body: p }), { preferences: { ...prefs, ...p } as Preferences }),
-    assign: async (key: string) => (calls.push({ method: "assign", body: key }), { ok: true }),
+    savePreferences: async (p: Partial<Preferences>) => {
+      calls.push({ method: "savePreferences", body: p });
+      if (saveGate) await saveGate;
+      return { preferences: { ...prefs, ...p } as Preferences };
+    },
+    assign: async (key: string) => {
+      calls.push({ method: "assign", body: key });
+      if (assignGate) await assignGate;
+      return assignResult;
+    },
   };
   return {
     api: api as unknown as InboxApi,
     calls,
     set: (l: InboxList) => (current = l),
+    setAssignResult: (r: { ok: boolean; message: string } | null) => (assignResult = r),
     /** The next list requests wait until the returned function is called. */
     hold: () => {
       let open!: () => void;
       gate = new Promise((r) => (open = r));
       return () => ((gate = null), open());
+    },
+    holdAssign: () => {
+      let open!: () => void;
+      assignGate = new Promise((r) => (open = r));
+      return () => ((assignGate = null), open());
+    },
+    holdSave: () => {
+      let open!: () => void;
+      saveGate = new Promise((r) => (open = r));
+      return () => ((saveGate = null), open());
     },
   };
 }
@@ -520,4 +542,196 @@ test("preferences UX: live grouping preview, sound toggle & test button, resolve
 
   // Helper texts exist for receive table, shared reading, grouping style, and ended tabs.
   assert.ok(document.querySelectorAll(".glpi-rt-prefs .glpi-rt-help").length >= 4);
+});
+
+test("notification links respect Ctrl/Cmd/Shift/Alt clicks and middle-click while marking read", async () => {
+  const { ctl, fake, gone, $ } = bell(list([item({ id: 1, key: "Ticket:1" })]));
+  await ctl.load();
+  const link = () => $(".glpi-rt-n[data-key='Ticket:1'] .glpi-rt-n-title")!;
+
+  for (const mod of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }]) {
+    const before = fake.calls.length;
+    const ev = event("click", { button: 0, ...mod }, { bubbles: true, cancelable: true });
+    link().dispatchEvent(ev);
+    await tick();
+    assert.equal(ev.defaultPrevented, false, `modified click (${Object.keys(mod)[0]}) does not preventDefault`);
+    assert.deepEqual(gone, [], "browser opens new tab/window natively");
+    assert.deepEqual(fake.calls.slice(before), [{ method: "act", body: { action: "read_item", item: "Ticket:1" } }]);
+  }
+
+  // Middle mouse button (auxclick button === 1) marks read without navigating.
+  const beforeMid = fake.calls.length;
+  const mid = event("auxclick", { button: 1 }, { bubbles: true, cancelable: true });
+  link().dispatchEvent(mid);
+  await tick();
+  assert.equal(mid.defaultPrevented, false);
+  assert.deepEqual(gone, []);
+  assert.deepEqual(fake.calls.slice(beforeMid), [{ method: "act", body: { action: "read_item", item: "Ticket:1" } }]);
+
+  // Right-click (auxclick button === 2) does not mark read.
+  const beforeRight = fake.calls.length;
+  link().dispatchEvent(event("auxclick", { button: 2 }, { bubbles: true, cancelable: true }));
+  await tick();
+  assert.equal(fake.calls.length, beforeRight, "right-click ignored");
+});
+
+test("assume feedback: disables button while pending, shows success or warning notice", async () => {
+  const l = list([item({ id: 1, key: "Ticket:1", queue: "new" })]);
+  l.objects["Ticket:1"].can_assign = true;
+  const { ctl, fake, $ } = bell(l);
+  await ctl.load();
+
+  const notice = $(".glpi-rt-bell-notice")!;
+  assert.equal(notice.hidden, true);
+  assert.equal(notice.getAttribute("role"), "status");
+  assert.equal(notice.getAttribute("aria-live"), "polite");
+
+  // Pending state disables button, then success shows assumed notice.
+  const release = fake.holdAssign();
+  const btn = $<HTMLButtonElement>(`.glpi-rt-n[data-key='Ticket:1'] button[aria-label='${en.assume}']`)!;
+  btn.click();
+  assert.equal(btn.disabled, true, "disabled while request runs");
+  release();
+  await tick();
+  await tick();
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.classList.contains("is-error"), false);
+  assert.equal(notice.textContent, en.assumed);
+
+  // Error with server message shows warning style with server message.
+  fake.setAssignResult({ ok: false, message: "No permission" });
+  $<HTMLButtonElement>(`.glpi-rt-n[data-key='Ticket:1'] button[aria-label='${en.assume}']`)!.click();
+  await tick();
+  await tick();
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.classList.contains("is-error"), true);
+  assert.equal(notice.textContent, "No permission");
+
+  // Error without message (or null response) falls back to assumeFailed.
+  fake.setAssignResult(null);
+  $<HTMLButtonElement>(`.glpi-rt-n[data-key='Ticket:1'] button[aria-label='${en.assume}']`)!.click();
+  await tick();
+  await tick();
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.classList.contains("is-error"), true);
+  assert.equal(notice.textContent, en.assumeFailed);
+});
+
+test("header mute button toggles sound_enabled in 1 click with optimistic UI", async () => {
+  const l = list([item({})]);
+  const { ctl, fake, $ } = bell(l);
+  const mute = $<HTMLButtonElement>(".glpi-rt-mute")!;
+  assert.equal(mute.hidden, true, "hidden before first list arrives");
+
+  await ctl.load();
+  assert.equal(mute.hidden, false, "visible once loaded");
+  assert.equal(mute.getAttribute("aria-pressed"), "false");
+  assert.equal(mute.getAttribute("aria-label"), en.muteSound);
+  assert.equal(mute.getAttribute("title"), en.muteSound);
+  assert.ok(mute.querySelector(".ti-volume") !== null);
+
+  // Optimistic update while savePreferences is in flight.
+  const release = fake.holdSave();
+  const mutedList = list([item({})]);
+  mutedList.preferences.sound_enabled = false;
+  fake.set(mutedList);
+  mute.click();
+  assert.equal(mute.disabled, true, "disabled while saving");
+  assert.equal(mute.getAttribute("aria-pressed"), "true", "optimistically muted");
+  assert.equal(mute.getAttribute("aria-label"), en.unmuteSound);
+  assert.ok(mute.querySelector(".ti-volume-off") !== null);
+  release();
+  await tick();
+  await tick();
+  assert.equal(mute.disabled, false);
+  assert.deepEqual(fake.calls.slice(-2), [
+    { method: "savePreferences", body: { sound_enabled: false } },
+    { method: "list" },
+  ]);
+  assert.equal(mute.getAttribute("aria-pressed"), "true");
+
+  // Click again to unmute.
+  const unmutedList = list([item({})]);
+  unmutedList.preferences.sound_enabled = true;
+  fake.set(unmutedList);
+  mute.click();
+  await tick();
+  await tick();
+  assert.deepEqual(fake.calls.slice(-2), [
+    { method: "savePreferences", body: { sound_enabled: true } },
+    { method: "list" },
+  ]);
+  assert.equal(mute.getAttribute("aria-pressed"), "false");
+  assert.ok(mute.querySelector(".ti-volume") !== null);
+});
+
+test("quick-search filters bell notifications live and Escape clears then hides without closing panel", async () => {
+  const l = list([
+    item({ id: 1, key: "Ticket:10", actor: 7, event: "commented" }),
+    item({ id: 2, key: "Ticket:20", actor: 8, event: "solution" }),
+  ]);
+  l.users = { "7": "Alice", "8": "Bob" };
+  l.objects["Ticket:10"] = { ...l.objects["Ticket:10"], title: "VPN access down", entity: "Paris" };
+  l.objects["Ticket:20"] = { ...l.objects["Ticket:20"], title: "Printer paper jam", entity: "Lyon" };
+  const { b, ctl, document, $ } = bell(l);
+  await ctl.load();
+  b.toggle(true);
+
+  const panel = $(".glpi-rt-bell-panel")!;
+  const toggle = $<HTMLButtonElement>(".glpi-rt-search-toggle")!;
+  const bar = $(".glpi-rt-bell-search")!;
+  const input = $<HTMLInputElement>(".glpi-rt-bell-search input[type='search']")!;
+  const clear = $<HTMLButtonElement>(".glpi-rt-bell-search .glpi-rt-search-clear")!;
+  const keys = () => [...document.querySelectorAll(".glpi-rt-n")].map((r) => r.getAttribute("data-key"));
+
+  assert.equal(bar.hidden, true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+
+  toggle.click();
+  assert.equal(bar.hidden, false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(clear.hidden, true);
+
+  const type = (v: string) => {
+    input.value = v;
+    input.dispatchEvent(event("input", {}, { bubbles: true }));
+  };
+
+  type("#20");
+  assert.deepEqual(keys(), ["Ticket:20"]);
+  assert.equal(clear.hidden, false);
+
+  type("vpn");
+  assert.deepEqual(keys(), ["Ticket:10"]);
+
+  type("lyon");
+  assert.deepEqual(keys(), ["Ticket:20"]);
+
+  type("bob");
+  assert.deepEqual(keys(), ["Ticket:20"]);
+
+  type("no-such-ticket");
+  assert.deepEqual(keys(), []);
+  assert.equal($(".glpi-rt-empty")!.textContent, en.noMatches);
+
+  // Clear button restores rows.
+  clear.click();
+  assert.equal(input.value, "");
+  assert.equal(clear.hidden, true);
+  assert.equal(keys().length, 2);
+
+  // Escape inside search input clears query first without closing search bar or panel.
+  type("vpn");
+  assert.deepEqual(keys(), ["Ticket:10"]);
+  input.dispatchEvent(event("keydown", { key: "Escape" }, { bubbles: true, cancelable: true }));
+  assert.equal(input.value, "", "first Escape clears query");
+  assert.equal(bar.hidden, false, "search bar stays open");
+  assert.equal(panel.hidden, false, "bell panel stays open");
+  assert.equal(keys().length, 2);
+
+  // Second Escape hides search bar without closing bell panel.
+  input.dispatchEvent(event("keydown", { key: "Escape" }, { bubbles: true, cancelable: true }));
+  assert.equal(bar.hidden, true, "second Escape hides search bar");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(panel.hidden, false, "bell panel still stays open");
 });
