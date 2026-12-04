@@ -331,3 +331,21 @@ test("draftPreview extracts safe plain-text snippet and draftAge formats relativ
   assert.equal(draftAge(now - 3 * 3_600_000, now, ago), "3 h ago");
   assert.equal(draftAge(now - 2 * 86_400_000, now, ago), "2 d ago");
 });
+
+test("sanitizeDraftHtml strips scripts, inline event handlers, and javascript: URLs while preserving safe markup and pasted images", async () => {
+  const { sanitizeDraftHtml } = await import("../src/drafts.ts");
+  const dirty =
+    `<p>Hello <b>world</b></p>` +
+    `<img src="x" onerror="window.top.__rtPwned='img'">` +
+    `<script>window.top.__rtPwned='script'</script>` +
+    `<a href="javascript:alert(1)" onclick="alert(2)">link</a>` +
+    `<a href="https://example.com/ok">ok</a>` +
+    `<img src="data:image/png;base64,iVBORw0KGgoA" alt="image">` +
+    `<img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" alt="bad">`;
+  const clean = sanitizeDraftHtml(dirty);
+  assert.ok(clean.includes("Hello"), "safe text kept");
+  assert.ok(clean.includes("<b>world</b>"), "safe formatting kept");
+  assert.ok(clean.includes('href="https://example.com/ok"'), "safe link kept");
+  assert.ok(clean.includes("data:image/png;base64,iVBORw0KGgoA"), "safe pasted PNG kept");
+  assert.ok(!/onerror|onclick|<script|javascript:|svg\+xml/i.test(clean), `unsafe markup stripped: ${clean}`);
+});

@@ -80,3 +80,34 @@ test("accessibility: a list's and an item's change banners", async ({ browser, i
   await expect(watcher.page.locator(".glpi-rt-updates")).toBeVisible();
   expect(await violations(watcher.page, [".glpi-rt-updates"])).toEqual([]);
 });
+
+test("accessibility: dark theme contrast on bell, preferences, presence and fields lock", async ({ browser, ticket }) => {
+  const alice = await login(browser, "alice");
+  const bob = await login(browser, "bob");
+  await openTicketAsAllowed(alice, ticket);
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "subscribed");
+  await alice.page.locator("#itil-form select, #itil-form input:not([type=hidden])").first().focus();
+  await expect(bob.page.locator(".glpi-rt-editor")).toBeVisible();
+
+  await bob.page.evaluate(() => {
+    const root = document.documentElement;
+    root.setAttribute("data-bs-theme", "dark");
+    root.style.setProperty("--tblr-bg-surface", "#182433");
+    root.style.setProperty("--tblr-bg-surface-secondary", "#1d273b");
+    root.style.setProperty("--tblr-body-bg", "#151f2c");
+    root.style.setProperty("--tblr-body-color", "#f1f5f9");
+    root.style.setProperty("--tblr-secondary", "#94a3b8");
+    root.style.setProperty("--tblr-border-color", "rgba(255, 255, 255, 0.14)");
+    document.body.style.backgroundColor = "#151f2c";
+    const nav = document.getElementById("navigationheader");
+    if (nav) nav.style.backgroundColor = "#182433";
+  });
+
+  await bob.page.locator(".glpi-rt-bell-button").click();
+  await expect(bob.page.locator(".glpi-rt-bell-panel")).toBeVisible();
+  expect(await violations(bob.page, [".glpi-rt-presence", ".glpi-rt-editor", ".glpi-rt-bell"])).toEqual([]);
+  await bob.page.locator(".glpi-rt-bell-panel").getByRole("button", { name: /^(preferences|préférences)$/i }).click();
+  await expect(bob.page.locator(".glpi-rt-prefs")).toBeVisible();
+  expect(await violations(bob.page, [".glpi-rt-prefs"])).toEqual([]);
+});
