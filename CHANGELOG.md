@@ -18,6 +18,23 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
     button, a *Send test notification* button (backed by `ajax/test_notification.php`,
     publishing directly to the administrator's own WebSocket tabs via Valkey without
     touching tickets), and a live text filter above the *Item types* checklist.
+- Bell, audio & full history UX improvements:
+  - Priority visual cues in the notification bell: rows with priority High (4), Very high
+    (5), or Major (6+) now carry `data-priority` with a colored left accent border and a
+    high-contrast `.badge.glpi-rt-priority` badge in `.glpi-rt-n-meta` (WCAG AA on light
+    and dark themes).
+  - Browser tab title badge & favicon unread dot: prefixes `document.title` with `(N)`
+    (capped at `99+`) and draws a red unread dot on the page favicon when unread
+    notifications exist, controlled by a per-browser preference (`glpi-rt-tab-badge`,
+    enabled by default) in the notification preferences dialog.
+  - Distinct notification tones & volume slider: `Chime` now supports per-browser volume
+    (`glpi-rt-sound-volume`, 10–100%, default 50%) and distinct synthesized tones for
+    mentions (`@`) and urgent / SLA alerts (`glpi-rt-sound-distinct`, enabled by default),
+    with a live volume slider and force-play *Test sound* button in preferences.
+  - Full notifications history page (`front/notifications.php`): added Priority and Entity
+    dropdown filters alongside Status and Period, plus row/select-all checkboxes and a
+    batch *Mark selected read (N)* action. Updated client translations (`fr`, `en`, `de_DE`,
+    `es_ES`, `it_IT`, `pt_BR`).
 - Ticket & list live UX improvements:
   - Floating jump pills on timelines: `.glpi-rt-jump-unread` jumps smoothly to the unread
     separator when it is outside the viewport (showing message count and `↓`/`↑` direction

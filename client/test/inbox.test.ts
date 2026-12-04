@@ -16,6 +16,7 @@ import {
   matchesQuery,
   type Preferences,
   shouldRing,
+  soundKind,
   tabs,
   timeAgo,
 } from "../src/inbox.ts";
@@ -327,4 +328,25 @@ test("matchesQuery filters by id, title, entity, requesters, event summary, or a
   assert.equal(matchesQuery(l, t42, "bob", en), true, "matches non-latest folded event author");
   assert.equal(matchesQuery(l, t99, "solution proposed", en), true, "matches event summary");
   assert.equal(matchesQuery(l, t42, "nonexistent", en), false);
+});
+
+test("soundKind distinguishes urgent (SLA / priority >= 5), mention, and default", () => {
+  const objs: InboxList["objects"] = {
+    "Ticket:1": { type: "Ticket", id: 1, title: "Normal", url: "/t/1", status: 2, priority: 3 },
+    "Ticket:2": { type: "Ticket", id: 2, title: "High", url: "/t/2", status: 2, priority: 4 },
+    "Ticket:3": { type: "Ticket", id: 3, title: "Very high", url: "/t/3", status: 2, priority: 5 },
+    "Ticket:4": { type: "Ticket", id: 4, title: "Major", url: "/t/4", status: 2, priority: 6 },
+  };
+  assert.equal(soundKind([item({ key: "Ticket:1", event: "commented" })], objs), "default");
+  assert.equal(soundKind([item({ key: "Ticket:2", event: "commented" })], objs), "default");
+  assert.equal(soundKind([item({ key: "Ticket:1", event: "mentioned" })], objs), "mention");
+  assert.equal(soundKind([item({ key: "Ticket:1", event: "ttr_soon" })], objs), "urgent");
+  assert.equal(soundKind([item({ key: "Ticket:1", event: "ttr_late" })], objs), "urgent");
+  assert.equal(soundKind([item({ key: "Ticket:3", event: "commented" })], objs), "urgent");
+  assert.equal(soundKind([item({ key: "Ticket:4", event: "commented" })], objs), "urgent");
+  assert.equal(
+    soundKind([item({ key: "Ticket:1", event: "mentioned" }), item({ key: "Ticket:3", event: "commented" })], objs),
+    "urgent",
+    "urgent outranks mention",
+  );
 });

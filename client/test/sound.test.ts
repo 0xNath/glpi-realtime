@@ -1,24 +1,38 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Chime } from "../src/sound.ts";
+import { Chime, setSoundDistinct, setSoundVolume, soundDistinct, soundVolume } from "../src/sound.ts";
 
 // The bell's chime: no sound before a user gesture (browsers forbid it), then two tones,
-// at most every 2 s.
+// at most every 2 s; distinct tones and volume are per-browser preferences.
 
-function fakeWindow(withAudio = true) {
+function fakeWindow(withAudio = true, initialState = "running") {
   const listeners = new Map<string, () => void>();
+  const store = new Map<string, string>();
   const tones: number[] = [];
+  const peaks: number[] = [];
+  let resumed = 0;
   class AC {
-    state = "running";
+    state = initialState;
     currentTime = 0;
     destination = {};
-    resume() {}
+    resume() {
+      resumed++;
+      this.state = "running";
+    }
     createOscillator() {
       return { type: "", frequency: { value: 0 }, connect: (g: any) => g, start() {}, stop() {} } as any;
     }
     createGain() {
-      return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: () => ({}) } as any;
+      return {
+        gain: {
+          setValueAtTime() {},
+          exponentialRampToValueAtTime(v: number) {
+            if (v > 0.001) peaks.push(v);
+          },
+        },
+        connect: () => ({}),
+      } as any;
     }
   }
   const osc = AC.prototype.createOscillator;
@@ -30,9 +44,13 @@ function fakeWindow(withAudio = true) {
   };
   const win = {
     ...(withAudio ? { AudioContext: AC } : {}),
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    },
     addEventListener: (type: string, fn: () => void) => listeners.set(type, fn),
   } as unknown as Window;
-  return { win, gesture: (type = "click") => listeners.get(type)?.(), tones };
+  return { win, gesture: (type = "click") => listeners.get(type)?.(), tones, peaks, resumed: () => resumed };
 }
 
 test("silent before a gesture, two tones after, at most every 2 s", (t) => {
@@ -49,6 +67,52 @@ test("silent before a gesture, two tones after, at most every 2 s", (t) => {
   t.mock.timers.tick(2_000);
   chime.play();
   assert.equal(tones.length, 4);
+});
+
+test("distinct tones for mention and urgent, falling back to default when disabled", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  const { win, gesture, tones } = fakeWindow();
+  assert.equal(soundDistinct(win), true, "enabled by default");
+  const chime = new Chime(win);
+  gesture();
+
+  chime.play("mention");
+  assert.deepEqual(tones, [784, 1046, 1568]);
+
+  t.mock.timers.tick(2_000);
+  tones.length = 0;
+  chime.play("urgent");
+  assert.deepEqual(tones, [1046, 880, 1046]);
+
+  setSoundDistinct(false, win);
+  assert.equal(soundDistinct(win), false);
+  t.mock.timers.tick(2_000);
+  tones.length = 0;
+  chime.play("urgent");
+  assert.deepEqual(tones, [880, 1320], "disabled: plays default tone");
+});
+
+test("volume helper clamps 10..100 and scales peak gain; force bypasses throttle and resumes", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  const { win, tones, peaks, resumed } = fakeWindow(true, "suspended");
+  assert.equal(soundVolume(win), 50, "default volume is 50");
+  assert.equal(setSoundVolume(5, win), 10, "clamped to min 10");
+  assert.equal(soundVolume(win), 10);
+  assert.equal(setSoundVolume(150, win), 100, "clamped to max 100");
+  assert.equal(soundVolume(win), 100);
+  assert.equal(setSoundVolume(50, win), 50);
+
+  const chime = new Chime(win);
+  // force: true creates/resumes AudioContext and bypasses throttle.
+  chime.play("default", { force: true, volume: 10 });
+  assert.ok(resumed() >= 1);
+  assert.deepEqual(tones, [880, 1320]);
+  assert.ok(Math.abs(peaks[0] - 0.03) < 1e-6, "volume 10 -> peak 0.03");
+
+  peaks.length = 0;
+  chime.play("default", { force: true, volume: 100 });
+  assert.equal(tones.length, 4, "force bypasses 2 s throttle");
+  assert.ok(Math.abs(peaks[0] - 0.30) < 1e-6, "volume 100 -> peak 0.30");
 });
 
 test("no Web Audio: silent, nothing thrown", () => {

@@ -1,5 +1,7 @@
 import { own, register } from "./i18n.ts";
 import { glpiHeaders } from "./http.ts";
+import type { SoundKind } from "./sound.ts";
+export type { SoundKind };
 /**
  * The notification inbox ("bell"): data from GLPI (ajax/inbox.php), grouping and texts.
  * Queues, events and preferences follow the Notifier+ plugin.
@@ -181,6 +183,13 @@ export const LABELS = register("inbox", {
     columns: ["Élément", "N°", "Date", "Statut", "Priorité", "Entité", "Demandeur", "Type", "Utilisateur", "Événement", "Détail", "Actions"],
     allStatuses: "Tous les statuts",
     statusFilter: "Filtrer par statut",
+    allPriorities: "Toutes les priorités",
+    priorityFilter: "Filtrer par priorité",
+    allEntities: "Toutes les entités",
+    entityFilter: "Filtrer par entité",
+    selectAll: "Tout sélectionner",
+    selectRow: (id: number) => `Sélectionner #${id}`,
+    markSelected: (n: number) => `Marquer la sélection (${n})`,
     periodFilter: "Filtrer par période",
     periods: { "": "Toutes les périodes", today: "Aujourd'hui", week: "7 derniers jours", month: "30 derniers jours" } as Record<string, string>,
     p: {
@@ -197,7 +206,10 @@ export const LABELS = register("inbox", {
       sound: "Son",
       soundTest: "Tester",
       soundTestHint: "Jouer le son de notification",
+      soundVolume: "Volume",
+      soundDistinct: "Sons distincts pour les mentions (@) et urgences / SLA",
       desktop: "Notifications du bureau quand GLPI est en arrière-plan (ce navigateur)",
+      tabBadge: "Compteur dans le titre et l'icône de l'onglet (ce navigateur)",
       soundQueues: { sound_new: "Nouveaux", sound_mine: "Mes tickets", sound_team: "Équipe", sound_observed: "Observés", sound_requested: "Demandés", sound_other: "Autres", sound_ended: "Résolus / clos" } as Record<string, string>,
       style: "Regroupement sur un même élément",
       styleHelp: "Choisit comment résumer plusieurs événements ou modifications de champs sur un même ticket.",
@@ -324,6 +336,13 @@ export const LABELS = register("inbox", {
     columns: ["Item", "No.", "Date", "Status", "Priority", "Entity", "Requester", "Type", "User", "Event", "Detail", "Actions"],
     allStatuses: "All statuses",
     statusFilter: "Filter by status",
+    allPriorities: "All priorities",
+    priorityFilter: "Filter by priority",
+    allEntities: "All entities",
+    entityFilter: "Filter by entity",
+    selectAll: "Select all",
+    selectRow: (id: number) => `Select #${id}`,
+    markSelected: (n: number) => `Mark selected read (${n})`,
     periodFilter: "Filter by period",
     periods: { "": "All periods", today: "Today", week: "Last 7 days", month: "Last 30 days" } as Record<string, string>,
     p: {
@@ -340,7 +359,10 @@ export const LABELS = register("inbox", {
       sound: "Sound",
       soundTest: "Test sound",
       soundTestHint: "Play the notification sound",
+      soundVolume: "Volume",
+      soundDistinct: "Distinct tones for mentions (@) and urgent / SLA alerts",
       desktop: "Desktop notifications while GLPI is in the background (this browser)",
+      tabBadge: "Unread count in browser tab title and icon (this browser)",
       soundQueues: { sound_new: "New", sound_mine: "Mine", sound_team: "Team", sound_observed: "Observed", sound_requested: "Requested", sound_other: "Others", sound_ended: "Resolved / closed" } as Record<string, string>,
       style: "Grouping on the same item",
       styleHelp: "Controls how multiple events or field edits on the same ticket are summarized.",
@@ -500,6 +522,17 @@ export function arrivals(prev: InboxList | null, next: InboxList): InboxItem[] {
 export function shouldRing(items: InboxItem[], prefs: Preferences): boolean {
   if (!prefs.sound_enabled) return false;
   return items.some((i) => !!prefs[i.queue === "resolved" || i.queue === "closed" ? "sound_ended" : `sound_${i.queue}`]);
+}
+
+/** Picks the chime tone for a batch of newly arrived notifications. */
+export function soundKind(fresh: InboxItem[], objects: Record<string, InboxObject>): SoundKind {
+  if (fresh.some((i) => i.event === "ttr_late" || i.event === "ttr_soon" || (objects[i.key]?.priority ?? 0) >= 5)) {
+    return "urgent";
+  }
+  if (fresh.some((i) => i.event === "mentioned")) {
+    return "mention";
+  }
+  return "default";
 }
 
 /** How long before `now` the instant `ts` (Unix seconds) was, whatever the timezones. */

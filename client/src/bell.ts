@@ -15,10 +15,12 @@ import {
   matchesQuery,
   type Preferences,
   shouldRing,
+  soundKind,
   type Tab,
   tabs,
   timeAgo,
 } from "./inbox.ts";
+import { setSoundDistinct, setSoundVolume, soundDistinct, type SoundKind, soundVolume } from "./sound.ts";
 
 /** Debounce for live notification pushes (ms). */
 export const INBOX_DEBOUNCE_MS = 250;
@@ -192,6 +194,35 @@ export function subEvents(
 }
 
 const NOTICE_DISMISS_MS = 4_000;
+const TAB_BADGE_KEY = "glpi-rt-tab-badge";
+const TITLE_BADGE_RE = /^\(\d+\+?\)\s*/;
+
+/** Whether the unread counter in the browser tab title and favicon is enabled (default true). */
+export function tabBadgeEnabled(win: Window = window): boolean {
+  try {
+    return win.localStorage?.getItem(TAB_BADGE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+/** Enables or disables the browser tab title badge and favicon unread dot in this browser. */
+export function setTabBadge(on: boolean, win: Window = window): void {
+  try {
+    win.localStorage?.setItem(TAB_BADGE_KEY, on ? "1" : "0");
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export type RingFn = (kind?: SoundKind, opts?: { force?: boolean; volume?: number }) => void;
+
+function priorityTier(priority?: number): "high" | "very-high" | "major" | null {
+  if (typeof priority !== "number" || priority < 4) return null;
+  if (priority >= 6) return "major";
+  if (priority === 5) return "very-high";
+  return "high";
+}
 
 function storage(key: string, value?: string): string | null {
   try {
@@ -208,7 +239,7 @@ export interface BellOptions {
   api: InboxApi;
   t: Labels;
   rootDoc: string;
-  ring: () => void;
+  ring: RingFn;
   /** Navigation (tests). */
   go?: (url: string) => void;
 }
@@ -233,6 +264,9 @@ export class Bell {
   private readonly tabsEl: HTMLElement;
   private readonly listEl: HTMLElement;
   private readonly markAllBtn: HTMLElement;
+  private faviconOrig: string | null = null;
+  private faviconApplied = false;
+  private wantFaviconDot = false;
 
   constructor(opts: BellOptions) {
     this.o = { go: (url) => (opts.doc.defaultView!.location.href = url), ...opts };
@@ -388,7 +422,7 @@ export class Bell {
     });
     this.o.ctl.onChange((list, ring, fresh) => {
       this.render(list);
-      if (ring) this.ringing();
+      if (ring) this.ringing(soundKind(fresh, list.objects));
       if (fresh.length) notifyDesktop(this.o.doc, list, fresh, this.o.t);
     });
   }
@@ -410,11 +444,11 @@ export class Bell {
     storage("glpi-rt-bell-min", "1");
   }
 
-  private ringing(): void {
+  private ringing(kind: SoundKind = "default"): void {
     this.root.classList.remove("is-ringing");
     void this.root.offsetWidth; // restart the animation
     this.root.classList.add("is-ringing");
-    this.o.ring();
+    this.o.ring(kind);
   }
 
   private markAllTitle(): string {
@@ -422,8 +456,68 @@ export class Bell {
     return this.tab === "all" || !t.tabs[this.tab] ? t.markAllHint : t.markTabHint(t.tabs[this.tab]);
   }
 
+  private syncTabBadge(total: number): void {
+    const { doc } = this.o;
+    const win = doc.defaultView ?? window;
+    const on = tabBadgeEnabled(win);
+    const baseTitle = (doc.title ?? "").replace(TITLE_BADGE_RE, "");
+    const nextTitle = on && total > 0 ? `(${total > 99 ? "99+" : total}) ${baseTitle}` : baseTitle;
+    if (doc.title !== nextTitle) doc.title = nextTitle;
+
+    const link = doc.querySelector<HTMLLinkElement>('link[rel="icon"], link[rel="shortcut icon"]');
+    this.wantFaviconDot = on && total > 0;
+    if (!this.wantFaviconDot) {
+      if (this.faviconApplied && link && this.faviconOrig !== null) {
+        link.setAttribute("href", this.faviconOrig);
+        this.faviconApplied = false;
+      }
+      return;
+    }
+    if (!link) return;
+    if (this.faviconOrig === null) {
+      const href = link.getAttribute("href") ?? link.href ?? "";
+      if (!href) return;
+      this.faviconOrig = href;
+    }
+    if (this.faviconApplied) return;
+    try {
+      const canvas = doc.createElement("canvas") as HTMLCanvasElement;
+      canvas.width = 32;
+      canvas.height = 32;
+      const ctx = canvas.getContext?.("2d");
+      if (!ctx) return;
+      const img = doc.createElement("img");
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (!this.wantFaviconDot) return;
+        try {
+          ctx.clearRect(0, 0, 32, 32);
+          ctx.drawImage(img, 0, 0, 32, 32);
+          ctx.beginPath();
+          ctx.arc(24, 8, 7, 0, Math.PI * 2);
+          ctx.fillStyle = "#d63939";
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = "#ffffff";
+          ctx.stroke();
+          const dataUrl = canvas.toDataURL("image/png");
+          if (dataUrl && dataUrl.startsWith("data:")) {
+            link.setAttribute("href", dataUrl);
+            this.faviconApplied = true;
+          }
+        } catch {
+          /* cross-origin tainted or canvas unavailable */
+        }
+      };
+      img.onerror = () => {};
+      img.src = this.faviconOrig;
+    } catch {
+      /* canvas/Image unavailable */
+    }
+  }
+
   render(list: InboxList): void {
-    const { doc, t } = this.o;
+    const { t } = this.o;
     const shown = tabs(list.preferences, list.can_see_others, list.interface);
     if (!shown.includes(this.tab)) this.tab = "all";
     this.markAllBtn.setAttribute("title", this.markAllTitle());
@@ -431,6 +525,7 @@ export class Bell {
     const total = list.counts.all ?? 0;
     this.badge.hidden = total === 0;
     this.badge.textContent = total > 99 ? "99+" : String(total);
+    this.syncTabBadge(total);
 
     this.tabsEl.replaceChildren(
       ...shown.map((tab) => {
@@ -463,7 +558,6 @@ export class Bell {
     this.listEl.replaceChildren(
       ...(gs.length ? gs.slice(0, 50).map((g) => this.row(list, g)) : [h("li", { class: "glpi-rt-empty", text: hasQuery ? t.noMatches : t.empty })]),
     );
-    void doc;
   }
 
   private toggleSearch(open = Boolean(this.searchBar.hidden)): void {
@@ -564,9 +658,15 @@ export class Bell {
       ) as HTMLButtonElement;
       actions.append(assumeBtn);
     }
+    const tier = priorityTier(g.object.priority);
     return h(
       "li",
-      { class: `glpi-rt-n${g.unread ? " is-unread" : ""}`, "data-key": g.key, "data-queue": g.queue },
+      {
+        class: `glpi-rt-n${g.unread ? " is-unread" : ""}`,
+        "data-key": g.key,
+        "data-queue": g.queue,
+        ...(tier ? { "data-priority": tier } : {}),
+      },
       eventIcon(latest.event),
       h(
         "div",
@@ -576,6 +676,7 @@ export class Bell {
         h(
           "div",
           { class: "glpi-rt-n-meta" },
+          tier && g.object.priority_label ? h("span", { class: "badge glpi-rt-priority", "data-priority": tier, text: g.object.priority_label }) : null,
           g.object.status_label ? h("span", { class: "badge glpi-rt-status", text: g.object.status_label }) : null,
           h("span", { text: authors(list, latest, t) }),
           h("span", { text: timeAgo(g.ts, new Date(), t), title: g.date }),
@@ -669,8 +770,9 @@ export function openPreferences(
   list: InboxList,
   t: Labels,
   save: (p: Partial<Preferences>) => Promise<void>,
-  onTestSound?: () => void,
+  onTestSound?: RingFn,
 ): void {
+  const win = doc.defaultView ?? window;
   const p = list.preferences;
   const helpdesk = list.interface === "helpdesk";
   const box = (key: string, label: string) =>
@@ -688,22 +790,66 @@ export function openPreferences(
     ),
   );
 
-  // Sound: queue checkboxes sit in an indented group and follow the master switch.
+  // Sound: volume, distinct tones and queue checkboxes sit in an indented group and follow the master switch.
   const soundEnabledInput = h("input", { type: "checkbox", class: "form-check-input m-0", name: "sound_enabled", checked: !!p.sound_enabled }) as HTMLInputElement;
+  const initVol = soundVolume(win);
+  const soundVolumeVal = h("span", { class: "glpi-rt-sound-volume-value", text: `${initVol}%` });
+  const soundVolumeInput = h("input", {
+    type: "range",
+    class: "form-range glpi-rt-sound-volume",
+    min: "10",
+    max: "100",
+    step: "10",
+    value: String(initVol),
+    "data-sound-volume": "1",
+    "aria-label": t.p.soundVolume,
+    oninput: () => {
+      soundVolumeVal.textContent = `${soundVolumeInput.value}%`;
+    },
+  }) as HTMLInputElement;
+  const soundDistinctInput = h("input", {
+    type: "checkbox",
+    class: "form-check-input m-0",
+    "data-sound-distinct": "1",
+    checked: soundDistinct(win),
+  }) as HTMLInputElement;
   const soundRow = h(
     "div",
     { class: "glpi-rt-prefs-row" },
     h("label", {}, soundEnabledInput, t.p.sound),
     onTestSound
-      ? h("button", { type: "button", class: "btn btn-sm btn-outline-secondary glpi-rt-sound-test", title: t.p.soundTestHint, onclick: () => onTestSound() }, icon("volume"), " ", t.p.soundTest)
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-sm btn-outline-secondary glpi-rt-sound-test",
+            title: t.p.soundTestHint,
+            onclick: () => onTestSound("default", { force: true, volume: Number(soundVolumeInput.value) }),
+          },
+          icon("volume"),
+          " ",
+          t.p.soundTest,
+        )
       : null,
   );
-  const soundSub = helpdesk ? null : h("div", { class: "glpi-rt-prefs-sub" }, ...Object.entries(t.p.soundQueues).map(([k, l]) => box(k, l)));
+  const soundVolumeRow = h(
+    "div",
+    { class: "glpi-rt-prefs-volume" },
+    h("span", { class: "small", text: t.p.soundVolume }),
+    soundVolumeInput,
+    soundVolumeVal,
+  );
+  const soundSub = h(
+    "div",
+    { class: "glpi-rt-prefs-sub" },
+    soundVolumeRow,
+    h("label", {}, soundDistinctInput, t.p.soundDistinct),
+    ...(helpdesk ? [] : Object.entries(t.p.soundQueues).map(([k, l]) => box(k, l))),
+  );
   const syncSound = () => {
-    if (!soundSub) return;
     const off = !soundEnabledInput.checked;
     soundSub.classList.toggle("is-disabled", off);
-    soundSub.querySelectorAll<HTMLInputElement>("input[type=checkbox]").forEach((el) => (el.disabled = off));
+    soundSub.querySelectorAll<HTMLInputElement>("input").forEach((el) => (el.disabled = off));
   };
   syncSound();
   soundEnabledInput.addEventListener("change", syncSound);
@@ -769,9 +915,10 @@ export function openPreferences(
     h("h3", { text: t.p.sound }),
     soundRow,
     soundSub,
-    desktopSupported(doc.defaultView ?? window)
-      ? h("label", {}, h("input", { type: "checkbox", class: "form-check-input m-0", "data-desktop": "1", checked: desktopEnabled(doc.defaultView ?? window) }), t.p.desktop)
+    desktopSupported(win)
+      ? h("label", {}, h("input", { type: "checkbox", class: "form-check-input m-0", "data-desktop": "1", checked: desktopEnabled(win) }), t.p.desktop)
       : null,
+    h("label", {}, h("input", { type: "checkbox", class: "form-check-input m-0", "data-tab-badge": "1", checked: tabBadgeEnabled(win) }), t.p.tabBadge),
     h("h3", { text: t.p.style }),
     h("p", { class: "glpi-rt-help", text: t.p.styleHelp }),
     styleSelect,
@@ -799,9 +946,15 @@ export function openPreferences(
     form.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input[name], select[name]").forEach((el) => {
       out[el.name] = el instanceof HTMLInputElement ? el.checked : el.value;
     });
-    // Per browser (permission asked here, on a user action), not a GLPI preference.
+    // Per-browser settings (not stored in GLPI preferences).
     const desk = form.querySelector<HTMLInputElement>("input[data-desktop]");
-    if (desk && desk.checked !== desktopEnabled(doc.defaultView ?? window)) void setDesktop(desk.checked, doc.defaultView ?? window);
+    if (desk && desk.checked !== desktopEnabled(win)) void setDesktop(desk.checked, win);
+    const tabBadge = form.querySelector<HTMLInputElement>("input[data-tab-badge]");
+    if (tabBadge) setTabBadge(tabBadge.checked, win);
+    const vol = form.querySelector<HTMLInputElement>("input[data-sound-volume]");
+    if (vol) setSoundVolume(Number(vol.value), win);
+    const distinct = form.querySelector<HTMLInputElement>("input[data-sound-distinct]");
+    if (distinct) setSoundDistinct(distinct.checked, win);
     void save(out as Partial<Preferences>).finally(() => overlay.remove());
   });
   doc.body.appendChild(overlay);
