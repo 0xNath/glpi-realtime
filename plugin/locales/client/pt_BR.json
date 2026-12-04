@@ -38,18 +38,36 @@
       "closed": "Fechados",
       "ended": "Encerrados"
     },
+    "tabHints": {
+      "all": "Todas as notificações ativas (e encerradas, se exibidas)",
+      "new": "Novos chamados ainda sem atribuição",
+      "mine": "Itens atribuídos diretamente a você",
+      "team": "Itens atribuídos a um de seus grupos",
+      "observed": "Itens em que você (ou seu grupo) é observador",
+      "requested": "Itens em que você (ou seu grupo) é requerente",
+      "other": "Atividade de outros itens visíveis em suas entidades",
+      "resolved": "Itens resolvidos",
+      "closed": "Itens fechados",
+      "ended": "Itens resolvidos e fechados combinados"
+    },
     "empty": "Nenhuma notificação",
     "markAll": "Marcar todas como lidas",
+    "markAllHint": "Marcar todas as notificações como lidas",
+    "markTabHint": "Marcar as notificações da aba \"{0}\" como lidas",
     "showRead": "Mostrar lidas",
-    "viewAll": "Ver tudo",
+    "viewAll": "Histórico",
+    "viewAllHint": "Abrir a página completa de notificações com filtros e histórico",
     "prefs": "Preferências",
     "close": "Fechar",
     "minimize": "Minimizar",
     "read": "Marcar como lida",
     "unread": "Marcar como não lida",
     "assume": "Assumir",
+    "assumeHint": "Assumir (atribuir este chamado a você)",
     "assumed": "Chamado assumido",
     "open": "Abrir",
+    "showEvents": "Mostrar detalhes de {0} eventos",
+    "hideEvents": "Ocultar detalhes de {0} eventos",
     "updates": "{0} atualizações",
     "plural": {
       "commented": "{0} novos acompanhamentos",
@@ -142,6 +160,7 @@
     },
     "p": {
       "receive": "Receber",
+      "receiveHelp": "\"Relacionados a mim\" abrange itens em que você é atribuído, observador ou requerente diretamente; \"Meus grupos\", por meio de um de seus grupos.",
       "direct": "Relacionados a mim",
       "group": "Meus grupos",
       "types": {
@@ -153,8 +172,11 @@
       "others": "Atividade em chamados, mudanças e problemas que posso ver (aba Outras)",
       "mentions": "Quando sou mencionado (@)",
       "edits": "Acompanhamentos e tarefas editados ou excluídos",
-      "shared": "Leitura compartilhada: o que eu leio fica lido para os outros técnicos em leitura compartilhada e vice-versa (onde a entidade permite a escolha)",
+      "shared": "Leitura compartilhada",
+      "sharedHelp": "O que você lê fica marcado como lido para os outros técnicos em leitura compartilhada, e vice-versa (onde a entidade permite a escolha).",
       "sound": "Som",
+      "soundTest": "Testar som",
+      "soundTestHint": "Reproduzir o som de notificação",
       "desktop": "Notificações na área de trabalho enquanto o GLPI estiver em segundo plano (este navegador)",
       "soundQueues": {
         "sound_new": "Novas",
@@ -165,15 +187,19 @@
         "sound_other": "Outras",
         "sound_ended": "Resolvidos / fechados"
       },
-      "style": "Várias alterações",
+      "style": "Agrupamento no mesmo item",
+      "styleHelp": "Define como vários eventos ou alterações de campos no mesmo chamado são resumidos.",
+      "stylePreview": "Prévia",
+      "stylePreviewTitle": "Sem acesso à VPN",
       "styles": {
-        "priority": "A mais importante",
-        "combined": "Combinadas",
-        "multiple": "\"Várias alterações\""
+        "priority": "Evento mais importante (ex.: \"Novo acompanhamento\")",
+        "combined": "Combinar eventos (ex.: \"Novo acompanhamento + Prioridade alterada\")",
+        "multiple": "Contador simples (ex.: \"3 atualizações\")"
       },
       "showResolved": "Mostrar resolvidos",
       "showClosed": "Mostrar fechados",
       "ended": "Resolvidos e fechados",
+      "endedHelp": "Define se os itens resolvidos e fechados aparecem em abas separadas ou agrupados em \"Encerrados\".",
       "endedStyles": {
         "separate": "Abas separadas",
         "ended": "Uma aba \"Encerrados\""

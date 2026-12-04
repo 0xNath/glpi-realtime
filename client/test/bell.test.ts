@@ -68,9 +68,16 @@ function bell(l: InboxList) {
   const fake = fakeApi(l);
   const ctl = new InboxController(fake.api);
   const gone: string[] = [];
-  const b = new Bell({ doc: document, ctl, api: fake.api, t: en, rootDoc: "", ring: () => {}, go: (url) => gone.push(url) });
+  let rings = 0;
+  const b = new Bell({ doc: document, ctl, api: fake.api, t: en, rootDoc: "", ring: () => rings++, go: (url) => gone.push(url) });
   const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector(sel) as T | null;
-  return { b, ctl, fake, document, gone, $ };
+  return { b, ctl, fake, document, gone, $, rings: () => rings };
+}
+
+/** Chooses an option as a user would (linkedom has no select.value setter), then "change". */
+function choose(select: HTMLSelectElement, value: string) {
+  for (const o of Array.from(select.querySelectorAll("option"))) o.toggleAttribute("selected", o.getAttribute("value") === value);
+  select.dispatchEvent(event("change", {}, { bubbles: true }));
 }
 
 test("badge: hidden at zero, the count, 99+ beyond; the name says what is shown", async () => {
@@ -366,10 +373,23 @@ test("show read ones; several events of an item unfold; a new notification rings
   const { ctl, fake, $, document } = bell(list([item({ id: 1, key: "Ticket:1", event: "commented" }), item({ id: 2, key: "Ticket:1", event: "assigned", ts: Date.now() / 1000 - 90 })]));
   await ctl.load();
   const sub = $<HTMLElement>(".glpi-rt-n-sub")!;
+  const toggle = $<HTMLElement>(".glpi-rt-n-text button")!;
   assert.equal(sub.hidden, true);
   assert.equal(sub.querySelectorAll("li").length, 2);
-  ($(".glpi-rt-n-text button") as HTMLElement).click();
+  assert.equal(toggle.classList.contains("glpi-rt-sub-toggle"), true);
+  assert.equal(toggle.textContent, "2");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(toggle.getAttribute("title"), en.showEvents(2));
+  assert.equal(toggle.getAttribute("aria-label"), en.showEvents(2));
+  toggle.click();
   assert.equal(sub.hidden, false, "unfolded");
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(toggle.getAttribute("title"), en.hideEvents(2));
+  assert.equal(toggle.getAttribute("aria-label"), en.hideEvents(2));
+  toggle.click();
+  assert.equal(sub.hidden, true, "collapsed again");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(toggle.getAttribute("title"), en.showEvents(2));
   const box = $<HTMLInputElement>(".glpi-rt-bell-foot input[type=checkbox]")!;
   box.checked = true;
   box.dispatchEvent(event("change", {}, { bubbles: true }));
@@ -422,4 +442,82 @@ test("a new notification rings the bell", async () => {
   await new Promise((r) => setTimeout(r, 300));
   await tick();
   assert.equal(rings(), 1);
+});
+
+test("tooltips: tabs, contextual mark-all, view-all and assume hints", async () => {
+  const l = list([item({ id: 1, key: "Ticket:1", queue: "new" })], { can_see_others: true });
+  l.objects["Ticket:1"].can_assign = true;
+  const { ctl, document, $ } = bell(l);
+  await ctl.load();
+
+  const tabEls = [...document.querySelectorAll<HTMLElement>(".glpi-rt-tab")];
+  assert.ok(tabEls.length > 0);
+  for (const el of tabEls) {
+    const tab = el.dataset.tab as keyof typeof en.tabHints;
+    assert.equal(el.getAttribute("title"), en.tabHints[tab], `tab ${tab} has hint`);
+  }
+
+  const markAll = $(".glpi-rt-bell-foot .btn")!;
+  assert.equal(markAll.getAttribute("title"), en.markAllHint, "all tab: global hint");
+  ($(".glpi-rt-tab[data-tab='team']") as HTMLElement).click();
+  assert.equal(markAll.getAttribute("title"), en.markTabHint(en.tabs.team), "team tab: contextual hint");
+  ($(".glpi-rt-tab[data-tab='all']") as HTMLElement).click();
+  assert.equal(markAll.getAttribute("title"), en.markAllHint, "back to all tab");
+
+  assert.equal($(".glpi-rt-view-all")!.getAttribute("title"), en.viewAllHint);
+  const assume = $(`.glpi-rt-n[data-key='Ticket:1'] button[aria-label='${en.assume}']`)!;
+  assert.equal(assume.getAttribute("title"), en.assumeHint);
+});
+
+test("preferences UX: live grouping preview, sound toggle & test button, resolved/closed style disable", async () => {
+  const l = list([item({})]);
+  l.preferences = { ...prefs, sound_enabled: false, show_resolved: false, show_closed: false };
+  const { ctl, $, document, rings } = bell(l);
+  await ctl.load();
+  ($(".glpi-rt-bell-head button[aria-label='" + en.prefs + "']") as HTMLElement).click();
+  await tick();
+
+  // Live grouping preview updates dynamically on select change.
+  const styleSelect = $<HTMLSelectElement>(".glpi-rt-prefs select[name='update_message_style']")!;
+  const preview = $(".glpi-rt-prefs-preview")!;
+  assert.match(preview.textContent ?? "", /#1248/);
+  assert.equal($(".glpi-rt-prefs-preview-text")!.textContent, en.events.commented);
+  choose(styleSelect, "combined");
+  assert.equal($(".glpi-rt-prefs-preview-text")!.textContent, `${en.events.commented} + ${en.fields.priority}`);
+  choose(styleSelect, "multiple");
+  assert.equal($(".glpi-rt-prefs-preview-text")!.textContent, en.updates(3));
+
+  // Sound queue checkboxes start disabled when sound_enabled is false, and enable when toggled on.
+  const soundEnabled = $<HTMLInputElement>(".glpi-rt-prefs input[name='sound_enabled']")!;
+  const soundSub = $(".glpi-rt-prefs-sub")!;
+  const soundQueues = [...soundSub.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+  assert.ok(soundQueues.length > 0);
+  assert.equal(soundSub.classList.contains("is-disabled"), true);
+  assert.equal(soundQueues.every((c) => c.disabled), true);
+  soundEnabled.click();
+  assert.equal(soundSub.classList.contains("is-disabled"), false);
+  assert.equal(soundQueues.every((c) => !c.disabled), true);
+  soundEnabled.click();
+  assert.equal(soundQueues.every((c) => c.disabled), true);
+
+  // Test sound button invokes ring callback.
+  const testSoundBtn = $<HTMLElement>(".glpi-rt-sound-test")!;
+  assert.ok(testSoundBtn !== null);
+  testSoundBtn.click();
+  assert.equal(rings(), 1);
+
+  // resolved_closed_style select starts disabled when both show_resolved and show_closed are false.
+  const showResolved = $<HTMLInputElement>(".glpi-rt-prefs input[name='show_resolved']")!;
+  const showClosed = $<HTMLInputElement>(".glpi-rt-prefs input[name='show_closed']")!;
+  const endedStyle = $<HTMLSelectElement>(".glpi-rt-prefs select[name='resolved_closed_style']")!;
+  assert.equal(endedStyle.disabled, true, "disabled when both off");
+  showResolved.click();
+  assert.equal(endedStyle.disabled, false, "enabled when show_resolved on");
+  showResolved.click();
+  assert.equal(endedStyle.disabled, true, "disabled again when both off");
+  showClosed.click();
+  assert.equal(endedStyle.disabled, false, "enabled when show_closed on");
+
+  // Helper texts exist for receive table, shared reading, grouping style, and ended tabs.
+  assert.ok(document.querySelectorAll(".glpi-rt-prefs .glpi-rt-help").length >= 4);
 });

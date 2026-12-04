@@ -38,18 +38,36 @@
       "closed": "Geschlossen",
       "ended": "Beendet"
     },
+    "tabHints": {
+      "all": "Alle aktiven Benachrichtigungen (und beendete, falls angezeigt)",
+      "new": "Neue, noch nicht zugewiesene Tickets",
+      "mine": "Elemente, die Ihnen direkt zugewiesen sind",
+      "team": "Elemente, die einer Ihrer Gruppen zugewiesen sind",
+      "observed": "Elemente, bei denen Sie (oder Ihre Gruppe) Beobachter sind",
+      "requested": "Elemente, bei denen Sie (oder Ihre Gruppe) Anforderer sind",
+      "other": "Aktivität bei weiteren in Ihren Einheiten sichtbaren Elementen",
+      "resolved": "Gelöste Elemente",
+      "closed": "Geschlossene Elemente",
+      "ended": "Gelöste und geschlossene Elemente zusammengefasst"
+    },
     "empty": "Keine Benachrichtigungen",
     "markAll": "Alle als gelesen markieren",
+    "markAllHint": "Alle Benachrichtigungen als gelesen markieren",
+    "markTabHint": "Benachrichtigungen im Reiter „{0}“ als gelesen markieren",
     "showRead": "Gelesene anzeigen",
-    "viewAll": "Alle anzeigen",
+    "viewAll": "Verlauf",
+    "viewAllHint": "Vollständige Benachrichtigungsseite mit Filtern und Verlauf öffnen",
     "prefs": "Einstellungen",
     "close": "Schließen",
     "minimize": "Minimieren",
     "read": "Als gelesen markieren",
     "unread": "Als ungelesen markieren",
     "assume": "Übernehmen",
+    "assumeHint": "Übernehmen (dieses Ticket Ihnen zuweisen)",
     "assumed": "Ticket übernommen",
     "open": "Öffnen",
+    "showEvents": "Details zu {0} Ereignissen anzeigen",
+    "hideEvents": "Details zu {0} Ereignissen ausblenden",
     "updates": "{0} Aktualisierungen",
     "plural": {
       "commented": "{0} neue Nachverfolgungen",
@@ -142,6 +160,7 @@
     },
     "p": {
       "receive": "Empfangen",
+      "receiveHelp": "„Mich betreffend“ gilt für Elemente, bei denen Sie direkt zugewiesen, Beobachter oder Anforderer sind; „Meine Gruppen“ für solche über eine Ihrer Gruppen.",
       "direct": "Mich betreffend",
       "group": "Meine Gruppen",
       "types": {
@@ -153,8 +172,11 @@
       "others": "Aktivität bei Tickets, Änderungen und Problemen, die ich sehen kann (Reiter Andere)",
       "mentions": "Wenn ich erwähnt werde (@)",
       "edits": "Bearbeitete oder gelöschte Nachverfolgungen und Aufgaben",
-      "shared": "Gemeinsames Lesen: Was ich lese, gilt auch für andere Techniker mit gemeinsamem Lesen als gelesen und umgekehrt (wo die Einheit die Wahl lässt)",
+      "shared": "Gemeinsames Lesen",
+      "sharedHelp": "Was Sie lesen, gilt auch für andere Techniker mit gemeinsamem Lesen als gelesen und umgekehrt (wo die Einheit die Wahl lässt).",
       "sound": "Ton",
+      "soundTest": "Ton testen",
+      "soundTestHint": "Benachrichtigungston abspielen",
       "desktop": "Desktop-Benachrichtigungen, während GLPI im Hintergrund ist (dieser Browser)",
       "soundQueues": {
         "sound_new": "Neu",
@@ -165,15 +187,19 @@
         "sound_other": "Andere",
         "sound_ended": "Gelöst / geschlossen"
       },
-      "style": "Mehrere Änderungen",
+      "style": "Gruppierung für dasselbe Element",
+      "styleHelp": "Legt fest, wie mehrere Ereignisse oder Feldänderungen am selben Ticket zusammengefasst werden.",
+      "stylePreview": "Vorschau",
+      "stylePreviewTitle": "VPN-Verbindung fehlgeschlagen",
       "styles": {
-        "priority": "Die wichtigste",
-        "combined": "Kombiniert",
-        "multiple": "\"Mehrere Änderungen\""
+        "priority": "Wichtigstes Ereignis (z. B. „Neue Nachverfolgung“)",
+        "combined": "Ereignisse kombinieren (z. B. „Neue Nachverfolgung + Priorität geändert“)",
+        "multiple": "Einfacher Zähler (z. B. „3 Aktualisierungen“)"
       },
       "showResolved": "Gelöste anzeigen",
       "showClosed": "Geschlossene anzeigen",
       "ended": "Gelöst und geschlossen",
+      "endedHelp": "Legt fest, ob gelöste und geschlossene Elemente in getrennten Reitern oder zusammen unter „Beendet“ erscheinen.",
       "endedStyles": {
         "separate": "Getrennte Reiter",
         "ended": "Ein Reiter \"Beendet\""
