@@ -31,6 +31,8 @@
       "new": "Nuevas",
       "mine": "Mías",
       "team": "Equipo",
+      "observed": "Observados",
+      "requested": "Solicitados",
       "other": "Otras",
       "resolved": "Resueltos",
       "closed": "Cerrados",
@@ -158,6 +160,8 @@
         "sound_new": "Nuevas",
         "sound_mine": "Mías",
         "sound_team": "Equipo",
+        "sound_observed": "Observados",
+        "sound_requested": "Solicitados",
         "sound_other": "Otras",
         "sound_ended": "Resueltos / cerrados"
       },

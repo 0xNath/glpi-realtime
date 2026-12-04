@@ -140,6 +140,7 @@ final class InboxStore
             if (!isset($objects[$key])) {
                 continue; // not readable any more, or beyond the limit
             }
+            $roles = InboxView::roles((string) $r['itemtype'], $objects[$key], $uid, $myGroups);
             $queue = InboxView::queue((string) $r['itemtype'], $objects[$key], (string) $r['channel'], $uid, $myGroups);
             if (!InboxView::visible($queue, $prefs)) {
                 continue;
@@ -162,10 +163,18 @@ final class InboxStore
                 // The instant, unambiguous: `date` is in GLPI's timezone, without the zone.
                 'ts'      => (int) strtotime((string) $r['date_creation']),
                 'queue'   => $queue,
+                'roles'   => $roles,
             ];
         }
         foreach ($objects as &$o) {
-            unset($o['assigned_users'], $o['assigned_groups']);
+            unset(
+                $o['assigned_users'],
+                $o['assigned_groups'],
+                $o['observer_users'],
+                $o['observer_groups'],
+                $o['requester_users'],
+                $o['requester_groups'],
+            );
         }
         unset($o);
 
@@ -218,7 +227,7 @@ final class InboxStore
         return $o;
     }
 
-    /** Assigned users and groups, for the queues: two queries per item type. */
+    /** Actors (assigned, observers, requesters) for the queues and role filters: two queries per item type. */
     private static function addAssignments(array &$objects): void
     {
         global $DB;
@@ -228,15 +237,32 @@ final class InboxStore
                 $ids[$o['type']][] = $o['id'];
             }
         }
+        $userFields = [
+            CommonITILActor::ASSIGN    => 'assigned_users',
+            CommonITILActor::OBSERVER  => 'observer_users',
+            CommonITILActor::REQUESTER => 'requester_users',
+        ];
+        $groupFields = [
+            CommonITILActor::ASSIGN    => 'assigned_groups',
+            CommonITILActor::OBSERVER  => 'observer_groups',
+            CommonITILActor::REQUESTER => 'requester_groups',
+        ];
         foreach ($ids as $type => $list) {
             [$userLink, $groupLink, $fk] = GlpiDirectory::LINKS[$type];
             foreach ($list as $id) {
                 $objects["$type:$id"]['assigned_users'] = [];
                 $objects["$type:$id"]['assigned_groups'] = [];
+                $objects["$type:$id"]['observer_users'] = [];
+                $objects["$type:$id"]['observer_groups'] = [];
+                $objects["$type:$id"]['requester_users'] = [];
+                $objects["$type:$id"]['requester_groups'] = [];
             }
-            foreach ([[$userLink, 'users_id', 'assigned_users'], [$groupLink, 'groups_id', 'assigned_groups']] as [$link, $col, $field]) {
-                foreach ($DB->request(['SELECT' => [$fk, $col], 'FROM' => $link::getTable(), 'WHERE' => [$fk => $list, 'type' => CommonITILActor::ASSIGN]]) as $row) {
-                    $objects["$type:{$row[$fk]}"][$field][] = (int) $row[$col];
+            foreach ([[$userLink, 'users_id', $userFields], [$groupLink, 'groups_id', $groupFields]] as [$link, $col, $fields]) {
+                foreach ($DB->request(['SELECT' => [$fk, $col, 'type'], 'FROM' => $link::getTable(), 'WHERE' => [$fk => $list]]) as $row) {
+                    $field = $fields[(int) $row['type']] ?? null;
+                    if ($field !== null) {
+                        $objects["$type:{$row[$fk]}"][$field][] = (int) $row[$col];
+                    }
                 }
             }
         }
@@ -370,7 +396,7 @@ final class InboxStore
         $list = self::list($uid);
         $done = [];
         foreach ($list['items'] as $i) {
-            if ($i['is_read'] || !InboxView::inTab($i['queue'], $tab) || isset($done[$i['key']])) {
+            if ($i['is_read'] || !InboxView::inTab($i['queue'], $tab, $i['roles'] ?? []) || isset($done[$i['key']])) {
                 continue;
             }
             $done[$i['key']] = true;
