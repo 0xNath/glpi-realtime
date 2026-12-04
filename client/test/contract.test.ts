@@ -200,7 +200,7 @@ test("every ClientMsg variant is covered", () => {
 
 test("shared protocol constants match Rust", () => {
   const protoRs = readFileSync(resolve(ROOT, "server/src/protocol.rs"), "utf8");
-  const draftsRs = readFileSync(resolve(ROOT, "server/src/drafts.rs"), "utf8");
+  const draftsRs = readFileSync(resolve(ROOT, "server/src/drafts/mod.rs"), "utf8");
 
   const verMatch = protoRs.match(/pub const VERSION:\s*u8\s*=\s*(\d+);/);
   assert.ok(verMatch, "VERSION found in server/src/protocol.rs");
@@ -211,7 +211,7 @@ test("shared protocol constants match Rust", () => {
   assert.equal(CLOSE_REVOKED, Number(revokedMatch[1]));
 
   const maxHtmlMatch = draftsRs.match(/pub const MAX_HTML:\s*usize\s*=\s*(\d+)\s*\*\s*(\d+);/);
-  assert.ok(maxHtmlMatch, "MAX_HTML found in server/src/drafts.rs");
+  assert.ok(maxHtmlMatch, "MAX_HTML found in server/src/drafts/mod.rs");
   assert.equal(MAX_HTML, Number(maxHtmlMatch[1]) * Number(maxHtmlMatch[2]));
 });
 

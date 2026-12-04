@@ -457,7 +457,7 @@ fn enums_and_message_tags_match_between_rust_and_ts() {
     assert_eq!(
         rust_draft_kinds,
         ts_string_union(PROTOCOL_TS, "DraftKind"),
-        "DraftKind mismatch between server/src/drafts.rs and client/src/protocol.ts"
+        "DraftKind mismatch between server/src/drafts/mod.rs and client/src/protocol.ts"
     );
 
     let rust_server_tags: BTreeSet<String> = all_server_messages()

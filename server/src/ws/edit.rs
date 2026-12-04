@@ -1,4 +1,4 @@
-//! Editing in a joined room: field locks, `compose`, and shared drafts (drafts.rs). A
+//! Editing in a joined room: field locks, `compose`, and shared drafts (drafts/mod.rs). A
 //! draft's content is never logged.
 
 use std::collections::BTreeMap;
