@@ -49,6 +49,11 @@ Events::onUpdate(new Ticket(['id' => 5], ['date_mod']));
 $b = take('Ticket:5');
 check($b['events'] === [['kind' => 'item.update', 'fields' => ['status', 'priority']]], 'one item.update with every changed field, noise dropped');
 check($b['regrant'] === false, 'no regrant for ordinary updates');
+Events::onUpdate(new Ticket(['id' => 5], [
+    'date_mod', 'date_creation', 'users_id_lastupdater', 'actiontime',
+    'takeintoaccount_delay_stat', 'takeintoaccountdate', 'waiting_duration', 'close_delay_stat', 'solve_delay_stat',
+]));
+check(take('Ticket:5') === null, 'timeline/stat noise fields alone emit no item.update');
 Events::onAdd(new Ticket(['id' => 6]));
 check(take('Ticket:6') === null, 'nothing for a new ticket');
 Events::onUpdate(new Ticket(['id' => 5], ['entities_id']));

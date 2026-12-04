@@ -6,6 +6,15 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- Checking a task checkbox in a ticket timeline no longer causes the concurrency guard to
+  reject a subsequent save of the main fields form: `ConcurrencyGuard` now compares a
+  fingerprint of editable fields and actors when `date_mod` advances, so timeline side
+  effects (such as `date_mod`, `users_id_lastupdater`, `actiontime`, or
+  `takeintoaccount*` statistics) do not trigger false conflicts while concurrent field or
+  actor edits are still blocked. `Events::NOISE` also ignores `takeintoaccount*`,
+  `waiting_duration`, `close_delay_stat`, and `solve_delay_stat` to prevent spurious
+  `item.update` events.
+
 - Graceful shutdown drain and `/readyz` readiness probe: added an atomic draining state on
   the server, a `GET /readyz` endpoint (on both the main and optional `[metrics]`
   listeners) returning `200` when ready and `503 Service Unavailable` once shutdown begins
