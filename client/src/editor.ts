@@ -1,7 +1,8 @@
 import { register } from "./i18n.ts";
 import { h, icon } from "./dom.ts";
 import type { Holder, PresenceUser, ServerMsg, ServerMsgOf } from "./protocol.ts";
-import { noun } from "./updates.ts";
+import { formatFields, noun } from "./updates.ts";
+import { setLockHolder } from "./presence.ts";
 import { itemtypeOf } from "./room.ts";
 import { MARK, SEL } from "./glpi.ts";
 
@@ -35,6 +36,8 @@ export class EditorState {
   /** Someone else changed the ticket since the page was loaded. */
   stale = false;
   staleBy = "";
+  /** Unique field names changed by `item.update` events since load. */
+  staleFields: string[] = [];
   /** Our lock was taken over. */
   lost = false;
   dirty = false;
@@ -51,12 +54,17 @@ export class EditorState {
     this.holder = holder;
   }
 
-  onEvent(kind: string, by: { id: number; name: string }): void {
+  onEvent(kind: string, by: { id: number; name: string }, fields?: string[]): void {
     if (!FIELD_EVENTS.test(kind)) return;
     // Our own save from this tab reloads the page; anything else changed the values.
     if (this.mine() && by.id === this.selfId && by.id !== 0) return;
     this.stale = true;
     this.staleBy = by.name;
+    if (kind === "item.update" && fields?.length) {
+      for (const f of fields) {
+        if (f && !this.staleFields.includes(f)) this.staleFields.push(f);
+      }
+    }
   }
 
   mode(): Mode {
@@ -84,8 +92,14 @@ const TEXT = register("editor", {
     solution: (n: string, it: string) => `${n} ajoute une solution : le statut de ${it} va changer, ses champs sont bloqués jusqu'à l'envoi.`,
     pending: (n: string, it: string) => `${n} met ${it} en attente : ses champs sont bloqués jusqu'à l'envoi.`,
     takeOver: "Prendre la main",
+    takeOverHint: "Vous pourrez prendre la main dès que cette personne sera inactive.",
+    mine: "Vous modifiez les champs",
+    mineDirtyHint: "Enregistrez ou actualisez la page pour libérer les champs.",
+    release: "Libérer",
     stale: (n: string, it: string) => `${n || "Quelqu'un"} a modifié ${it}. Actualisez avant de modifier ses champs.`,
+    staleFields: (n: string, fields: string, it: string) => `${n || "Quelqu'un"} a modifié ${fields} de ${it}. Actualisez avant de modifier ses champs.`,
     mineStale: (n: string, it: string) => `${n || "Quelqu'un"} a modifié ${it} pendant votre saisie : vérifiez avant d'enregistrer.`,
+    mineStaleFields: (n: string, fields: string, it: string) => `${n || "Quelqu'un"} a modifié ${fields} de ${it} pendant votre saisie : vérifiez avant d'enregistrer.`,
     lost: (n: string) => `${n} a pris la main sur les champs. Vos modifications non enregistrées ne peuvent plus être enregistrées.`,
     refresh: "Actualiser",
     since: (m: number) => (m < 1 ? "depuis un instant" : `depuis ${m} min`),
@@ -95,8 +109,14 @@ const TEXT = register("editor", {
     solution: (n: string, it: string) => `${n} is adding a solution: the status of ${it} will change, its fields are locked until it is sent.`,
     pending: (n: string, it: string) => `${n} is putting ${it} on hold: its fields are locked until it is sent.`,
     takeOver: "Take over",
+    takeOverHint: "You will be able to take over once they become inactive.",
+    mine: "You are editing the fields",
+    mineDirtyHint: "Save or refresh the page to release the fields.",
+    release: "Release",
     stale: (n: string, it: string) => `${n || "Someone"} changed ${it}. Refresh before editing its fields.`,
+    staleFields: (n: string, fields: string, it: string) => `${n || "Someone"} changed ${fields} of ${it}. Refresh before editing its fields.`,
     mineStale: (n: string, it: string) => `${n || "Someone"} changed ${it} while you were editing: check before saving.`,
+    mineStaleFields: (n: string, fields: string, it: string) => `${n || "Someone"} changed ${fields} of ${it} while you were editing: check before saving.`,
     lost: (n: string) => `${n} took over the fields. Your unsaved changes can no longer be saved.`,
     refresh: "Refresh",
     since: (m: number) => (m < 1 ? "for a moment" : `for ${m} min`),
@@ -199,6 +219,7 @@ export class FieldsEditor {
   private readonly doc: Document;
   private readonly client: EditorClient;
   private readonly room: string;
+  private readonly code: "fr" | "en";
   private readonly t: (typeof TEXT)["en"];
   /** "ce ticket", "this change"... */
   private readonly it: string;
@@ -214,9 +235,9 @@ export class FieldsEditor {
     this.target = target;
     this.client = client;
     this.room = room;
-    const code = lang.slice(0, 2).toLowerCase() === "fr" ? "fr" : "en";
-    this.t = TEXT[code];
-    this.it = noun(itemtypeOf(room), code).this;
+    this.code = lang.slice(0, 2).toLowerCase() === "fr" ? "fr" : "en";
+    this.t = TEXT[this.code];
+    this.it = noun(itemtypeOf(room), this.code).this;
     this.bar = h("div", { class: "glpi-rt-editor", role: "status", hidden: true });
     // The lock state may have arrived before the form did.
     this.state.conn = client.conn;
@@ -242,7 +263,7 @@ export class FieldsEditor {
     client.on("event", (m) => {
       if (m.room !== this.room) return;
       this.state.selfId = this.client.user?.id;
-      this.state.onEvent(m.kind, m.by);
+      this.state.onEvent(m.kind, m.by, m.fields);
       this.apply();
     });
     client.on("presence", (m) => {
@@ -288,9 +309,11 @@ export class FieldsEditor {
       this.flash();
       return;
     }
+    const wasDirty = this.state.dirty;
     if (e.type === "input" || e.type === "change" || e.type === "paste") this.state.dirty = true;
     this.state.lastInput = Date.now();
     if (!this.state.mine() && !this.state.forbidden) this.client.lock(this.room);
+    else if (!wasDirty && this.state.dirty && this.state.mine()) this.apply();
   }
 
   private flash(): void {
@@ -319,9 +342,14 @@ export class FieldsEditor {
     this.doc.body.classList.toggle("glpi-rt-fields-locked", blocked);
     const t = this.t;
     const holder = this.state.holder;
+    // Reflect another user holding the fields lock on their presence avatar.
+    setLockHolder(this.doc, this.room, holder && !this.state.mine() ? holder.id : null, this.client.user?.id);
+    this.bar.classList.toggle("is-mine", mode === "mine" && !holder?.reason);
+    this.bar.removeAttribute("title");
     const children: Array<Node | string> = [];
     const refresh = () =>
       h("button", { type: "button", class: "btn btn-sm btn-primary", text: t.refresh, onclick: () => this.doc.defaultView?.location.reload() });
+    const changedFields = formatFields(this.state.staleFields, this.code);
     switch (mode) {
       case "other": {
         const minutes = Math.floor((Date.now() / 1000 - (holder?.since ?? 0)) / 60);
@@ -331,17 +359,32 @@ export class FieldsEditor {
         // Held for an answer being written: taking it over would change the status under them.
         if (!this.holderActive && !holder?.reason) {
           children.push(h("button", { type: "button", class: "btn btn-sm btn-outline-warning", text: t.takeOver, onclick: () => this.client.lock(this.room, true) }));
+        } else if (this.holderActive && !holder?.reason) {
+          this.bar.title = t.takeOverHint;
         }
         break;
       }
-      case "stale":
-        children.push(icon("refresh"), h("span", { class: "glpi-rt-editor-text", text: t.stale(this.state.staleBy, this.it) }), refresh());
+      case "stale": {
+        const text = changedFields ? t.staleFields(this.state.staleBy, changedFields, this.it) : t.stale(this.state.staleBy, this.it);
+        children.push(icon("refresh"), h("span", { class: "glpi-rt-editor-text", text }), refresh());
         break;
-      case "mine-stale":
-        children.push(icon("alert-triangle"), h("span", { class: "glpi-rt-editor-text", text: t.mineStale(this.state.staleBy, this.it) }), refresh());
+      }
+      case "mine-stale": {
+        const text = changedFields ? t.mineStaleFields(this.state.staleBy, changedFields, this.it) : t.mineStale(this.state.staleBy, this.it);
+        children.push(icon("alert-triangle"), h("span", { class: "glpi-rt-editor-text", text }), refresh());
+        break;
+      }
+      case "mine":
+        if (!holder?.reason) {
+          children.push(icon("lock"), h("span", { class: "glpi-rt-editor-text", text: t.mine }));
+          if (!this.state.dirty) {
+            children.push(h("button", { type: "button", class: "btn btn-sm btn-outline-secondary glpi-rt-editor-release", text: t.release, onclick: () => this.client.unlock(this.room) }));
+          } else {
+            this.bar.title = t.mineDirtyHint;
+          }
+        }
         break;
       case "free":
-      case "mine":
         break; // nothing to say
       case "lost":
         children.push(icon("lock"), h("span", { class: "glpi-rt-editor-text", text: t.lost(holder?.name ?? "") }), refresh());

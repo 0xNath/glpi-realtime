@@ -6,7 +6,11 @@
     "left": "{1}-Entwurf hinterlassen von {0}",
     "taken": "{0} hat diesen Entwurf übernommen: senden Sie ihn nur, wenn Sie sicher sind.",
     "shared": "{0} schreibt bereits an diesem gemeinsamen Entwurf: Ihrer bleibt persönlich.",
-    "tooLarge": "Der Entwurf ist zum Teilen zu groß."
+    "tooLarge": "Der Entwurf ist zum Teilen zu groß.",
+    "statusShared": "Live geteilter Entwurf",
+    "statusSharedHint": "Kollegen können diesen Entwurf live verfolgen; er bleibt beim Neuladen der Seite erhalten.",
+    "statusLocal": "Entwurf lokal gespeichert",
+    "statusLocalHint": "Nur in diesem Browser gespeichert; er kann beim Neuladen der Seite wiederhergestellt werden."
   },
   "drafts.kinds": {
     "followup": "Nachverfolgung",
@@ -18,8 +22,14 @@
     "solution": "{0} fügt eine Lösung hinzu: der Status von {1} wird sich ändern, die Felder sind bis zum Absenden gesperrt.",
     "pending": "{0} setzt {1} auf wartend: die Felder sind bis zum Absenden gesperrt.",
     "takeOver": "Übernehmen",
+    "takeOverHint": "Sie können übernehmen, sobald diese Person inaktiv ist.",
+    "mine": "Sie bearbeiten die Felder",
+    "mineDirtyHint": "Speichern oder aktualisieren Sie die Seite, um die Felder freizugeben.",
+    "release": "Freigeben",
     "stale": "{0} hat {1} geändert. Aktualisieren Sie die Seite vor dem Bearbeiten der Felder.",
+    "staleFields": "{0} hat {1} von {2} geändert. Aktualisieren Sie die Seite vor dem Bearbeiten der Felder.",
     "mineStale": "{0} hat {1} während Ihrer Bearbeitung geändert: prüfen Sie vor dem Speichern.",
+    "mineStaleFields": "{0} hat {1} von {2} während Ihrer Bearbeitung geändert: prüfen Sie vor dem Speichern.",
     "lost": "{0} hat die Felder übernommen. Ihre ungespeicherten Änderungen können nicht mehr gespeichert werden.",
     "refresh": "Aktualisieren",
     "since": "seit {0} Min."
@@ -259,6 +269,15 @@
     "more": "und {0} weitere",
     "active": "aktiv bei %",
     "inactive": "inaktiv (Tab im Hintergrund oder ungenutzt)",
+    "refresh": "Aktualisieren",
+    "editing": "bearbeitet die Felder",
+    "composing": {
+      "followup": "schreibt eine Nachverfolgung…",
+      "task": "schreibt eine Aufgabe…",
+      "solution": "schreibt eine Lösung…",
+      "validation": "bereitet eine Genehmigungsanfrage vor…",
+      "document": "fügt ein Dokument hinzu…"
+    },
     "status": {
       "live": "Live",
       "connecting": "Verbinde…",
@@ -285,11 +304,15 @@
     "solutionBusy": "{0} schreibt bereits eine Lösung.",
     "solutionDone": "{0} hat bereits eine Lösung vorgeschlagen. Aktualisieren Sie die Seite, um sie zu sehen.",
     "solutionLost": "{0} hat die Lösung übernommen: Ihre kann nicht gespeichert werden.",
-    "fieldsBusy": "{0} bearbeitet die Felder von {1}: warten Sie bis zum Speichern, bevor Sie eine Lösung hinzufügen oder es auf wartend setzen."
+    "fieldsBusy": "{0} bearbeitet die Felder von {1}: warten Sie bis zum Speichern, bevor Sie eine Lösung hinzufügen oder es auf wartend setzen.",
+    "jumpOne": "Neuer Eintrag",
+    "jumpMany": "{0} neue Einträge"
   },
   "unread": {
     "since": "Neu seit Ihrem letzten Besuch",
-    "row": "Ungelesene Benachrichtigungen"
+    "row": "Ungelesene Benachrichtigungen",
+    "jumpOne": "1 neue Nachricht",
+    "jumpMany": "{0} neue Nachrichten"
   },
   "updates.actions": {
     "followup.add": "hat eine Nachverfolgung hinzugefügt",

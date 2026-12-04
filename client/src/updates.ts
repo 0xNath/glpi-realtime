@@ -98,7 +98,7 @@ const ACTIONS = register<Record<Lang, Record<string, string>>>("updates.actions"
 });
 
 /** Names of the ticket fields users care about, for `item.update`. */
-const FIELDS = register<Record<Lang, Record<string, string>>>("updates.fields", {
+export const FIELDS = register<Record<Lang, Record<string, string>>>("updates.fields", {
   fr: {
     status: "le statut",
     priority: "la priorité",
@@ -126,6 +126,22 @@ const FIELDS = register<Record<Lang, Record<string, string>>>("updates.fields", 
     entities_id: "the entity",
   },
 });
+
+export function fieldLabel(field: string, l: Lang): string | undefined {
+  return own(FIELDS[l], field);
+}
+
+/** Human-readable list of known changed fields ("the status and the priority"), or null if none. */
+export function formatFields(fields: readonly string[], l: Lang): string | null {
+  const named: string[] = [];
+  for (const f of fields) {
+    const label = fieldLabel(f, l);
+    if (label && !named.includes(label)) named.push(label);
+  }
+  const last = named.pop();
+  if (last === undefined) return null;
+  return named.length ? named.join(", ") + TEXT[l].and + last : last;
+}
 
 const TEXT = register("updates.text", {
   fr: {

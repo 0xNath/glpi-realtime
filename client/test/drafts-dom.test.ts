@@ -517,3 +517,31 @@ test("pasted images: writer uploads once, follower preview and takeover re-injec
   for (let i = 0; i < 5; i++) await tick();
   assert.match(editor.getContent(), new RegExp(`data:image/png;base64,${png}`), "re-injected in editor on takeover");
 });
+
+test("writer bar shows discreet Live shared draft status with tooltip, and Draft saved locally when offline", async () => {
+  const { document } = setup("fr");
+  const { block } = answerBlock(document);
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+
+  const status = block.querySelector<HTMLElement>(".glpi-rt-draft-bar .glpi-rt-draft-status");
+  assert.ok(status, "status badge rendered in writer bar");
+  assert.equal(status.classList.contains("is-shared"), true);
+  assert.match(status.textContent ?? "", /Brouillon partagé en direct/);
+  assert.match(status.getAttribute("title") ?? "", /collègues.*direct/i);
+
+  // Offline writer (conn = null): shows local-saved badge without Hand off button once saved locally.
+  const offline = setup("en");
+  offline.client.conn = null;
+  const offBlock = answerBlock(offline.document, "TicketTask");
+  offBlock.block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  assert.equal(offBlock.block.querySelector(".glpi-rt-draft-bar"), null, "no bar before anything is saved locally");
+  offBlock.editor.type("<p>Offline note</p>");
+  await debounce();
+  const localStatus = offBlock.block.querySelector<HTMLElement>(".glpi-rt-draft-bar .glpi-rt-draft-status");
+  assert.ok(localStatus, "local status badge shown after local save");
+  assert.equal(localStatus.classList.contains("is-local"), true);
+  assert.match(localStatus.textContent ?? "", /Draft saved locally/);
+  assert.equal(offBlock.block.querySelector(".glpi-rt-draft-bar button"), null, "no Hand off while offline");
+});

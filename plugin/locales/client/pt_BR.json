@@ -6,7 +6,11 @@
     "left": "Rascunho de {1} deixado por {0}",
     "taken": "{0} assumiu este rascunho: envie somente se tiver certeza.",
     "shared": "{0} já está escrevendo este rascunho compartilhado: o seu permanece pessoal.",
-    "tooLarge": "Rascunho grande demais para ser compartilhado."
+    "tooLarge": "Rascunho grande demais para ser compartilhado.",
+    "statusShared": "Rascunho compartilhado ao vivo",
+    "statusSharedHint": "Seus colegas podem acompanhar este rascunho em tempo real; ele é preservado se você recarregar a página.",
+    "statusLocal": "Rascunho salvo localmente",
+    "statusLocalHint": "Salvo apenas neste navegador; poderá ser restaurado se você recarregar a página."
   },
   "drafts.kinds": {
     "followup": "acompanhamento",
@@ -18,8 +22,14 @@
     "solution": "{0} está adicionando uma solução: o status de {1} vai mudar, os campos ficam bloqueados até o envio.",
     "pending": "{0} está colocando {1} em espera: os campos ficam bloqueados até o envio.",
     "takeOver": "Assumir",
+    "takeOverHint": "Você poderá assumir assim que esta pessoa ficar inativa.",
+    "mine": "Você está editando os campos",
+    "mineDirtyHint": "Salve ou atualize a página para liberar os campos.",
+    "release": "Liberar",
     "stale": "{0} alterou {1}. Atualize a página antes de editar os campos.",
+    "staleFields": "{0} alterou {1} de {2}. Atualize a página antes de editar os campos.",
     "mineStale": "{0} alterou {1} enquanto você editava: verifique antes de salvar.",
+    "mineStaleFields": "{0} alterou {1} de {2} enquanto você editava: verifique antes de salvar.",
     "lost": "{0} assumiu os campos. Suas alterações não salvas não podem mais ser salvas.",
     "refresh": "Atualizar",
     "since": "há {0} min"
@@ -259,6 +269,15 @@
     "more": "e mais {0}",
     "active": "ativo em %",
     "inactive": "inativo (aba em segundo plano ou sem uso)",
+    "refresh": "Atualizar",
+    "editing": "editando os campos",
+    "composing": {
+      "followup": "escrevendo um acompanhamento…",
+      "task": "escrevendo uma tarefa…",
+      "solution": "escrevendo uma solução…",
+      "validation": "preparando um pedido de aprovação…",
+      "document": "adicionando um documento…"
+    },
     "status": {
       "live": "Ao vivo",
       "connecting": "Conectando…",
@@ -285,11 +304,15 @@
     "solutionBusy": "{0} já está escrevendo uma solução.",
     "solutionDone": "{0} já propôs uma solução. Atualize a página para vê-la.",
     "solutionLost": "{0} assumiu a solução: a sua não pode ser salva.",
-    "fieldsBusy": "{0} está editando os campos de {1}: aguarde salvar antes de adicionar uma solução ou colocar em espera."
+    "fieldsBusy": "{0} está editando os campos de {1}: aguarde salvar antes de adicionar uma solução ou colocar em espera.",
+    "jumpOne": "Nova entrada",
+    "jumpMany": "{0} novas entradas"
   },
   "unread": {
     "since": "Novidades desde sua última visita",
-    "row": "Notificações não lidas"
+    "row": "Notificações não lidas",
+    "jumpOne": "1 nova mensagem",
+    "jumpMany": "{0} novas mensagens"
   },
   "updates.actions": {
     "followup.add": "adicionou um acompanhamento",

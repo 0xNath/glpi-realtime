@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 
-import { render, setStatus } from "../src/presence.ts";
+import { render, setLockHolder, setStatus } from "../src/presence.ts";
 import type { PresenceUser } from "../src/protocol.ts";
 import { event, page } from "./dom.ts";
 
@@ -121,4 +121,35 @@ test("without GLPI's jQuery, or when the card cannot be had: no card", async (t)
   await flush();
   assert.equal(popovers.length, 0);
   t.mock.timers.tick(5 * 60_000); // the cache forgets it
+});
+
+test("composing and fields-editing mini-badges on presence avatars", (t) => {
+  const { document } = itemPage(t);
+  setStatus(document, "Ticket:25", "live", 1);
+  render(document, "Ticket:25", [{ ...user(2, "Alice Martin"), composing: "followup" }], 1);
+  const avatar = document.querySelector<HTMLElement>(".glpi-rt-avatar[data-uid='2']")!;
+  assert.equal(avatar.classList.contains("is-composing"), true);
+  assert.equal(avatar.classList.contains("is-editing"), false);
+  assert.ok(avatar.querySelector(".glpi-rt-avatar-badge .ti-pencil"), "pencil badge");
+  assert.equal(avatar.getAttribute("title"), "Alice Martin — writing a followup…");
+  assert.match(avatar.getAttribute("aria-label") ?? "", /Alice Martin — active on this ticket — writing a followup…/);
+  assert.equal(avatar.textContent, "AM", "initials textContent preserved");
+
+  // Also holding the fields lock -> both classes and both activities in tooltip.
+  setLockHolder(document, "Ticket:25", 2, 1);
+  assert.equal(avatar.classList.contains("is-editing"), true);
+  assert.equal(avatar.getAttribute("title"), "Alice Martin — editing fields, writing a followup…");
+
+  // Stops composing, still holds fields lock -> lock badge.
+  render(document, "Ticket:25", [user(2, "Alice Martin")], 1);
+  assert.equal(avatar.classList.contains("is-composing"), false);
+  assert.equal(avatar.classList.contains("is-editing"), true);
+  assert.ok(avatar.querySelector(".glpi-rt-avatar-badge .ti-lock"), "lock badge");
+  assert.equal(avatar.getAttribute("title"), "Alice Martin — editing fields");
+
+  // Lock released -> badge and title removed.
+  setLockHolder(document, "Ticket:25", null, 1);
+  assert.equal(avatar.classList.contains("is-editing"), false);
+  assert.equal(avatar.querySelector(".glpi-rt-avatar-badge"), null);
+  assert.equal(avatar.getAttribute("title"), null);
 });

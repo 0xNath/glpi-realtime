@@ -83,3 +83,49 @@ test("no title bar yet: nothing drawn, drawn once it is there", () => {
   setStatus(document, "Ticket:5", "live", 1);
   assert.equal(document.querySelector(".glpi-rt-presence .glpi-rt-label")?.textContent, "Live");
 });
+
+test("offline and retrying show a Refresh button that reloads the page; gone when live or connecting", () => {
+  const { document, bar } = item("Ticket:6", "fr");
+  let reloads = 0;
+  Object.defineProperty(document.defaultView, "location", {
+    value: { reload: () => reloads++ },
+    configurable: true,
+  });
+
+  setStatus(document, "Ticket:6", "live", 1);
+  assert.equal(bar()?.querySelector(".glpi-rt-presence-reload"), null, "no button when live");
+
+  setStatus(document, "Ticket:6", "retrying", 1);
+  const btn = bar()?.querySelector<HTMLButtonElement>(".glpi-rt-presence-reload");
+  assert.ok(btn, "button shown while retrying");
+  assert.equal(btn.textContent, "Actualiser");
+  btn.click();
+  assert.equal(reloads, 1);
+
+  setStatus(document, "Ticket:6", "offline", 1);
+  assert.ok(bar()?.querySelector(".glpi-rt-presence-reload"), "kept when offline");
+
+  setStatus(document, "Ticket:6", "connecting", 1);
+  assert.equal(bar()?.querySelector(".glpi-rt-presence-reload"), null, "removed when connecting");
+});
+
+test("live status dot tooltip includes rounded RTT from diagnostics when available", () => {
+  const { document, dot } = item("Ticket:7", "fr");
+  let snap: { avgRttMs: number | null; lastPingRttMs: number | null } = { avgRttMs: 18.4, lastPingRttMs: 22 };
+  (document.defaultView as any).__glpiRealtimeDiagnostics = { snapshot: () => snap };
+
+  setStatus(document, "Ticket:7", "live", 1);
+  assert.match(dot()?.getAttribute("title") ?? "", /^Connecté au temps réel \(18 ms\) :/);
+  assert.equal(dot()?.getAttribute("aria-label"), dot()?.getAttribute("title"));
+
+  // Falls back to lastPingRttMs when avgRttMs is null, refreshed on hover.
+  snap = { avgRttMs: null, lastPingRttMs: 42.6 };
+  dot()!.dispatchEvent(new (document.defaultView as any).Event("mouseenter"));
+  assert.match(dot()?.getAttribute("title") ?? "", /^Connecté au temps réel \(43 ms\) :/);
+
+  // English formatting too.
+  const en = item("Ticket:8", "en");
+  (en.document.defaultView as any).__glpiRealtimeDiagnostics = { snapshot: () => ({ avgRttMs: 12, lastPingRttMs: 12 }) };
+  setStatus(en.document, "Ticket:8", "live", 1);
+  assert.match(en.dot()?.getAttribute("title") ?? "", /^Connected \(12 ms\):/);
+});

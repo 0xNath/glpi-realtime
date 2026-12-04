@@ -153,3 +153,21 @@ test("rows without a title column: the avatars go next to the item's link, else 
   assert.equal(document.querySelector("td.x .glpi-rt-row-presence") !== null, true, "the link's cell");
   assert.equal(document.querySelector("td.second .glpi-rt-row-presence") !== null, true, "the second cell");
 });
+
+test("composing users on a list row get a pencil mini-badge and activity tooltip, updated on change", async () => {
+  const { emit, list, rowOf } = setup([1], "en");
+  await scanned(list);
+  emit("presence", { room: "Ticket:1", users: [{ id: 2, name: "Bob", since: 1, active: true, composing: "task" }] });
+  let mini = rowOf(1).querySelector<HTMLElement>(".glpi-rt-row-presence .glpi-rt-mini")!;
+  assert.equal(mini.classList.contains("is-composing"), true);
+  assert.ok(mini.querySelector(".glpi-rt-avatar-badge .ti-pencil"), "pencil mini-badge shown");
+  assert.equal(mini.getAttribute("title"), "Bob — writing a task…");
+  assert.equal(mini.textContent, "BO", "badge has no text content");
+
+  // Stops composing -> signature changes, badge removed.
+  emit("presence", { room: "Ticket:1", users: [{ id: 2, name: "Bob", since: 1, active: true }] });
+  mini = rowOf(1).querySelector<HTMLElement>(".glpi-rt-row-presence .glpi-rt-mini")!;
+  assert.equal(mini.classList.contains("is-composing"), false);
+  assert.equal(mini.querySelector(".glpi-rt-avatar-badge"), null);
+  assert.match(mini.getAttribute("title") ?? "", /^Bob — active on this ticket$/);
+});

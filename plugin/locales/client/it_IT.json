@@ -6,7 +6,11 @@
     "left": "Bozza di {1} lasciata da {0}",
     "taken": "{0} ha preso il controllo di questa bozza: inviala solo se sei sicuro.",
     "shared": "{0} sta già scrivendo questa bozza condivisa: la tua resta personale.",
-    "tooLarge": "Bozza troppo grande per essere condivisa."
+    "tooLarge": "Bozza troppo grande per essere condivisa.",
+    "statusShared": "Bozza condivisa in diretta",
+    "statusSharedHint": "I colleghi possono seguire questa bozza in tempo reale; viene conservata se ricarichi la pagina.",
+    "statusLocal": "Bozza salvata localmente",
+    "statusLocalHint": "Salvata solo in questo browser; potrà essere ripristinata se ricarichi la pagina."
   },
   "drafts.kinds": {
     "followup": "followup",
@@ -18,8 +22,14 @@
     "solution": "{0} sta aggiungendo una soluzione: lo stato di {1} cambierà, i suoi campi sono bloccati fino all'invio.",
     "pending": "{0} sta mettendo {1} in sospeso: i suoi campi sono bloccati fino all'invio.",
     "takeOver": "Prendi il controllo",
+    "takeOverHint": "Potrai prendere il controllo non appena questa persona sarà inattiva.",
+    "mine": "Stai modificando i campi",
+    "mineDirtyHint": "Salva o aggiorna la pagina per liberare i campi.",
+    "release": "Libera",
     "stale": "{0} ha modificato {1}. Aggiorna la pagina prima di modificarne i campi.",
+    "staleFields": "{0} ha modificato {1} di {2}. Aggiorna la pagina prima di modificarne i campi.",
     "mineStale": "{0} ha modificato {1} mentre stavi modificando: controlla prima di salvare.",
+    "mineStaleFields": "{0} ha modificato {1} di {2} mentre stavi modificando: controlla prima di salvare.",
     "lost": "{0} ha preso il controllo dei campi. Le tue modifiche non salvate non possono più essere salvate.",
     "refresh": "Aggiorna",
     "since": "da {0} min"
@@ -259,6 +269,15 @@
     "more": "e altri {0}",
     "active": "attivo su %",
     "inactive": "inattivo (scheda in background o non utilizzata)",
+    "refresh": "Aggiorna",
+    "editing": "modifica i campi",
+    "composing": {
+      "followup": "sta scrivendo un followup…",
+      "task": "sta scrivendo un'attività…",
+      "solution": "sta scrivendo una soluzione…",
+      "validation": "sta preparando una richiesta di approvazione…",
+      "document": "sta aggiungendo un documento…"
+    },
     "status": {
       "live": "In diretta",
       "connecting": "Connessione…",
@@ -285,11 +304,15 @@
     "solutionBusy": "{0} sta già scrivendo una soluzione.",
     "solutionDone": "{0} ha già proposto una soluzione. Aggiorna la pagina per vederla.",
     "solutionLost": "{0} ha preso il controllo della soluzione: la tua non può essere salvata.",
-    "fieldsBusy": "{0} sta modificando i campi di {1}: attendi il salvataggio prima di aggiungere una soluzione o metterlo in sospeso."
+    "fieldsBusy": "{0} sta modificando i campi di {1}: attendi il salvataggio prima di aggiungere una soluzione o metterlo in sospeso.",
+    "jumpOne": "Nuova voce",
+    "jumpMany": "{0} nuove voci"
   },
   "unread": {
     "since": "Novità dall'ultima visita",
-    "row": "Notifiche non lette"
+    "row": "Notifiche non lette",
+    "jumpOne": "1 nuovo messaggio",
+    "jumpMany": "{0} nuovi messaggi"
   },
   "updates.actions": {
     "followup.add": "ha aggiunto un followup",

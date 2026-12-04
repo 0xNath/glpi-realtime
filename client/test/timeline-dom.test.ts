@@ -299,3 +299,49 @@ test("with jQuery, an item with no predecessor goes before the first, or first i
   assert.equal(used.at(-1), "prepend");
   assert.deepEqual(keys(timeline()), ["ITILFollowup:7"]);
 });
+
+test("live sync jump pill: shows when newly inserted item is off-screen, accumulates count, scrolls and hides on click", async (t) => {
+  const callbacks: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+  class FakeIO {
+    constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      callbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {}
+  }
+  const prevIO = (globalThis as any).IntersectionObserver;
+  (globalThis as any).IntersectionObserver = FakeIO;
+  t.after(() => {
+    if (prevIO === undefined) delete (globalThis as any).IntersectionObserver;
+    else (globalThis as any).IntersectionObserver = prevIO;
+  });
+
+  const served1 = `<div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}${item("ITILFollowup", 2, "two")}</div>`;
+  const served2 = `<div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}${item("ITILFollowup", 2, "two")}${item("ITILFollowup", 3, "three")}</div>`;
+  const { document, emit, timeline } = setup(t, [served1, served2]);
+
+  emit("event", { room: ROOM, kind: "followup.add", by: { id: BOB.id, name: BOB.name }, item: { type: "ITILFollowup", id: 2 } });
+  t.mock.timers.tick(1_600);
+  await settle();
+
+  const pill = document.querySelector<HTMLButtonElement>(".glpi-rt-jump-live")!;
+  assert.ok(pill, "live jump pill created");
+  assert.equal(pill.textContent, "New entry ↓");
+  callbacks[0]!([{ isIntersecting: false }]);
+  assert.equal(pill.hidden, false);
+
+  // Second live entry arrives before user scrolled: count increments on the same pill.
+  emit("event", { room: ROOM, kind: "followup.add", by: { id: BOB.id, name: BOB.name }, item: { type: "ITILFollowup", id: 3 } });
+  t.mock.timers.tick(1_600);
+  await settle();
+  assert.equal(pill.textContent, "2 new entries ↓");
+
+  const firstAdded = timeline().querySelector("[data-items-id='2']")!;
+  let scrolled = false;
+  (firstAdded as any).scrollIntoView = () => {
+    scrolled = true;
+  };
+  pill.click();
+  assert.equal(scrolled, true, "scrolls to first unseen live item");
+  assert.equal(document.querySelector(".glpi-rt-jump-live"), null, "removed after click");
+});
