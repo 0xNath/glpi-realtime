@@ -31,7 +31,7 @@ msgstr ""
 msgid "%s (as %s): %s"
 msgstr "%s (en tant que %s) : %s"
 
-#: src/ConcurrencyGuard.php:59
+#: src/ConcurrencyGuard.php:165
 #, php-format
 msgid ""
 "%s changed this item while you were editing it: your changes were not saved. "
@@ -402,8 +402,8 @@ msgid ""
 "In-app notification bell, inbox page, desktop alerts, and self-service "
 "toasts."
 msgstr ""
-"Cloche de notifications, page dédiée, alertes bureau et toasts en "
-"libre-service."
+"Cloche de notifications, page dédiée, alertes bureau et toasts en libre-"
+"service."
 
 #: front/config.php:47 src/Console/CheckCommand.php:67
 msgid "Info"
