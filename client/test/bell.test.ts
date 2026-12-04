@@ -18,6 +18,8 @@ const prefs: Preferences = {
   sound_new: true,
   sound_mine: true,
   sound_team: true,
+  sound_observed: true,
+  sound_requested: true,
   sound_other: true,
   sound_ended: false,
 };
@@ -375,6 +377,41 @@ test("show read ones; several events of an item unfold; a new notification rings
   assert.equal(ctl.withRead, true);
   assert.equal(fake.calls.at(-1)?.method, "list", "reloaded with the read ones");
   void document;
+});
+
+test("observed and requested tabs: filter items, show counts, mark tab read, sound preferences", async () => {
+  const l = list(
+    [
+      item({ id: 1, key: "Ticket:1", queue: "observed", roles: ["observer"] }),
+      item({ id: 2, key: "Ticket:2", queue: "team", roles: ["observer"] }),
+      item({ id: 3, key: "Ticket:3", queue: "new", roles: ["requester"] }),
+      item({ id: 4, key: "Ticket:4", queue: "mine" }),
+    ],
+    { counts: { all: 4, new: 1, mine: 1, team: 1, observed: 2, requested: 1 } as InboxList["counts"] },
+  );
+  const { ctl, fake, document, $ } = bell(l);
+  await ctl.load();
+  const keys = () => [...document.querySelectorAll(".glpi-rt-n")].map((r) => r.getAttribute("data-key"));
+
+  assert.equal($(".glpi-rt-tab[data-tab='observed'] .glpi-rt-count")?.textContent, "2");
+  assert.equal($(".glpi-rt-tab[data-tab='requested'] .glpi-rt-count")?.textContent, "1");
+
+  ($(".glpi-rt-tab[data-tab='observed']") as HTMLElement).click();
+  assert.deepEqual(keys().sort((a, b) => String(a).localeCompare(String(b))), ["Ticket:1", "Ticket:2"]);
+  ($(".glpi-rt-bell-foot .btn") as HTMLElement).click();
+  await tick();
+  assert.deepEqual(fake.calls.at(-1), { method: "act", body: { action: "read_tab", tab: "observed" } });
+
+  ($(".glpi-rt-tab[data-tab='requested']") as HTMLElement).click();
+  assert.deepEqual(keys(), ["Ticket:3"]);
+  ($(".glpi-rt-bell-foot .btn") as HTMLElement).click();
+  await tick();
+  assert.deepEqual(fake.calls.at(-1), { method: "act", body: { action: "read_tab", tab: "requested" } });
+
+  ($(".glpi-rt-bell-head button[aria-label='" + en.prefs + "']") as HTMLElement).click();
+  await tick();
+  assert.ok($(".glpi-rt-prefs input[name='sound_observed']") !== null);
+  assert.ok($(".glpi-rt-prefs input[name='sound_requested']") !== null);
 });
 
 test("a new notification rings the bell", async () => {

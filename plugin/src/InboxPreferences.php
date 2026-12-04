@@ -38,6 +38,8 @@ final class InboxPreferences
         'sound_new'                 => true,
         'sound_mine'                => true,
         'sound_team'                => true,
+        'sound_observed'            => true,
+        'sound_requested'           => true,
         'sound_other'               => true,
         'sound_ended'               => false,
         // priority: the most important change; combined: "A + B"; multiple: "Multiple changes".

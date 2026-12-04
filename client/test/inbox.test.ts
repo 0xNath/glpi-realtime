@@ -11,6 +11,7 @@ import {
   type InboxApi,
   type InboxItem,
   type InboxList,
+  inTab,
   LABELS,
   type Preferences,
   shouldRing,
@@ -29,6 +30,8 @@ const prefs: Preferences = {
   sound_new: true,
   sound_mine: true,
   sound_team: true,
+  sound_observed: true,
+  sound_requested: true,
   sound_other: true,
   sound_ended: false,
 };
@@ -44,10 +47,35 @@ function list(items: InboxItem[], p: Partial<Preferences> = {}): InboxList {
 }
 
 test("tabs follow rights and preferences", () => {
-  assert.deepEqual(tabs(prefs, false), ["all", "new", "mine", "team", "resolved", "closed"]);
-  assert.deepEqual(tabs(prefs, true), ["all", "new", "mine", "team", "other", "resolved", "closed"]);
+  assert.deepEqual(tabs(prefs, false), ["all", "new", "mine", "team", "observed", "requested", "resolved", "closed"]);
+  assert.deepEqual(tabs(prefs, true), ["all", "new", "mine", "team", "observed", "requested", "other", "resolved", "closed"]);
   assert.deepEqual(tabs({ ...prefs, resolved_closed_style: "ended" }, false).slice(-1), ["ended"]);
-  assert.deepEqual(tabs({ ...prefs, show_resolved: false, show_closed: false }, false), ["all", "new", "mine", "team"]);
+  assert.deepEqual(tabs({ ...prefs, show_resolved: false, show_closed: false }, false), ["all", "new", "mine", "team", "observed", "requested"]);
+  assert.deepEqual(tabs(prefs, true, "helpdesk"), ["all"]);
+});
+
+test("observed and requested filters match primary queues and overlapping roles, excluding resolved/closed", () => {
+  assert.equal(inTab("observed", "observed"), true);
+  assert.equal(inTab("requested", "requested"), true);
+  assert.equal(inTab("team", "observed", ["observer"]), true);
+  assert.equal(inTab("new", "requested", ["requester"]), true);
+  assert.equal(inTab("observed", "requested", ["observer", "requester"]), true);
+  assert.equal(inTab("resolved", "observed", ["observer"]), false);
+  assert.equal(inTab("closed", "requested", ["requester"]), false);
+
+  const l = list([
+    item({ id: 1, key: "Ticket:1", queue: "observed", roles: ["observer"], ts: 100 }),
+    item({ id: 2, key: "Ticket:2", queue: "team", roles: ["observer"], ts: 200 }),
+    item({ id: 3, key: "Ticket:3", queue: "requested", roles: ["requester"], ts: 300 }),
+    item({ id: 4, key: "Ticket:4", queue: "new", roles: ["requester"], ts: 400 }),
+    item({ id: 5, key: "Ticket:5", queue: "resolved", roles: ["observer", "requester"], ts: 500 }),
+  ]);
+  assert.deepEqual(groups(l, "observed").map((g) => g.key), ["Ticket:2", "Ticket:1"]);
+  assert.deepEqual(groups(l, "requested").map((g) => g.key), ["Ticket:4", "Ticket:3"]);
+  assert.deepEqual(groups(l, "resolved").map((g) => g.key), ["Ticket:5"]);
+  assert.equal(shouldRing([item({ queue: "observed" })], prefs), true);
+  assert.equal(shouldRing([item({ queue: "observed" })], { ...prefs, sound_observed: false }), false);
+  assert.equal(shouldRing([item({ queue: "requested" })], { ...prefs, sound_requested: false }), false);
 });
 
 test("update messages: priority, combined, multiple", () => {
@@ -241,14 +269,17 @@ test("parseList: what ajax/inbox.php answers, checked before the bell draws it",
       { ...item({}), queue: "elsewhere" },
       { ...item({}), ts: "yesterday" },
       null,
-      { ...item({ id: 3 }), detail: { fields: { 0: "name" }, actors: [7, "8"], status: "4", count: 2 } },
+      { ...item({ id: 3, queue: "observed" }), roles: ["observer", "invalid", 42], detail: { fields: { 0: "name" }, actors: [7, "8"], status: "4", count: 2 } },
+      { ...item({ id: 4, queue: "requested" }), roles: [] },
     ],
     objects: { ...ok.objects, "Ticket:9": { type: "Ticket", id: "9" } },
     users: { "7": "Alice", "8": 8 },
     interface: "kiosk",
   });
-  assert.deepEqual(parsed?.items.map((i) => i.id), [2, 3]);
+  assert.deepEqual(parsed?.items.map((i) => i.id), [2, 3, 4]);
   assert.deepEqual(parsed?.items[1]?.detail, { actors: [7], count: 2 });
+  assert.deepEqual(parsed?.items[1]?.roles, ["observer"]);
+  assert.equal(parsed?.items[2]?.roles, undefined);
   assert.deepEqual(Object.keys(parsed?.objects ?? {}), ["Ticket:1"]);
   assert.deepEqual(parsed?.users, { "7": "Alice" });
   assert.equal(parsed && "interface" in parsed, false);

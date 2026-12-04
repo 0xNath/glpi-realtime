@@ -7,7 +7,7 @@
  * GET  ?read=0|1&full=0|1                       → list
  * POST {"action": "read"|"unread", "id": N}
  *      {"action": "read_item", "item": "Ticket:5"}
- *      {"action": "read_tab", "tab": "all"|"new"|"mine"|"team"|"other"|"resolved"|"closed"|"ended"}
+ *      {"action": "read_tab", "tab": "all"|"new"|"mine"|"team"|"observed"|"requested"|"other"|"resolved"|"closed"|"ended"}
  *                                               → list (the user's other tabs refresh live)
  *
  * @license GPL-3.0-or-later
@@ -15,6 +15,7 @@
 
 use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\InboxStore;
+use GlpiPlugin\Realtime\InboxView;
 
 Session::checkLoginUser();
 Access::check();
@@ -39,7 +40,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             break;
         case 'read_tab':
             $tab = (string) ($in['tab'] ?? 'all');
-            if (in_array($tab, ['all', 'new', 'mine', 'team', 'other', 'resolved', 'closed', 'ended'], true)) {
+            if (in_array($tab, InboxView::TABS, true)) {
                 InboxStore::markTabRead($uid, $tab);
             }
             break;

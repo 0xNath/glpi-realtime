@@ -6,6 +6,15 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- Notification bell **Observed** and **Requested** filters: technicians now have dedicated
+  `Observed` / `Observés` and `Requested` / `Demandés` tabs in both the bell popover and
+  the full notifications page (`front/notifications.php`), matching ITIL items where the
+  user or one of their groups is an observer or requester (including active items that also
+  belong to another queue such as `New`, `Mine`, or `Team`, while resolved and closed items
+  stay in `Resolved`/`Closed`/`Ended` and `All` never double-counts). Includes per-queue
+  sound toggles (`sound_observed`, `sound_requested`), `read_tab` support, and updated
+  client translations (`fr`, `en`, `de_DE`, `es_ES`, `it_IT`, `pt_BR`).
+
 - Graceful shutdown drain and `/readyz` readiness probe: added an atomic draining state on
   the server, a `GET /readyz` endpoint (on both the main and optional `[metrics]`
   listeners) returning `200` when ready and `503 Service Unavailable` once shutdown begins
