@@ -5,8 +5,9 @@ import { glpiHeaders } from "./http.ts";
  * Queues, events and preferences follow the Notifier+ plugin.
  */
 
-export type Queue = "new" | "mine" | "team" | "other" | "resolved" | "closed";
+export type Queue = "new" | "mine" | "team" | "observed" | "requested" | "other" | "resolved" | "closed";
 export type Tab = "all" | Queue | "ended";
+export type ActorRole = "observer" | "requester";
 
 export interface InboxItem {
   /** 0 for unassigned tickets offered to technicians (no row yet). */
@@ -24,6 +25,8 @@ export interface InboxItem {
   /** The same instant, Unix seconds: ages, periods and order come from it. */
   ts: number;
   queue: Queue;
+  /** Observer / requester roles held by the user (directly or via a group) on this item. */
+  roles?: ActorRole[];
 }
 
 export interface InboxObject {
@@ -75,7 +78,7 @@ export interface Group {
 export const LABELS = register("inbox", {
   fr: {
     title: "Notifications",
-    tabs: { all: "Tous", new: "Nouveaux", mine: "Mes tickets", team: "Équipe", other: "Autres", resolved: "Résolus", closed: "Clos", ended: "Terminés" },
+    tabs: { all: "Tous", new: "Nouveaux", mine: "Mes tickets", team: "Équipe", observed: "Observés", requested: "Demandés", other: "Autres", resolved: "Résolus", closed: "Clos", ended: "Terminés" },
     empty: "Aucune notification",
     markAll: "Tout marquer comme lu",
     showRead: "Afficher les lues",
@@ -166,7 +169,7 @@ export const LABELS = register("inbox", {
       shared: "Lecture partagée : ce que je lis est lu pour les autres techniciens en lecture partagée, et inversement (là où l'entité laisse le choix)",
       sound: "Son",
       desktop: "Notifications du bureau quand GLPI est en arrière-plan (ce navigateur)",
-      soundQueues: { sound_new: "Nouveaux", sound_mine: "Mes tickets", sound_team: "Équipe", sound_other: "Autres", sound_ended: "Résolus / clos" } as Record<string, string>,
+      soundQueues: { sound_new: "Nouveaux", sound_mine: "Mes tickets", sound_team: "Équipe", sound_observed: "Observés", sound_requested: "Demandés", sound_other: "Autres", sound_ended: "Résolus / clos" } as Record<string, string>,
       style: "Plusieurs modifications",
       styles: { priority: "La plus importante", combined: "Combinées", multiple: "« Modifications multiples »" } as Record<string, string>,
       showResolved: "Afficher les résolus",
@@ -181,7 +184,7 @@ export const LABELS = register("inbox", {
   },
   en: {
     title: "Notifications",
-    tabs: { all: "All", new: "New", mine: "Mine", team: "Team", other: "Others", resolved: "Resolved", closed: "Closed", ended: "Ended" },
+    tabs: { all: "All", new: "New", mine: "Mine", team: "Team", observed: "Observed", requested: "Requested", other: "Others", resolved: "Resolved", closed: "Closed", ended: "Ended" },
     empty: "No notifications",
     markAll: "Mark all as read",
     showRead: "Show read",
@@ -272,7 +275,7 @@ export const LABELS = register("inbox", {
       shared: "Shared reading: what I read is read for the other technicians reading shared, and the other way round (where the entity leaves the choice)",
       sound: "Sound",
       desktop: "Desktop notifications while GLPI is in the background (this browser)",
-      soundQueues: { sound_new: "New", sound_mine: "Mine", sound_team: "Team", sound_other: "Others", sound_ended: "Resolved / closed" } as Record<string, string>,
+      soundQueues: { sound_new: "New", sound_mine: "Mine", sound_team: "Team", sound_observed: "Observed", sound_requested: "Requested", sound_other: "Others", sound_ended: "Resolved / closed" } as Record<string, string>,
       style: "Several changes",
       styles: { priority: "The most important", combined: "Combined", multiple: "\"Multiple changes\"" } as Record<string, string>,
       showResolved: "Show resolved",
@@ -296,7 +299,7 @@ export function labelsFor(lang: string): Labels {
 /** Tabs shown, per preferences and rights. Self-service users have one. */
 export function tabs(prefs: Preferences, canSeeOthers: boolean, iface: "central" | "helpdesk" = "central"): Tab[] {
   if (iface === "helpdesk") return ["all"];
-  const out: Tab[] = ["all", "new", "mine", "team"];
+  const out: Tab[] = ["all", "new", "mine", "team", "observed", "requested"];
   if (canSeeOthers) out.push("other");
   const resolved = !!prefs.show_resolved;
   const closed = !!prefs.show_closed;
@@ -309,8 +312,12 @@ export function tabs(prefs: Preferences, canSeeOthers: boolean, iface: "central"
   return out;
 }
 
-export function inTab(queue: Queue, tab: Tab): boolean {
-  return tab === "all" || queue === tab || (tab === "ended" && (queue === "resolved" || queue === "closed"));
+export function inTab(queue: Queue, tab: Tab, roles?: ReadonlyArray<ActorRole>): boolean {
+  if (tab === "all") return true;
+  if (tab === "ended") return queue === "resolved" || queue === "closed";
+  if (tab === "observed") return queue === "observed" || (!!roles?.includes("observer") && queue !== "resolved" && queue !== "closed");
+  if (tab === "requested") return queue === "requested" || (!!roles?.includes("requester") && queue !== "resolved" && queue !== "closed");
+  return queue === tab;
 }
 
 /** Most important first: what the bell says when an item has several events. */
@@ -390,7 +397,7 @@ export function groups(list: InboxList, tab: Tab, withRead = false): Group[] {
   const by = new Map<string, Group>();
   for (const it of list.items) {
     const object = list.objects[it.key];
-    if (!object || !inTab(it.queue, tab) || (!withRead && it.is_read)) continue;
+    if (!object || !inTab(it.queue, tab, it.roles) || (!withRead && it.is_read)) continue;
     const g = by.get(it.key);
     if (!g) {
       by.set(it.key, { key: it.key, object, events: [it], unread: !it.is_read, queue: it.queue, date: it.date, ts: it.ts });
@@ -440,8 +447,9 @@ export function actorName(list: InboxList, uid: number, t: Labels): string {
   return uid > 0 ? (list.users[String(uid)] ?? `#${uid}`) : t.glpi;
 }
 
-const QUEUES: readonly Queue[] = ["new", "mine", "team", "other", "resolved", "closed"];
+const QUEUES: readonly Queue[] = ["new", "mine", "team", "observed", "requested", "other", "resolved", "closed"];
 const isQueue = (v: unknown): v is Queue => QUEUES.some((q) => q === v);
+const isActorRole = (v: unknown): v is ActorRole => v === "observer" || v === "requester";
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -483,7 +491,12 @@ function parseItem(v: unknown): InboxItem | null {
   const { id, key, event, channel, is_read, actor, date, ts, queue } = v;
   if (!isNumber(id) || !isString(key) || !isString(event) || !isString(channel) || typeof is_read !== "boolean") return null;
   if (!isNumber(actor) || !isString(date) || !isNumber(ts) || !isQueue(queue)) return null;
-  return { id, key, event, channel, is_read, actor, date, ts, queue, detail: parseDetail(v.detail) };
+  const item: InboxItem = { id, key, event, channel, is_read, actor, date, ts, queue, detail: parseDetail(v.detail) };
+  if (Array.isArray(v.roles)) {
+    const roles = v.roles.filter(isActorRole);
+    if (roles.length > 0) item.roles = roles;
+  }
+  return item;
 }
 
 function parseObject(v: unknown): InboxObject | null {

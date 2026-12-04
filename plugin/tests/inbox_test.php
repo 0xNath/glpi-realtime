@@ -328,8 +328,9 @@ InboxBuffer::sync(7);
 check($pushes === [['', 'inbox', [7], true]], 'read elsewhere: silent refresh of the user\'s tabs');
 
 // --- Preferences ------------------------------------------------------------------------------------------------
-$p = InboxPreferences::clean(['sound_new' => '0', 'update_message_style' => 'combined', 'resolved_closed_style' => 'nope', 'evil' => 1]);
-check($p['sound_new'] === false && $p['update_message_style'] === 'combined' && $p['resolved_closed_style'] === 'separate' && !isset($p['evil']), 'preferences: typed, known values only');
+$p = InboxPreferences::clean(['sound_new' => '0', 'sound_observed' => '0', 'sound_requested' => false, 'update_message_style' => 'combined', 'resolved_closed_style' => 'nope', 'evil' => 1]);
+check($p['sound_new'] === false && $p['sound_observed'] === false && $p['sound_requested'] === false && $p['update_message_style'] === 'combined' && $p['resolved_closed_style'] === 'separate' && !isset($p['evil']), 'preferences: typed, known values only');
+check(InboxPreferences::DEFAULTS['sound_observed'] === true && InboxPreferences::DEFAULTS['sound_requested'] === true, 'observer/requester sounds on by default');
 check(InboxPreferences::clean([]) === InboxPreferences::DEFAULTS, 'no row: defaults');
 
 $prefs = InboxPreferences::DEFAULTS;
@@ -338,26 +339,57 @@ check(!InboxView::wanted(['itemtype' => 'Ticket', 'channel' => 'group'], ['notif
 check(InboxView::wanted(['itemtype' => 'Ticket', 'channel' => 'direct'], ['notify_ticket_group' => false] + $prefs), 'direct ones still on');
 check(!InboxView::wanted(['itemtype' => 'Ticket', 'channel' => 'other'], $prefs), '"others" off by default');
 
-// --- Queues -----------------------------------------------------------------------------------------------------
+// --- Queues, roles & tabs ---------------------------------------------------------------------------------------
 $q = fn(array $o, string $ch = 'direct') => InboxView::queue('Ticket', $o, $ch, 7, [4]);
+$r = fn(array $o) => InboxView::roles('Ticket', $o, 7, [4]);
+check($r(['observer_users' => [7]]) === ['observer'], 'direct observer role');
+check($r(['observer_groups' => [4]]) === ['observer'], 'group observer role');
+check($r(['requester_users' => [7]]) === ['requester'], 'direct requester role');
+check($r(['requester_groups' => [4]]) === ['requester'], 'group requester role');
+check($r(['observer_users' => [7], 'requester_groups' => [4]]) === ['observer', 'requester'], 'both observer and requester roles');
+check(InboxView::roles('ProjectTask', ['observer_users' => [7]], 7, [4]) === [], 'non-ITIL has no observer/requester roles');
+
 check($q(['status' => 1]) === 'new', 'nobody assigned: New');
+check($q(['status' => 1, 'requester_users' => [7]]) === 'new', 'unassigned requested ticket: primary queue stays New');
 check($q(['status' => 2, 'assigned_users' => [7]]) === 'mine', 'assigned to me: Mine');
 check($q(['status' => 2, 'assigned_users' => [9], 'assigned_groups' => [4]]) === 'team', 'my group: Team');
+check($q(['status' => 2, 'assigned_users' => [9], 'observer_users' => [7]]) === 'observed', 'assigned elsewhere, I observe: Observed');
+check($q(['status' => 2, 'assigned_users' => [9], 'observer_groups' => [4]]) === 'observed', 'assigned elsewhere, my group observes: Observed');
+check($q(['status' => 2, 'assigned_users' => [9], 'requester_users' => [7]]) === 'requested', 'assigned elsewhere, I requested: Requested');
+check($q(['status' => 2, 'assigned_users' => [9], 'requester_groups' => [4]]) === 'requested', 'assigned elsewhere, my group requested: Requested');
+check($q(['status' => 2, 'assigned_users' => [9], 'observer_users' => [7], 'requester_users' => [7]]) === 'observed', 'both observer and requester: primary queue Observed');
 check($q(['status' => 2, 'assigned_users' => [9]]) === 'other', 'someone else: Others');
-check($q(['status' => 5, 'assigned_users' => [7]]) === 'resolved' && $q(['status' => 6]) === 'closed', 'Resolved, Closed');
+check($q(['status' => 5, 'assigned_users' => [7], 'observer_users' => [7]]) === 'resolved' && $q(['status' => 6, 'requester_users' => [7]]) === 'closed', 'Resolved, Closed');
 check(InboxView::queue('ProjectTask', [], 'group', 7, []) === 'team', 'project tasks: by channel');
 
 $items = [
-    ['key' => 'Ticket:1', 'queue' => 'mine', 'is_read' => false],
-    ['key' => 'Ticket:1', 'queue' => 'mine', 'is_read' => false],
-    ['key' => 'Ticket:2', 'queue' => 'new', 'is_read' => false],
-    ['key' => 'Ticket:3', 'queue' => 'closed', 'is_read' => false],
-    ['key' => 'Ticket:4', 'queue' => 'team', 'is_read' => true],
+    ['key' => 'Ticket:1', 'queue' => 'mine', 'is_read' => false, 'roles' => []],
+    ['key' => 'Ticket:1', 'queue' => 'mine', 'is_read' => false, 'roles' => []],
+    ['key' => 'Ticket:2', 'queue' => 'new', 'is_read' => false, 'roles' => ['requester']],
+    ['key' => 'Ticket:3', 'queue' => 'closed', 'is_read' => false, 'roles' => ['observer']],
+    ['key' => 'Ticket:4', 'queue' => 'team', 'is_read' => true, 'roles' => ['observer']],
+    ['key' => 'Ticket:5', 'queue' => 'team', 'is_read' => false, 'roles' => ['observer']],
+    ['key' => 'Ticket:6', 'queue' => 'observed', 'is_read' => false, 'roles' => ['observer', 'requester']],
+    ['key' => 'Ticket:7', 'queue' => 'requested', 'is_read' => false, 'roles' => ['requester']],
 ];
 $c = InboxView::counts($items, $prefs);
-check($c['all'] === 3 && $c['mine'] === 1 && $c['new'] === 1 && $c['closed'] === 1 && $c['team'] === 0 && $c['ended'] === 1, 'counters count items, unread only');
-check(InboxView::counts($items, ['show_closed' => false] + $prefs)['all'] === 2, 'hidden queues are not counted');
+check(
+    $c['all'] === 6
+    && $c['mine'] === 1
+    && $c['new'] === 1
+    && $c['team'] === 1
+    && $c['observed'] === 2
+    && $c['requested'] === 3
+    && $c['closed'] === 1
+    && $c['ended'] === 1,
+    'counters count unique unread items per tab with role overlap and zero double-counting in all',
+);
+check(InboxView::counts($items, ['show_closed' => false] + $prefs)['all'] === 5, 'hidden queues are not counted');
 check(InboxView::inTab('closed', 'ended') && InboxView::inTab('new', 'all') && !InboxView::inTab('new', 'mine'), 'tabs');
+check(InboxView::inTab('team', 'observed', ['observer']) && InboxView::inTab('new', 'requested', ['requester']), 'active items with observer/requester roles appear in Observed/Requested tabs');
+check(InboxView::inTab('observed', 'requested', ['observer', 'requester']), 'item with both roles appears in Requested tab too');
+check(!InboxView::inTab('resolved', 'observed', ['observer']) && !InboxView::inTab('closed', 'requested', ['requester']), 'resolved/closed stay out of active Observed/Requested tabs');
+check(in_array('observed', InboxView::TABS, true) && in_array('requested', InboxView::TABS, true), 'TABS whitelist includes observed and requested');
 
 // --- Mentions ("@name", GLPI's rich text) ------------------------------------------------
 $mention = static fn(int $uid, string $name) => sprintf('<span data-user-mention="true" data-user-id="%d">@%s</span>', $uid, $name);

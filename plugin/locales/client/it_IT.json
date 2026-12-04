@@ -31,6 +31,8 @@
       "new": "Nuove",
       "mine": "Mie",
       "team": "Gruppo",
+      "observed": "Osservati",
+      "requested": "Richiesti",
       "other": "Altre",
       "resolved": "Risolti",
       "closed": "Chiusi",
@@ -158,6 +160,8 @@
         "sound_new": "Nuove",
         "sound_mine": "Mie",
         "sound_team": "Gruppo",
+        "sound_observed": "Osservati",
+        "sound_requested": "Richiesti",
         "sound_other": "Altre",
         "sound_ended": "Risolti / chiusi"
       },
