@@ -66,9 +66,9 @@ function startInbox(client: RealtimeClient, rootDoc: string): void {
     const chime = new Chime(window);
     if (pageRoot) {
       ctl.withRead = true;
-      new InboxPage(pageRoot, ctl, api, t, () => chime.play());
+      new InboxPage(pageRoot, ctl, api, t, (kind, opts) => chime.play(kind, opts));
     } else {
-      const bell = new Bell({ doc: document, ctl, api, t, rootDoc, ring: () => chime.play() });
+      const bell = new Bell({ doc: document, ctl, api, t, rootDoc, ring: (kind, opts) => chime.play(kind, opts) });
       report?.report(bellProblems(document, bell.docked));
       // Lists: the rows of items with unread notifications, kept in step with the bell.
       ctl.onChange((l) => {

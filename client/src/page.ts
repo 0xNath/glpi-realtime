@@ -1,4 +1,4 @@
-import { eventIcon, type InboxController, isMiddleClick, isModifiedClick, openPreferences, subEvents } from "./bell.ts";
+import { eventIcon, type InboxController, isMiddleClick, isModifiedClick, openPreferences, type RingFn, subEvents } from "./bell.ts";
 import { h, icon, safeHref } from "./dom.ts";
 import { authors, eventText, type Group, groups, groupText, type InboxApi, type InboxList, type Labels, matchesQuery, type Tab, tabs } from "./inbox.ts";
 
@@ -19,11 +19,14 @@ export class InboxPage {
   private readonly ctl: InboxController;
   private readonly api: InboxApi;
   private readonly t: Labels;
-  private readonly ring: (() => void) | undefined;
+  private readonly ring: RingFn | undefined;
   private tab: Tab = "all";
   private status = "";
+  private priority = "";
+  private entity = "";
   private period = "";
   private query = "";
+  private readonly selected = new Set<string>();
   private lastList: InboxList | null = null;
   private mounted = false;
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -33,12 +36,15 @@ export class InboxPage {
   private searchClearBtn!: HTMLButtonElement;
   private showReadInput!: HTMLInputElement;
   private statusSelect!: HTMLSelectElement;
+  private prioritySelect!: HTMLSelectElement;
+  private entitySelect!: HTMLSelectElement;
+  private markSelectedBtn!: HTMLButtonElement;
   private markAllBtn!: HTMLButtonElement;
   private noticeEl!: HTMLElement;
   private tabsEl!: HTMLElement;
   private contentEl!: HTMLElement;
 
-  constructor(root: HTMLElement, ctl: InboxController, api: InboxApi, t: Labels, ring?: () => void) {
+  constructor(root: HTMLElement, ctl: InboxController, api: InboxApi, t: Labels, ring?: RingFn) {
     this.root = root;
     this.ctl = ctl;
     this.api = api;
@@ -117,6 +123,39 @@ export class InboxPage {
       ...Object.entries(t.periods).map(([v, l]) => h("option", { value: v, selected: v === this.period, text: l })),
     ) as HTMLSelectElement;
 
+    this.prioritySelect = h("select", {
+      class: "form-select form-select-sm w-auto",
+      "aria-label": t.priorityFilter,
+      onchange: () => {
+        this.priority = this.prioritySelect.value;
+        const list = this.lastList ?? this.ctl.list;
+        if (list) this.renderBody(list);
+      },
+    }) as HTMLSelectElement;
+
+    this.entitySelect = h("select", {
+      class: "form-select form-select-sm w-auto",
+      "aria-label": t.entityFilter,
+      onchange: () => {
+        this.entity = this.entitySelect.value;
+        const list = this.lastList ?? this.ctl.list;
+        if (list) this.renderBody(list);
+      },
+    }) as HTMLSelectElement;
+
+    this.markSelectedBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-sm btn-primary glpi-rt-mark-selected",
+        hidden: true,
+        onclick: () => void this.markSelected(),
+      },
+      icon("check"),
+      " ",
+      t.markSelected(0),
+    ) as HTMLButtonElement;
+
     this.markAllBtn = h(
       "button",
       {
@@ -173,6 +212,9 @@ export class InboxPage {
           h("label", { class: "d-flex align-items-center gap-1 small" }, this.showReadInput, t.showRead),
           this.statusSelect,
           periodSelect,
+          this.prioritySelect,
+          this.entitySelect,
+          this.markSelectedBtn,
           this.markAllBtn,
           prefsBtn,
         ),
@@ -222,13 +264,33 @@ export class InboxPage {
     this.showReadInput.checked = this.ctl.withRead;
 
     const statuses = new Map<number, string>();
-    for (const g of groups(list, "all", true)) if (g.object.status_label) statuses.set(g.object.status, g.object.status_label);
+    const priorities = new Map<number, string>();
+    const entities = new Set<string>();
+    for (const g of groups(list, "all", true)) {
+      if (g.object.status_label) statuses.set(g.object.status, g.object.status_label);
+      if (typeof g.object.priority === "number" && g.object.priority_label) priorities.set(g.object.priority, g.object.priority_label);
+      if (g.object.entity) entities.add(g.object.entity);
+    }
     const statusOptions: Array<[string, string]> = [
       ["", t.allStatuses],
       ...[...statuses].sort((a, b) => a[0] - b[0]).map(([v, l]) => [String(v), l] as [string, string]),
     ];
     this.statusSelect.replaceChildren(
       ...statusOptions.map(([v, l]) => h("option", { value: v, selected: v === this.status, text: l })),
+    );
+    const priorityOptions: Array<[string, string]> = [
+      ["", t.allPriorities],
+      ...[...priorities].sort((a, b) => a[0] - b[0]).map(([v, l]) => [String(v), l] as [string, string]),
+    ];
+    this.prioritySelect.replaceChildren(
+      ...priorityOptions.map(([v, l]) => h("option", { value: v, selected: v === this.priority, text: l })),
+    );
+    const entityOptions: Array<[string, string]> = [
+      ["", t.allEntities],
+      ...[...entities].sort((a, b) => a.localeCompare(b)).map((e) => [e, e] as [string, string]),
+    ];
+    this.entitySelect.replaceChildren(
+      ...entityOptions.map(([v, l]) => h("option", { value: v, selected: v === this.entity, text: l })),
     );
 
     this.markAllBtn.setAttribute("title", this.markAllTitle());
@@ -263,6 +325,28 @@ export class InboxPage {
     );
   }
 
+  private syncBatch(): void {
+    const n = this.selected.size;
+    this.markSelectedBtn.hidden = n === 0;
+    this.markSelectedBtn.replaceChildren(icon("check"), " ", this.t.markSelected(n));
+  }
+
+  private async markSelected(): Promise<void> {
+    if (this.selected.size === 0 || this.markSelectedBtn.disabled) return;
+    const keys = [...this.selected];
+    this.markSelectedBtn.disabled = true;
+    try {
+      for (const item of keys) {
+        await this.api.act({ action: "read_item", item });
+      }
+      this.selected.clear();
+      this.syncBatch();
+      await this.ctl.load();
+    } finally {
+      this.markSelectedBtn.disabled = false;
+    }
+  }
+
   private renderBody(list: InboxList): void {
     const t = this.t;
     const all = groups(list, this.tab, this.ctl.withRead);
@@ -271,26 +355,68 @@ export class InboxPage {
     const rows = all.filter(
       (g) =>
         (!this.status || String(g.object.status) === this.status) &&
+        (!this.priority || String(g.object.priority ?? "") === this.priority) &&
+        (!this.entity || (g.object.entity ?? "") === this.entity) &&
         inPeriod(g.ts, this.period, now) &&
         (!hasQuery || matchesQuery(list, g, this.query, t)),
     );
+    const visibleKeys = new Set(rows.map((g) => g.key));
+    for (const k of this.selected) {
+      if (!visibleKeys.has(k)) this.selected.delete(k);
+    }
+    this.syncBatch();
+
+    if (rows.length === 0) {
+      this.contentEl.replaceChildren(h("div", { class: "glpi-rt-empty", text: hasQuery ? t.noMatches : t.empty }));
+      return;
+    }
+
+    const selectAllInput = h("input", {
+      type: "checkbox",
+      class: "form-check-input m-0",
+      "aria-label": t.selectAll,
+      checked: rows.every((g) => this.selected.has(g.key)),
+      onchange: () => {
+        if (selectAllInput.checked) {
+          for (const g of rows) this.selected.add(g.key);
+        } else {
+          this.selected.clear();
+        }
+        selectAllInput.indeterminate = false;
+        tbody.querySelectorAll<HTMLInputElement>("input[data-select-key]").forEach((cb) => {
+          cb.checked = selectAllInput.checked;
+        });
+        this.syncBatch();
+      },
+    }) as HTMLInputElement;
+    selectAllInput.indeterminate = this.selected.size > 0 && this.selected.size < rows.length;
+
+    const syncMaster = () => {
+      selectAllInput.checked = rows.length > 0 && rows.every((g) => this.selected.has(g.key));
+      selectAllInput.indeterminate = this.selected.size > 0 && this.selected.size < rows.length;
+      this.syncBatch();
+    };
+
+    const tbody = h("tbody", {}, ...rows.map((g) => this.row(list, g, syncMaster)));
     this.contentEl.replaceChildren(
-      rows.length === 0
-        ? h("div", { class: "glpi-rt-empty", text: hasQuery ? t.noMatches : t.empty })
-        : h(
-            "div",
-            { class: "table-responsive" },
-            h(
-              "table",
-              { class: "table table-hover table-sm card-table" },
-              h("thead", {}, h("tr", {}, ...t.columns.map((c) => h("th", { text: c })))),
-              h("tbody", {}, ...rows.map((g) => this.row(list, g))),
-            ),
+      h(
+        "div",
+        { class: "table-responsive" },
+        h(
+          "table",
+          { class: "table table-hover table-sm card-table" },
+          h(
+            "thead",
+            {},
+            h("tr", {}, h("th", { class: "glpi-rt-col-select" }, selectAllInput), ...t.columns.map((c) => h("th", { text: c }))),
           ),
+          tbody,
+        ),
+      ),
     );
   }
 
-  private row(list: InboxList, g: Group): HTMLElement {
+  private row(list: InboxList, g: Group, onSelectChange: () => void): HTMLElement {
     const t = this.t;
     const o = g.object;
     const latest = g.events[0];
@@ -348,9 +474,22 @@ export class InboxPage {
       h("div", { class: "glpi-rt-n-text" }, groupText(g, style, t), details ? " " : null, details?.toggle ?? null),
       details?.list ?? null,
     );
+    const selectInput = h("input", {
+      type: "checkbox",
+      class: "form-check-input m-0",
+      "data-select-key": g.key,
+      checked: this.selected.has(g.key),
+      "aria-label": t.selectRow(o.id),
+      onchange: () => {
+        if (selectInput.checked) this.selected.add(g.key);
+        else this.selected.delete(g.key);
+        onSelectChange();
+      },
+    }) as HTMLInputElement;
     return h(
       "tr",
       { class: g.unread ? "is-unread" : "", "data-key": g.key },
+      h("td", { class: "glpi-rt-col-select" }, selectInput),
       h("td", {}, href ? h("a", { href, text: o.title, onclick: open, onauxclick: onAuxClick }) : o.title),
       h("td", { text: String(o.id) }),
       h("td", { text: g.date, class: "text-nowrap" }),

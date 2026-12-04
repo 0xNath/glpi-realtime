@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Bell, InboxController } from "../src/bell.ts";
+import { Bell, InboxController, setTabBadge, tabBadgeEnabled } from "../src/bell.ts";
 import { type InboxApi, type InboxItem, type InboxList, LABELS, type Preferences } from "../src/inbox.ts";
+import { soundDistinct, type SoundKind, soundVolume } from "../src/sound.ts";
 import { event, page, tick } from "./dom.ts";
 
 // The bell's DOM code, in a DOM without a browser (linkedom). End-to-end tests check it in
@@ -734,4 +735,174 @@ test("quick-search filters bell notifications live and Escape clears then hides 
   assert.equal(bar.hidden, true, "second Escape hides search bar");
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.equal(panel.hidden, false, "bell panel still stays open");
+});
+
+test("priority visual cue: data-priority and badge on priority >= 4 only", async () => {
+  const l = list([
+    item({ id: 1, key: "Ticket:1" }),
+    item({ id: 2, key: "Ticket:2" }),
+    item({ id: 3, key: "Ticket:3" }),
+    item({ id: 4, key: "Ticket:4" }),
+  ]);
+  l.objects["Ticket:1"] = { ...l.objects["Ticket:1"], priority: 3, priority_label: "Medium" };
+  l.objects["Ticket:2"] = { ...l.objects["Ticket:2"], priority: 4, priority_label: "High" };
+  l.objects["Ticket:3"] = { ...l.objects["Ticket:3"], priority: 5, priority_label: "Very high" };
+  l.objects["Ticket:4"] = { ...l.objects["Ticket:4"], priority: 6, priority_label: "Major" };
+
+  const { ctl, $ } = bell(l);
+  await ctl.load();
+
+  assert.equal($(".glpi-rt-n[data-key='Ticket:1']")!.getAttribute("data-priority"), null);
+  assert.equal($(".glpi-rt-n[data-key='Ticket:1'] .glpi-rt-priority"), null);
+
+  assert.equal($(".glpi-rt-n[data-key='Ticket:2']")!.getAttribute("data-priority"), "high");
+  assert.equal($(".glpi-rt-n[data-key='Ticket:2'] .glpi-rt-n-meta .badge.glpi-rt-priority")!.textContent, "High");
+
+  assert.equal($(".glpi-rt-n[data-key='Ticket:3']")!.getAttribute("data-priority"), "very-high");
+  assert.equal($(".glpi-rt-n[data-key='Ticket:3'] .glpi-rt-n-meta .badge.glpi-rt-priority")!.textContent, "Very high");
+
+  assert.equal($(".glpi-rt-n[data-key='Ticket:4']")!.getAttribute("data-priority"), "major");
+  assert.equal($(".glpi-rt-n[data-key='Ticket:4'] .glpi-rt-n-meta .badge.glpi-rt-priority")!.textContent, "Major");
+});
+
+test("browser tab title badge and favicon unread dot, controlled by per-browser preference", async () => {
+  const { document, window: win } = page(`<!doctype html><html lang="en"><head><title>GLPI - Tickets</title><link rel="icon" href="/pics/favicon.ico"></head><body></body></html>`);
+  const store = new Map<string, string>();
+  Object.defineProperty(win, "localStorage", {
+    configurable: true,
+    value: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) },
+  });
+  // Mock Canvas 2D and Image so we verify favicon dot drawing & restore.
+  const origCreate = document.createElement.bind(document);
+  document.createElement = ((tag: string) => {
+    const el = origCreate(tag);
+    if (tag === "canvas") {
+      (el as any).getContext = () => ({
+        clearRect() {},
+        drawImage() {},
+        beginPath() {},
+        arc() {},
+        fill() {},
+        stroke() {},
+        fillStyle: "",
+        strokeStyle: "",
+        lineWidth: 0,
+      });
+      (el as any).toDataURL = () => "data:image/png;base64,DOT";
+    } else if (tag === "img") {
+      Object.defineProperty(el, "src", {
+        configurable: true,
+        set() {
+          (el as any).onload?.();
+        },
+      });
+    }
+    return el;
+  }) as typeof document.createElement;
+
+  assert.equal(tabBadgeEnabled(win), true, "enabled by default");
+
+  const fake = fakeApi(list([item({ id: 1, key: "Ticket:1" }), item({ id: 2, key: "Ticket:2" })]));
+  const ctl = new InboxController(fake.api);
+  new Bell({ doc: document, ctl, api: fake.api, t: en, rootDoc: "", ring: () => {}, go: () => {} });
+  await ctl.load();
+
+  assert.equal(document.title, "(2) GLPI - Tickets");
+  const link = document.querySelector<HTMLLinkElement>("link[rel='icon']")!;
+  assert.equal(link.href, "data:image/png;base64,DOT", "favicon dot applied");
+
+  // 99+ cap
+  fake.set(list([item({})], { counts: { all: 120 } as InboxList["counts"] }));
+  await ctl.load();
+  assert.equal(document.title, "(99+) GLPI - Tickets");
+
+  // Zero restores title and original favicon
+  fake.set(list([], { counts: { all: 0 } as InboxList["counts"] }));
+  await ctl.load();
+  assert.equal(document.title, "GLPI - Tickets");
+  assert.equal(link.href, "/pics/favicon.ico", "favicon restored when count hits 0");
+
+  // Re-populate, then disable via preferences dialog -> applied immediately on save
+  fake.set(list([item({ id: 1, key: "Ticket:1" })]));
+  await ctl.load();
+  assert.equal(document.title, "(1) GLPI - Tickets");
+  (document.querySelector(".glpi-rt-bell-head button[aria-label='" + en.prefs + "']") as HTMLElement).click();
+  await tick();
+  const tabCb = document.querySelector<HTMLInputElement>(".glpi-rt-prefs input[data-tab-badge='1']")!;
+  assert.equal(tabCb.checked, true);
+  tabCb.checked = false;
+  document.querySelector<HTMLFormElement>(".glpi-rt-prefs")!.dispatchEvent(event("submit", {}, { cancelable: true }));
+  await tick();
+  await tick();
+  assert.equal(tabBadgeEnabled(win), false);
+  assert.equal(document.title, "GLPI - Tickets", "restored immediately after saving prefs");
+  assert.equal(link.href, "/pics/favicon.ico");
+  setTabBadge(true, win);
+  assert.equal(tabBadgeEnabled(win), true);
+});
+
+test("distinct ring kinds and sound volume/distinct preferences with force-play test button", async () => {
+  const { document, window: win } = page();
+  const store = new Map<string, string>();
+  Object.defineProperty(win, "localStorage", {
+    configurable: true,
+    value: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) },
+  });
+  const fake = fakeApi(list([item({ id: 1, key: "Ticket:1" })]));
+  const ctl = new InboxController(fake.api);
+  const ringCalls: Array<{ kind: SoundKind | undefined; opts: { force?: boolean; volume?: number } | undefined }> = [];
+  new Bell({
+    doc: document,
+    ctl,
+    api: fake.api,
+    t: en,
+    rootDoc: "",
+    ring: (kind, opts) => ringCalls.push({ kind, opts }),
+    go: () => {},
+  });
+  await ctl.load();
+
+  // Mention arrival -> rings with "mention"
+  fake.set(list([item({ id: 1, key: "Ticket:1" }), item({ id: 2, key: "Ticket:2", event: "mentioned" })]));
+  ctl.refresh(true);
+  await new Promise((r) => setTimeout(r, 300));
+  await tick();
+  assert.equal(ringCalls.at(-1)?.kind, "mention");
+
+  // Urgent arrival (priority 5) -> rings with "urgent"
+  const urgentList = list([
+    item({ id: 1, key: "Ticket:1" }),
+    item({ id: 2, key: "Ticket:2", event: "mentioned" }),
+    item({ id: 3, key: "Ticket:3", event: "commented" }),
+  ]);
+  urgentList.objects["Ticket:3"].priority = 5;
+  fake.set(urgentList);
+  ctl.refresh(true);
+  await new Promise((r) => setTimeout(r, 300));
+  await tick();
+  assert.equal(ringCalls.at(-1)?.kind, "urgent");
+
+  // Preferences: volume slider live readout, test sound passes { force: true, volume }, saved to localStorage
+  (document.querySelector(".glpi-rt-bell-head button[aria-label='" + en.prefs + "']") as HTMLElement).click();
+  await tick();
+  const slider = document.querySelector<HTMLInputElement>(".glpi-rt-prefs input[data-sound-volume='1']")!;
+  const readout = document.querySelector<HTMLElement>(".glpi-rt-sound-volume-value")!;
+  const distinctCb = document.querySelector<HTMLInputElement>(".glpi-rt-prefs input[data-sound-distinct='1']")!;
+  assert.equal(slider.value, "50");
+  assert.equal(readout.textContent, "50%");
+  assert.equal(distinctCb.checked, true);
+
+  slider.value = "80";
+  slider.dispatchEvent(event("input", {}, { bubbles: true }));
+  assert.equal(readout.textContent, "80%");
+
+  (document.querySelector(".glpi-rt-sound-test") as HTMLElement).click();
+  assert.deepEqual(ringCalls.at(-1), { kind: "default", opts: { force: true, volume: 80 } });
+
+  distinctCb.checked = false;
+  document.querySelector<HTMLFormElement>(".glpi-rt-prefs")!.dispatchEvent(event("submit", {}, { cancelable: true }));
+  await tick();
+  await tick();
+  assert.equal(soundVolume(win), 80);
+  assert.equal(soundDistinct(win), false);
 });
