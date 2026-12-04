@@ -133,3 +133,138 @@ async fn presence_locks_drafts_and_events_cross_instances() {
     assert!(freed, "the lock of a stopped instance is released");
     b_srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn rolling_restart_handoff_and_notifications_cross_instances() {
+    let vk = valkey_or_skip!();
+    let (a_srv, a_addr) = start(config(&vk)).await;
+    let (b_srv, b_addr) = start(config(&vk)).await;
+    let alice = session(&vk, 10, "Alice").await;
+    let bob = session(&vk, 11, "Bob").await;
+    let flags = [
+        ("read", "1"),
+        ("update", "1"),
+        ("add_followup", "1"),
+        ("see_private_followup", "1"),
+    ];
+    grant(&vk, &alice, "Ticket:8", &flags).await;
+    grant(&vk, &bob, "Ticket:8", &flags).await;
+
+    let mut a = on_item(a_addr, &alice, "Ticket:8").await; // instance A
+    recv_presence(&mut a, "Ticket:8").await;
+    let mut b = on_item(b_addr, &bob, "Ticket:8").await; // instance B
+    recv_presence(&mut b, "Ticket:8").await;
+
+    // 1. Notifications published via Valkey reach recipients across both instances.
+    let notif = json!({
+        "by": {"id": 0, "name": ""},
+        "notify": [{"to": [10, 11], "kind": "commented", "item": "Ticket:8"}]
+    });
+    let _: i64 = vk.client.publish("rt:ev", notif.to_string()).await.unwrap();
+    for ws in [&mut a, &mut b] {
+        let m = recv_matching(ws, Duration::from_secs(3), |m| {
+            m["t"] == "notification" && m["kind"] == "commented" && m["room"] == "Ticket:8"
+        })
+        .await;
+        assert!(m.is_some(), "notification delivered across instances");
+    }
+
+    // 2. Cross-instance draft_request -> draft_handoff -> draft_take with metadata intact.
+    send(
+        &mut a,
+        json!({
+            "v": 1,
+            "t": "draft",
+            "room": "Ticket:8",
+            "kind": "followup",
+            "draft_id": "ha_draft_1",
+            "html": "<p>written on A</p>",
+            "meta": {"requesttypes_id": "3"}
+        }),
+    )
+    .await;
+    recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "draft_info" && m["draft_id"] == "ha_draft_1" && m["writer"]["id"] == 10
+    })
+    .await
+    .unwrap();
+
+    send(
+        &mut b,
+        json!({"v": 1, "t": "draft_request", "room": "Ticket:8", "kind": "followup", "draft_id": "ha_draft_1"}),
+    )
+    .await;
+    let req = recv_matching(&mut a, Duration::from_secs(3), |m| {
+        m["t"] == "draft_request" && m["draft_id"] == "ha_draft_1" && m["by"]["id"] == 11
+    })
+    .await
+    .unwrap();
+    let bob_conn = req["by"]["conn"].as_str().unwrap().to_string();
+
+    send(
+        &mut a,
+        json!({
+            "v": 1,
+            "t": "draft_handoff",
+            "room": "Ticket:8",
+            "kind": "followup",
+            "draft_id": "ha_draft_1",
+            "to_conn": bob_conn
+        }),
+    )
+    .await;
+    let handed = recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "draft" && m["draft_id"] == "ha_draft_1" && m["draft"]["writer"]["id"] == 11
+    })
+    .await
+    .unwrap();
+    assert_eq!(handed["draft"]["html"], "<p>written on A</p>");
+    assert_eq!(handed["draft"]["meta"]["requesttypes_id"], "3");
+
+    // 3. Bob updates the draft on instance B, then instance B stops (rolling restart).
+    send(
+        &mut b,
+        json!({
+            "v": 1,
+            "t": "draft",
+            "room": "Ticket:8",
+            "kind": "followup",
+            "draft_id": "ha_draft_1",
+            "html": "<p>continued on B</p>",
+            "meta": {"requesttypes_id": "4"}
+        }),
+    )
+    .await;
+    recv_matching(&mut a, Duration::from_secs(3), |m| {
+        m["t"] == "draft_info" && m["draft_id"] == "ha_draft_1" && m["writer"]["id"] == 11
+    })
+    .await
+    .unwrap();
+
+    b_srv.stop().await.unwrap();
+    let away = recv_matching(&mut a, Duration::from_secs(5), |m| {
+        m["t"] == "draft_info" && m["draft_id"] == "ha_draft_1" && m["away"] == true
+    })
+    .await;
+    assert!(
+        away.is_some(),
+        "Alice sees Bob's draft marked away after B stops"
+    );
+
+    // 4. Bob reconnects on surviving instance A and resumes his own draft intact.
+    let mut b2 = on_item(a_addr, &bob, "Ticket:8").await;
+    send(
+        &mut b2,
+        json!({"v": 1, "id": 42, "t": "draft_take", "room": "Ticket:8", "kind": "followup", "draft_id": "ha_draft_1"}),
+    )
+    .await;
+    let resumed = recv_matching(&mut b2, Duration::from_secs(3), |m| {
+        m["t"] == "draft" && m["draft_id"] == "ha_draft_1" && !m["draft"].is_null()
+    })
+    .await
+    .unwrap();
+    assert_eq!(resumed["draft"]["html"], "<p>continued on B</p>");
+    assert_eq!(resumed["draft"]["meta"]["requesttypes_id"], "4");
+
+    a_srv.stop().await.unwrap();
+}
