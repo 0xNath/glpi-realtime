@@ -13,7 +13,15 @@
     "statusLocalHint": "Salvata solo in questo browser; potrà essere ripristinata se ricarichi la pagina.",
     "syncing": "Sincronizzazione…",
     "requestersOne": "1 richiesta di subentro",
-    "requestersMany": "{0} richieste di subentro"
+    "requestersMany": "{0} richieste di subentro",
+    "localSavedAge": "Bozza locale salvata ({0}).",
+    "savedAgo": "Salvata {0}",
+    "ago": {
+      "now": "proprio ora",
+      "m": "{0} min fa",
+      "h": "{0} h fa",
+      "d": "{0} g fa"
+    }
   },
   "drafts.kinds": {
     "followup": "followup",

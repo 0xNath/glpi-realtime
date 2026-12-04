@@ -13,7 +13,15 @@
     "statusLocalHint": "Salvo apenas neste navegador; poderá ser restaurado se você recarregar a página.",
     "syncing": "Sincronizando…",
     "requestersOne": "1 solicitação de repasse",
-    "requestersMany": "{0} solicitações de repasse"
+    "requestersMany": "{0} solicitações de repasse",
+    "localSavedAge": "Rascunho local salvo ({0}).",
+    "savedAgo": "Salvo {0}",
+    "ago": {
+      "now": "agora mesmo",
+      "m": "há {0} min",
+      "h": "há {0} h",
+      "d": "há {0} d"
+    }
   },
   "drafts.kinds": {
     "followup": "acompanhamento",

@@ -12,6 +12,14 @@
     "discard": "Discard",
     "restoreLocal": "Restore",
     "localSaved": "A local draft was saved earlier.",
+    "localSavedAge": "Local draft saved ({0}).",
+    "savedAgo": "Saved {0}",
+    "ago": {
+      "now": "just now",
+      "m": "{0} min ago",
+      "h": "{0} h ago",
+      "d": "{0} d ago"
+    },
     "requestFrom": "{0} requests to take over this draft",
     "handedOff": "You handed off this draft.",
     "handedOffTo": "You handed off this draft to {0}.",
