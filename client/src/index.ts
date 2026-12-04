@@ -1,6 +1,7 @@
 import { ActivityTracker } from "./activity.ts";
 import { glpiHeaders } from "./http.ts";
 import { RealtimeClient } from "./client.ts";
+import { trackActiveRoom } from "./desktop.ts";
 import { type DiagnosticsHandle, DiagnosticsTracker } from "./diagnostics.ts";
 import { Bell, InboxController } from "./bell.ts";
 import { InboxApi, type InboxList, labelsFor } from "./inbox.ts";
@@ -167,6 +168,7 @@ function boot(): void {
 
   const activity = new ActivityTracker({ doc: document, win: window, onChange: (a) => client.setActive(a) });
   client.setActive(activity.reported);
+  trackActiveRoom(document);
   for (const room of roomsIn(document)) client.subscribe(room);
 
   // The link's status in each item's presence bar, even when nobody else is there.

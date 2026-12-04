@@ -1,3 +1,4 @@
+import { MARK } from "./glpi.ts";
 import { eventText, type InboxItem, type InboxList, type Labels } from "./inbox.ts";
 
 /**
@@ -7,6 +8,105 @@ import { eventText, type InboxItem, type InboxList, type Labels } from "./inbox.
  */
 
 const KEY = "glpi-rt-desktop";
+export const ACTIVE_ROOM_KEY = "glpi-rt-active-room";
+/** How long another tab's foreground room claim stays valid without a heartbeat (ms). */
+export const ACTIVE_ROOM_TTL_MS = 90_000;
+const ACTIVE_ROOM_HEARTBEAT_MS = 30_000;
+
+/** Rooms currently rendered in `doc` (via GLPI's `data-glpi-realtime-room` markers). */
+export function openRooms(doc: Document): Set<string> {
+  const out = new Set<string>();
+  doc.querySelectorAll?.(`[${MARK.room}]`).forEach((el) => {
+    const room = el.getAttribute(MARK.room);
+    if (room) out.add(room);
+  });
+  return out;
+}
+
+/**
+ * Rooms the user is actively looking at right now — either in this visible tab or in
+ * another focused GLPI tab of the same origin (shared via `localStorage`).
+ */
+export function activeForegroundRooms(doc: Document, now = Date.now()): Set<string> {
+  const out = new Set<string>();
+  if (doc.visibilityState === "visible") {
+    for (const r of openRooms(doc)) out.add(r);
+  }
+  try {
+    const raw = doc.defaultView?.localStorage?.getItem(ACTIVE_ROOM_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { rooms?: unknown; ts?: unknown };
+      if (Array.isArray(parsed.rooms) && typeof parsed.ts === "number" && now - parsed.ts < ACTIVE_ROOM_TTL_MS) {
+        for (const r of parsed.rooms) {
+          if (typeof r === "string" && r) out.add(r);
+        }
+      }
+    }
+  } catch {
+    /* storage unavailable or malformed */
+  }
+  return out;
+}
+
+/** Filters out fresh items whose ticket/object is already open in the active foreground tab. */
+export function filterAlertable(doc: Document, fresh: InboxItem[], now = Date.now()): InboxItem[] {
+  const active = activeForegroundRooms(doc, now);
+  if (active.size === 0) return fresh;
+  return fresh.filter((it) => !active.has(it.key));
+}
+
+/**
+ * Publishes this tab's open room(s) to `localStorage` while the tab is visible and focused,
+ * so background tabs (e.g. a ticket list) suppress redundant sound/desktop notifications
+ * for the ticket the user is already viewing in the foreground.
+ */
+export function trackActiveRoom(doc: Document): () => void {
+  const win = doc.defaultView;
+  if (!win) return () => {};
+  const tab = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const clear = () => {
+    try {
+      const raw = win.localStorage?.getItem(ACTIVE_ROOM_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { tab?: unknown };
+      if (parsed.tab === tab) win.localStorage.removeItem(ACTIVE_ROOM_KEY);
+    } catch {
+      /* storage unavailable */
+    }
+  };
+
+  const publish = () => {
+    const focused = typeof doc.hasFocus === "function" ? doc.hasFocus() : true;
+    const rooms = doc.visibilityState === "visible" && focused ? Array.from(openRooms(doc)) : [];
+    if (rooms.length === 0) {
+      clear();
+      return;
+    }
+    try {
+      win.localStorage?.setItem(ACTIVE_ROOM_KEY, JSON.stringify({ tab, rooms, ts: Date.now() }));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+
+  publish();
+  win.addEventListener("focus", publish);
+  win.addEventListener("blur", clear);
+  win.addEventListener("pagehide", clear);
+  doc.addEventListener("visibilitychange", publish);
+  const timer = setInterval(publish, ACTIVE_ROOM_HEARTBEAT_MS);
+  (timer as { unref?: () => void }).unref?.();
+
+  return () => {
+    clearInterval(timer);
+    win.removeEventListener("focus", publish);
+    win.removeEventListener("blur", clear);
+    win.removeEventListener("pagehide", clear);
+    doc.removeEventListener("visibilitychange", publish);
+    clear();
+  };
+}
 
 export function desktopSupported(win: Window = window): boolean {
   return "Notification" in win;
@@ -48,13 +148,13 @@ export function desktopText(list: InboxList, it: InboxItem, t: Labels): { title:
   };
 }
 
-/** Shows up to three notifications for new items, when the tab is not visible. */
+/** Shows up to three notifications for new items, when the tab is not visible and the item is not open in another focused tab. */
 export function notifyDesktop(doc: Document, list: InboxList, fresh: InboxItem[], t: Labels): void {
   const win = doc.defaultView;
   if (!win || doc.visibilityState === "visible" || !desktopEnabled(win)) return;
   const N = win.Notification;
   if (!N) return;
-  for (const it of fresh.slice(0, 3)) {
+  for (const it of filterAlertable(doc, fresh).slice(0, 3)) {
     const n = desktopText(list, it, t);
     if (!n) continue;
     // One per item: a newer event on the same ticket replaces the previous notification.
