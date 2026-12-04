@@ -13,7 +13,15 @@
     "statusLocalHint": "Guardado solo en este navegador; se puede restaurar si recarga la página.",
     "syncing": "Sincronizando…",
     "requestersOne": "1 solicitud de relevo",
-    "requestersMany": "{0} solicitudes de relevo"
+    "requestersMany": "{0} solicitudes de relevo",
+    "localSavedAge": "Borrador local guardado ({0}).",
+    "savedAgo": "Guardado {0}",
+    "ago": {
+      "now": "ahora mismo",
+      "m": "hace {0} min",
+      "h": "hace {0} h",
+      "d": "hace {0} d"
+    }
   },
   "drafts.kinds": {
     "followup": "seguimiento",

@@ -4,8 +4,23 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 0.11.0 (2026-12-04)
 
+- Draft resume preview & GLPI dark theme polish:
+  - Local draft restore banners and own-draft resume cards now show the relative age
+    (e.g. *12 min ago* / *il y a 12 min*) and a safe 1-line plain-text preview snippet
+    before restoring or discarding. Updated client translations (`fr`, `en`, `de_DE`,
+    `es_ES`, `it_IT`, `pt_BR`).
+  - Dedicated `[data-bs-theme="dark"]` stylesheet polish in `realtime.css` for GLPI 11/12
+    dark palettes (bell panel border/shadow, unread row tint, updates/editor/notice/draft
+    banners, draft preview iframe surface, and `:focus-visible` outlines).
+- Bell keyboard shortcuts & foreground-room alert suppression:
+  - Global `Alt+N` toggles the notification bell panel; when open, `↓`/`↑` (`j`/`k`)
+    navigate rows, `Enter` opens the focused item, `m` toggles read/unread while keeping
+    focus, and `Escape` closes the panel.
+  - Suppresses bell sound and OS desktop notifications for events on the ticket already
+    open in the active foreground tab, including cross-tab coordination via `localStorage`
+    so background tabs (such as ticket lists) do not double-alert.
 - List, shared drafts, and admin configuration UX improvements:
   - List *Refresh* banner now preserves vertical scroll position in `sessionStorage` across
     the reload and restores it once when the same list path reloads within 30 seconds.

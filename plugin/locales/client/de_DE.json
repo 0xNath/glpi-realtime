@@ -13,7 +13,15 @@
     "statusLocalHint": "Nur in diesem Browser gespeichert; er kann beim Neuladen der Seite wiederhergestellt werden.",
     "syncing": "Synchronisierung…",
     "requestersOne": "1 Übernahmeanfrage",
-    "requestersMany": "{0} Übernahmeanfragen"
+    "requestersMany": "{0} Übernahmeanfragen",
+    "localSavedAge": "Lokaler Entwurf gespeichert ({0}).",
+    "savedAgo": "Gespeichert {0}",
+    "ago": {
+      "now": "gerade eben",
+      "m": "vor {0} Min.",
+      "h": "vor {0} Std.",
+      "d": "vor {0} T."
+    }
   },
   "drafts.kinds": {
     "followup": "Nachverfolgung",
