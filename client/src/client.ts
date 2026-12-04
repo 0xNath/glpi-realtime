@@ -1,4 +1,5 @@
 import { backoff, jitter } from "./backoff.ts";
+import { DiagnosticsTracker } from "./diagnostics.ts";
 import { CLOSE_REVOKED, type ClientMsg, type Holder, type LockScope, parse, type ServerMsg, type ServerMsgOf, VERSION } from "./protocol.ts";
 
 export type State = "idle" | "connecting" | "open" | "waiting" | "revoked" | "stopped";
@@ -29,6 +30,10 @@ export interface ClientOptions {
   regrantJitterMs?: number;
   /** Upper bound (ms) of the random delay before calling `refreshSession` (default 3 000). */
   refreshJitterMs?: number;
+  /** Optional diagnostics tracker (one is created automatically if omitted). */
+  diagnostics?: DiagnosticsTracker;
+  /** Send periodic protocol pings using `hello.ping_interval` to measure live RTT (default false). */
+  heartbeat?: boolean;
 }
 
 /** Connections refused in a row (401: token unknown) before asking GLPI for a new one. */
@@ -84,11 +89,18 @@ export class RealtimeClient {
   /** Lifetime of a fields lock on the server, seconds (from `hello`). */
   lockTtl = 30;
 
+  /** Connection health & RTT diagnostics (zero-secret, read-only snapshot). */
+  readonly diagnostics: DiagnosticsTracker;
+
   private ws: WebSocket | null = null;
   private attempt = 0;
   private timer: unknown = null;
   /** Pending recovery jitter timers (regrant, session refresh), cleared on stop(). */
   private readonly timers = new Set<unknown>();
+  private pingTimer: unknown = null;
+  private pingIntervalMs = 0;
+  /** In-flight `ping` message timestamps: id → sentAt (ms). */
+  private readonly pendingPings = new Map<number, number>();
   private nextId = 1;
   /** Tab activity; the server assumes `true` on each new connection. */
   private active = true;
@@ -117,10 +129,11 @@ export class RealtimeClient {
   private missed = false;
   private lastRefresh = -Infinity;
   private readonly handlers = new Map<string, Set<Handler>>();
-  private readonly o: Required<Omit<ClientOptions, "debug" | "regrant" | "refreshSession" | "now">> &
-    Pick<ClientOptions, "debug" | "regrant" | "refreshSession"> & { now: () => number };
+  private readonly o: Required<Omit<ClientOptions, "debug" | "regrant" | "refreshSession" | "now" | "diagnostics" | "heartbeat">> &
+    Pick<ClientOptions, "debug" | "regrant" | "refreshSession"> & { now: () => number; heartbeat: boolean };
 
   constructor(opts: ClientOptions) {
+    this.diagnostics = opts.diagnostics ?? new DiagnosticsTracker();
     this.o = {
       WebSocket: globalThis.WebSocket,
       setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
@@ -129,6 +142,7 @@ export class RealtimeClient {
       now: () => Date.now(),
       regrantJitterMs: REGRANT_JITTER_MS,
       refreshJitterMs: REFRESH_JITTER_MS,
+      heartbeat: false,
       ...opts,
     };
   }
@@ -141,10 +155,14 @@ export class RealtimeClient {
     this.state = "stopped";
     if (this.timer !== null) this.o.clearTimeout(this.timer);
     this.timer = null;
+    this.clearPingTimer();
+    this.pendingPings.clear();
     for (const h of this.timers) this.o.clearTimeout(h);
     this.timers.clear();
     this.ws?.close(1000);
     this.ws = null;
+    this.diagnostics.clearRooms();
+    this.diagnostics.setState("closed");
   }
 
   /** Message type ("hello", "subscribed", "error", ...) or "*" for all. */
@@ -168,6 +186,7 @@ export class RealtimeClient {
     if (!this.rooms.delete(room)) return;
     this.joined.delete(room);
     this.accepted.delete(room);
+    this.diagnostics.leaveRoom(room);
     if (this.state === "open") this.send({ t: "unsub", room });
   }
 
@@ -216,11 +235,46 @@ export class RealtimeClient {
     return this.joined.has(room);
   }
 
+  /** Sends a protocol ping on the open socket to measure RTT. */
+  ping(): number | null {
+    if (this.state !== "open" || !this.ws) return null;
+    return this.send({ t: "ping" });
+  }
+
   /** Sends a message on the open socket; returns its id (replies and errors echo it). */
   send(msg: ClientMsg): number {
     const id = this.nextId++;
-    this.ws?.send(JSON.stringify({ v: VERSION, id, ...msg }));
+    if (this.ws) {
+      this.ws.send(JSON.stringify({ v: VERSION, id, ...msg }));
+      this.diagnostics.recordMessageOut();
+      if (msg.t === "ping") {
+        if (this.pendingPings.size >= 20) {
+          const oldest = this.pendingPings.keys().next().value;
+          if (oldest !== undefined) this.pendingPings.delete(oldest);
+        }
+        this.pendingPings.set(id, this.o.now());
+      }
+    }
     return id;
+  }
+
+  private clearPingTimer(): void {
+    if (this.pingTimer !== null) {
+      this.o.clearTimeout(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private schedulePing(): void {
+    this.clearPingTimer();
+    if (!this.o.heartbeat || this.pingIntervalMs <= 0) return;
+    const ws = this.ws;
+    this.pingTimer = this.o.setTimeout(() => {
+      this.pingTimer = null;
+      if (ws !== this.ws || this.state !== "open") return;
+      this.ping();
+      this.schedulePing();
+    }, this.pingIntervalMs);
   }
 
   private sub(room: string): void {
@@ -279,6 +333,7 @@ export class RealtimeClient {
     this.rooms.delete(room);
     this.joined.delete(room);
     this.accepted.delete(room);
+    this.diagnostics.leaveRoom(room);
     if (known) this.emit({ v: VERSION, t: "unsubscribed", room, reason: "forbidden" });
     this.resyncIfRejoined();
   }
@@ -293,6 +348,7 @@ export class RealtimeClient {
 
   private connect(): void {
     this.timer = null;
+    this.diagnostics.recordConnectAttempt(this.attempt > 0 || this.greetedBefore);
     this.state = "connecting";
     let ws: WebSocket;
     try {
@@ -310,6 +366,7 @@ export class RealtimeClient {
   private onMessage(data: unknown): void {
     const msg = parse(data);
     if (!msg) return;
+    this.diagnostics.recordMessageIn();
     switch (msg.t) {
       case "hello":
         this.attempt = 0;
@@ -321,6 +378,13 @@ export class RealtimeClient {
         this.joined.clear();
         this.pendingSubs.clear();
         this.subFailures.clear();
+        this.pendingPings.clear();
+        this.diagnostics.clearRooms();
+        this.diagnostics.setState("open");
+        if (this.o.heartbeat && msg.ping_interval > 0) {
+          this.pingIntervalMs = Math.max(5_000, msg.ping_interval * 1000);
+          this.schedulePing();
+        }
         if (this.greetedBefore) this.missed = true;
         this.greetedBefore = true;
         // Before subscribing, so that our presence entries carry the right state.
@@ -328,6 +392,27 @@ export class RealtimeClient {
         for (const room of this.rooms) this.sub(room);
         if (this.watched.length) this.send({ t: "watch", rooms: this.watched });
         break;
+      case "pong": {
+        let sentAt: number | undefined;
+        if (msg.id !== undefined && this.pendingPings.has(msg.id)) {
+          sentAt = this.pendingPings.get(msg.id);
+          this.pendingPings.delete(msg.id);
+        } else if (this.pendingPings.size > 0) {
+          const first = this.pendingPings.entries().next().value;
+          if (first) {
+            this.pendingPings.delete(first[0]);
+            sentAt = first[1];
+          }
+        }
+        if (sentAt !== undefined) {
+          const rtt = this.o.now() - sentAt;
+          if (rtt >= 0) this.diagnostics.recordRtt(rtt);
+        }
+        if (this.state === "open" && this.subFailures.size === 0) {
+          this.diagnostics.setState("open");
+        }
+        break;
+      }
       case "subscribed":
         if (msg.id !== undefined) this.pendingSubs.delete(msg.id);
         this.regranted.delete(msg.room);
@@ -335,6 +420,10 @@ export class RealtimeClient {
         if (this.rooms.has(msg.room)) {
           this.joined.add(msg.room);
           this.accepted.add(msg.room);
+          this.diagnostics.joinRoom(msg.room);
+        }
+        if (this.state === "open" && this.subFailures.size === 0) {
+          this.diagnostics.setState("open");
         }
         break;
       case "unsubscribed":
@@ -343,6 +432,10 @@ export class RealtimeClient {
           return; // emitted by lost()
         }
         this.joined.delete(msg.room);
+        this.diagnostics.leaveRoom(msg.room);
+        break;
+      case "resync":
+        if (this.state === "open") this.diagnostics.setState("degraded");
         break;
       case "lock":
         if (msg.scope === "fields") this.locks.set(msg.room, msg.holder);
@@ -352,6 +445,10 @@ export class RealtimeClient {
         break;
       case "error": {
         this.o.debug?.("realtime:", msg.code, msg.message);
+        this.diagnostics.recordError(msg.code);
+        if (this.state === "open" && (msg.code === "internal" || msg.code === "rate_limited")) {
+          this.diagnostics.setState("degraded");
+        }
         const room = msg.id !== undefined ? this.pendingSubs.get(msg.id) : undefined;
         if (room !== undefined) {
           this.pendingSubs.delete(msg.id!);
@@ -377,8 +474,11 @@ export class RealtimeClient {
     if (ws !== this.ws) return; // a previous socket
     const greeted = this.state === "open";
     this.ws = null;
+    this.clearPingTimer();
+    this.pendingPings.clear();
     this.joined.clear();
     this.pendingSubs.clear();
+    this.diagnostics.clearRooms();
     if (this.state === "stopped") return;
     if (code === CLOSE_REVOKED) {
       // GLPI session ended or changed, or Valkey lost it: GLPI decides.
@@ -399,6 +499,7 @@ export class RealtimeClient {
     if (this.o.refreshSession && now - this.lastRefresh >= REFRESH_INTERVAL_MS) {
       this.lastRefresh = now;
       this.state = "waiting";
+      this.diagnostics.setState("reconnecting");
       const wait = jitter(this.o.refreshJitterMs, this.o.random);
       if (wait > 0) {
         await this.delay(wait);
@@ -418,6 +519,7 @@ export class RealtimeClient {
     }
     if (revoked) {
       this.state = "revoked"; // the next GLPI page issues a new token
+      this.diagnostics.setState("closed");
       return;
     }
     this.retry();
@@ -426,6 +528,7 @@ export class RealtimeClient {
   private retry(): void {
     const delay = backoff(this.attempt++, this.o.random);
     this.state = "waiting"; // after counting the attempt: listeners see it as retrying
+    this.diagnostics.setState("reconnecting");
     this.o.debug?.(`realtime: reconnecting in ${delay} ms`);
     this.timer = this.o.setTimeout(() => this.connect(), delay);
   }
