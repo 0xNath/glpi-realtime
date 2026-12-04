@@ -77,7 +77,7 @@ echo '<h1 class="h2 mb-0">' . htmlescape(sprintf(__('Realtime %s: health checks'
 echo '<div class="ms-auto d-flex flex-wrap gap-2">';
 echo '<a class="btn btn-outline-secondary" href="' . htmlescape($CFG_GLPI['root_doc'] . '/plugins/realtime/front/config.php') . '"><i class="ti ti-refresh me-1" aria-hidden="true"></i>' . htmlescape(__('Check again', 'realtime')) . '</a>';
 echo '<button type="button" class="btn btn-outline-secondary" id="glpi-rt-copy-diag"><i class="ti ti-clipboard-copy me-1" aria-hidden="true"></i><span class="glpi-rt-btn-label">' . htmlescape(__('Copy diagnostics', 'realtime')) . '</span></button>';
-echo '<button type="button" class="btn btn-outline-primary" id="glpi-rt-test-notif"><i class="ti ti-bell-ringing me-1" aria-hidden="true"></i>' . htmlescape(__('Send test notification', 'realtime')) . '</button>';
+echo '<button type="button" class="btn btn-outline-secondary" id="glpi-rt-test-notif"><i class="ti ti-bell-ringing me-1" aria-hidden="true"></i>' . htmlescape(__('Send test notification', 'realtime')) . '</button>';
 echo '</div></div>';
 echo '<div id="glpi-rt-action-status" class="alert d-none" role="status" aria-live="polite"></div>';
 echo '<div class="alert alert-' . ['ok' => 'success', 'warning' => 'warning', 'error' => 'danger'][$worst] . '">' . htmlescape($summary) . '</div>';
