@@ -13,6 +13,7 @@ import {
   type InboxList,
   inTab,
   LABELS,
+  matchesQuery,
   type Preferences,
   shouldRing,
   tabs,
@@ -296,5 +297,34 @@ test("tab hints and UX clarity labels cover every tab in FR and EN", () => {
     assert.ok(t.markTabHint(t.tabs.team).includes(t.tabs.team));
     assert.ok(t.showEvents(2).includes("2"));
     assert.ok(t.hideEvents(2).includes("2"));
+    for (const key of ["assumeFailed", "muteSound", "unmuteSound", "searchToggle", "searchPlaceholder", "clearSearch", "noMatches"] as const) {
+      assert.ok(t[key].length > 0, `${key} non-empty`);
+    }
   }
+});
+
+test("matchesQuery filters by id, title, entity, requesters, event summary, or any event author", () => {
+  const l = list([
+    item({ id: 1, key: "Ticket:42", event: "commented", actor: 7, ts: 200 }),
+    item({ id: 2, key: "Ticket:42", event: "assigned", actor: 8, ts: 100 }),
+    item({ id: 3, key: "Ticket:99", event: "solution", actor: 7, ts: 150 }),
+  ]);
+  l.users = { "7": "Alice", "8": "Bob" };
+  l.objects["Ticket:42"] = { ...l.objects["Ticket:42"], title: "VPN broken", entity: "Root > Paris", requesters: ["Carol"] };
+  l.objects["Ticket:99"] = { ...l.objects["Ticket:99"], title: "Printer jam", entity: "Root > Lyon", requesters: ["Dave"] };
+  const gs = groups(l, "all");
+  const t42 = gs.find((g) => g.key === "Ticket:42")!;
+  const t99 = gs.find((g) => g.key === "Ticket:99")!;
+
+  assert.equal(matchesQuery(l, t42, "", en), true);
+  assert.equal(matchesQuery(l, t42, "   ", en), true);
+  assert.equal(matchesQuery(l, t42, "#42", en), true);
+  assert.equal(matchesQuery(l, t42, "42", en), true);
+  assert.equal(matchesQuery(l, t99, "#42", en), false);
+  assert.equal(matchesQuery(l, t42, "vpn", en), true);
+  assert.equal(matchesQuery(l, t42, "PARIS", en), true);
+  assert.equal(matchesQuery(l, t42, "carol", en), true);
+  assert.equal(matchesQuery(l, t42, "bob", en), true, "matches non-latest folded event author");
+  assert.equal(matchesQuery(l, t99, "solution proposed", en), true, "matches event summary");
+  assert.equal(matchesQuery(l, t42, "nonexistent", en), false);
 });

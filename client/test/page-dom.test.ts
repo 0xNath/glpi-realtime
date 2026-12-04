@@ -42,17 +42,36 @@ function setup(l: InboxList, ring?: () => void) {
   const { document } = page(`<!doctype html><html lang="en"><head></head><body><div id="root"></div></body></html>`);
   const calls: { method: string; body?: unknown }[] = [];
   let current = l;
+  let assignGate: Promise<void> | null = null;
+  let assignResult: { ok: boolean; message: string } | null = { ok: true, message: "" };
   const api = {
     list: async () => (calls.push({ method: "list" }), current),
     act: async (body: Record<string, unknown>) => (calls.push({ method: "act", body }), current),
     savePreferences: async (p: unknown) => (calls.push({ method: "savePreferences", body: p }), { preferences: prefs }),
-    assign: async (key: string) => (calls.push({ method: "assign", body: key }), { ok: true }),
+    assign: async (key: string) => {
+      calls.push({ method: "assign", body: key });
+      if (assignGate) await assignGate;
+      return assignResult;
+    },
   } as unknown as InboxApi;
   const ctl = new InboxController(api, true);
   new InboxPage(document.getElementById("root")!, ctl, api, en, ring);
   const rows = () => Array.from(document.querySelectorAll("tbody tr")).map((r) => r.getAttribute("data-key"));
   const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector(sel) as T | null;
-  return { document, ctl, calls, rows, $, set: (n: InboxList) => (current = n) };
+  return {
+    document,
+    ctl,
+    calls,
+    rows,
+    $,
+    set: (n: InboxList) => (current = n),
+    setAssignResult: (r: { ok: boolean; message: string } | null) => (assignResult = r),
+    holdAssign: () => {
+      let open!: () => void;
+      assignGate = new Promise((r) => (open = r));
+      return () => ((assignGate = null), open());
+    },
+  };
 }
 
 test("one row per item, newest first, unread marked; the read ones on demand", async () => {
@@ -178,4 +197,119 @@ test("page tabs, contextual mark-all and assume buttons carry explanatory toolti
 
   $<HTMLElement>(".glpi-rt-tab[data-tab='all']")!.click();
   assert.equal($(`tr[data-key='Ticket:1'] button[aria-label='${en.assume}']`)!.getAttribute("title"), en.assumeHint);
+});
+
+test("page links respect Ctrl/Cmd/Shift clicks and middle-click while marking read", async () => {
+  const { ctl, calls, $ } = setup(list([item({ id: 1, key: "Ticket:1" })]));
+  await ctl.load();
+  const went: string[] = [];
+  (globalThis as any).location = { set href(v: string) { went.push(v); } };
+
+  for (const sel of ["tr[data-key='Ticket:1'] td:first-child a", `tr[data-key='Ticket:1'] a[aria-label='${en.open}']`]) {
+    const before = calls.length;
+    const ctrl = event("click", { button: 0, ctrlKey: true }, { bubbles: true, cancelable: true });
+    $(sel)!.dispatchEvent(ctrl);
+    await tick();
+    assert.equal(ctrl.defaultPrevented, false, `${sel}: Ctrl+click not prevented`);
+    assert.deepEqual(went, []);
+    assert.deepEqual(calls.slice(before), [{ method: "act", body: { action: "read_item", item: "Ticket:1" } }]);
+
+    const beforeMid = calls.length;
+    $(sel)!.dispatchEvent(event("auxclick", { button: 1 }, { bubbles: true, cancelable: true }));
+    await tick();
+    assert.deepEqual(calls.slice(beforeMid), [{ method: "act", body: { action: "read_item", item: "Ticket:1" } }]);
+  }
+
+  // Plain click on title link marks read and navigates.
+  $("tr[data-key='Ticket:1'] td:first-child a")!.click();
+  await tick();
+  await tick();
+  assert.deepEqual(went, ["/front/ticket.form.php?id=1"]);
+});
+
+test("page assume feedback: disables button while pending and shows persistent status banner", async () => {
+  const { ctl, holdAssign, setAssignResult, $ } = setup(list([item({ id: 1, key: "Ticket:1", queue: "new" })]));
+  await ctl.load();
+  const notice = $(".glpi-rt-page-notice")!;
+  assert.equal(notice.hidden, true);
+  assert.equal(notice.getAttribute("role"), "status");
+  assert.equal(notice.getAttribute("aria-live"), "polite");
+
+  const release = holdAssign();
+  const btn = $<HTMLButtonElement>(`tr[data-key='Ticket:1'] button[aria-label='${en.assume}']`)!;
+  btn.click();
+  assert.equal(btn.disabled, true, "disabled while request runs");
+  release();
+  await tick();
+  await tick();
+  assert.equal(notice.hidden, false, "persists across list reload");
+  assert.equal(notice.classList.contains("is-error"), false);
+  assert.equal(notice.textContent, en.assumed);
+
+  setAssignResult({ ok: false, message: "Forbidden" });
+  $<HTMLButtonElement>(`tr[data-key='Ticket:1'] button[aria-label='${en.assume}']`)!.click();
+  await tick();
+  await tick();
+  assert.equal(notice.classList.contains("is-error"), true);
+  assert.equal(notice.textContent, "Forbidden");
+
+  setAssignResult({ ok: false, message: "" });
+  $<HTMLButtonElement>(`tr[data-key='Ticket:1'] button[aria-label='${en.assume}']`)!.click();
+  await tick();
+  await tick();
+  assert.equal(notice.classList.contains("is-error"), true);
+  assert.equal(notice.textContent, en.assumeFailed);
+});
+
+test("page search filters live, preserves input element across reloads, and grouped events unfold", async () => {
+  const l = list([
+    item({ id: 1, key: "Ticket:10", event: "commented", actor: 7, ts: now - 30 }),
+    item({ id: 2, key: "Ticket:10", event: "assigned", actor: 8, ts: now - 120 }),
+    item({ id: 3, key: "Ticket:20", event: "solution", actor: 7, ts: now - 60 }),
+  ]);
+  l.users = { "7": "Alice", "8": "Bob" };
+  l.objects["Ticket:10"] = { ...l.objects["Ticket:10"], title: "VPN outage", entity: "Paris" };
+  l.objects["Ticket:20"] = { ...l.objects["Ticket:20"], title: "Printer ink", entity: "Lyon" };
+
+  const { ctl, rows, $ } = setup(l);
+  await ctl.load();
+
+  // Grouped events unfold in the Detail cell for Ticket:10 (2 events), not Ticket:20 (1 event).
+  const toggle = $<HTMLElement>("tr[data-key='Ticket:10'] .glpi-rt-sub-toggle")!;
+  const sub = $<HTMLElement>("tr[data-key='Ticket:10'] .glpi-rt-n-sub")!;
+  assert.ok(toggle !== null);
+  assert.equal(toggle.textContent, "2");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(toggle.getAttribute("title"), en.showEvents(2));
+  assert.equal(sub.hidden, true);
+  assert.equal(sub.querySelectorAll("li").length, 2);
+  assert.equal($("tr[data-key='Ticket:20'] .glpi-rt-sub-toggle") === null, true, "single-event row has no toggle");
+
+  toggle.click();
+  assert.equal(sub.hidden, false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(toggle.getAttribute("title"), en.hideEvents(2));
+  toggle.click();
+  assert.equal(sub.hidden, true);
+
+  // Search input filters rows and keeps the exact same DOM node across ctl.load() re-renders.
+  const search = $<HTMLInputElement>(".glpi-rt-page-search")!;
+  assert.equal(search.getAttribute("aria-label"), en.searchPlaceholder);
+  search.value = "vpn";
+  search.dispatchEvent(event("input", {}, { bubbles: true }));
+  assert.deepEqual(rows(), ["Ticket:10"]);
+
+  await ctl.load();
+  assert.equal($(".glpi-rt-page-search") === search, true, "input node preserved across reloads");
+  assert.equal(search.value, "vpn");
+  assert.deepEqual(rows(), ["Ticket:10"]);
+
+  search.value = "missing";
+  search.dispatchEvent(event("input", {}, { bubbles: true }));
+  assert.deepEqual(rows(), []);
+  assert.equal($(".glpi-rt-empty")?.textContent, en.noMatches);
+
+  search.dispatchEvent(event("keydown", { key: "Escape" }, { bubbles: true, cancelable: true }));
+  assert.equal(search.value, "");
+  assert.deepEqual(rows(), ["Ticket:10", "Ticket:20"]);
 });

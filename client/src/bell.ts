@@ -12,6 +12,7 @@ import {
   type InboxItem,
   type InboxList,
   type Labels,
+  matchesQuery,
   type Preferences,
   shouldRing,
   type Tab,
@@ -137,6 +138,61 @@ export function eventIcon(event: string): HTMLElement {
   return icon(EVENT_ICONS[event] ?? "bell");
 }
 
+/** True when the user asked the browser to open a link in a new tab/window. */
+export function isModifiedClick(e: Event): boolean {
+  const m = e as Partial<MouseEvent>;
+  return Boolean(m.ctrlKey || m.metaKey || m.shiftKey || m.altKey || (typeof m.button === "number" && m.button !== 0));
+}
+
+/** True on middle mouse button click (`auxclick` with `button === 1`). */
+export function isMiddleClick(e: Event): boolean {
+  return (e as Partial<MouseEvent>).button === 1;
+}
+
+/** Expandable detail list and pill toggle when a group folds several events. */
+export function subEvents(
+  list: InboxList,
+  g: Group,
+  style: Preferences["update_message_style"],
+  t: Labels,
+): { toggle: HTMLElement; list: HTMLElement } | null {
+  if (g.events.length <= 1) return null;
+  const count = g.events.length;
+  const ul = h(
+    "ul",
+    { class: "glpi-rt-n-sub", hidden: true },
+    ...g.events.map((e) =>
+      h("li", {
+        title: e.date,
+        text: `${groupText({ ...g, events: [e] }, style, t)} · ${authors(list, e, t)} · ${timeAgo(e.ts, new Date(), t)}`,
+      }),
+    ),
+  );
+  const toggle = h(
+    "button",
+    {
+      type: "button",
+      class: "glpi-rt-sub-toggle",
+      "aria-expanded": "false",
+      title: t.showEvents(count),
+      "aria-label": t.showEvents(count),
+      onclick: () => {
+        const expanded = ul.hidden;
+        ul.hidden = !expanded;
+        toggle.setAttribute("aria-expanded", String(expanded));
+        const label = expanded ? t.hideEvents(count) : t.showEvents(count);
+        toggle.setAttribute("title", label);
+        toggle.setAttribute("aria-label", label);
+      },
+    },
+    String(count),
+    icon("chevron-down"),
+  );
+  return { toggle, list: ul };
+}
+
+const NOTICE_DISMISS_MS = 4_000;
+
 function storage(key: string, value?: string): string | null {
   try {
     if (value !== undefined) localStorage.setItem(key, value);
@@ -164,8 +220,16 @@ export class Bell {
   readonly docked: boolean;
   private readonly o: Required<BellOptions>;
   private tab: Tab;
+  private query = "";
   private readonly badge: HTMLElement;
   private readonly panel: HTMLElement;
+  private readonly muteBtn: HTMLButtonElement;
+  private readonly searchToggleBtn: HTMLButtonElement;
+  private readonly searchBar: HTMLElement;
+  private readonly searchInput: HTMLInputElement;
+  private readonly searchClearBtn: HTMLButtonElement;
+  private readonly noticeEl: HTMLElement;
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly tabsEl: HTMLElement;
   private readonly listEl: HTMLElement;
   private readonly markAllBtn: HTMLElement;
@@ -186,6 +250,66 @@ export class Bell {
     );
     this.tabsEl = h("div", { class: "glpi-rt-tabs", role: "tablist" });
     this.listEl = h("ul", { class: "glpi-rt-list" });
+    this.searchToggleBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "glpi-rt-icon-btn glpi-rt-search-toggle",
+        "aria-expanded": "false",
+        title: t.searchToggle,
+        "aria-label": t.searchToggle,
+        onclick: () => this.toggleSearch(),
+      },
+      icon("search"),
+    ) as HTMLButtonElement;
+    this.muteBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "glpi-rt-icon-btn glpi-rt-mute",
+        "aria-pressed": "false",
+        title: t.muteSound,
+        "aria-label": t.muteSound,
+        hidden: true,
+        onclick: () => void this.toggleMute(),
+      },
+      icon("volume"),
+    ) as HTMLButtonElement;
+    this.searchInput = h("input", {
+      type: "search",
+      class: "form-control form-control-sm",
+      placeholder: t.searchPlaceholder,
+      "aria-label": t.searchPlaceholder,
+      oninput: () => this.setQuery(this.searchInput.value),
+      onkeydown: (e) => {
+        if ((e as KeyboardEvent).key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.query) {
+          this.setQuery("");
+        } else {
+          this.toggleSearch(false);
+          this.searchToggleBtn.focus();
+        }
+      },
+    }) as HTMLInputElement;
+    this.searchClearBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "glpi-rt-icon-btn glpi-rt-search-clear",
+        title: t.clearSearch,
+        "aria-label": t.clearSearch,
+        hidden: true,
+        onclick: () => {
+          this.setQuery("");
+          this.searchInput.focus();
+        },
+      },
+      icon("x"),
+    ) as HTMLButtonElement;
+    this.searchBar = h("div", { class: "glpi-rt-bell-search", hidden: true }, this.searchInput, this.searchClearBtn);
+    this.noticeEl = h("div", { class: "glpi-rt-bell-notice", role: "status", "aria-live": "polite", hidden: true });
     const showRead = h("input", { type: "checkbox", class: "form-check-input m-0", onchange: (e) => {
       this.o.ctl.withRead = (e.target as HTMLInputElement).checked;
       void this.o.ctl.load();
@@ -210,11 +334,15 @@ export class Bell {
         "div",
         { class: "glpi-rt-bell-head" },
         h("h2", { text: t.title }),
+        this.searchToggleBtn,
+        this.muteBtn,
         h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.prefs, "aria-label": t.prefs, onclick: () => void this.preferences() }, icon("settings")),
         h("button", { type: "button", class: "glpi-rt-icon-btn glpi-rt-minimize", title: t.minimize, "aria-label": t.minimize, onclick: () => this.minimize() }, icon("minus")),
         h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.close, "aria-label": t.close, onclick: () => this.toggle(false) }, icon("x")),
       ),
       this.tabsEl,
+      this.searchBar,
+      this.noticeEl,
       this.listEl,
       h(
         "div",
@@ -233,7 +361,7 @@ export class Bell {
       doc.body.appendChild(this.root);
     }
     doc.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !this.panel.hidden) {
+      if (e.key === "Escape" && !e.defaultPrevented && !this.panel.hidden) {
         this.toggle(false);
         button.focus();
       }
@@ -299,6 +427,7 @@ export class Bell {
     const shown = tabs(list.preferences, list.can_see_others, list.interface);
     if (!shown.includes(this.tab)) this.tab = "all";
     this.markAllBtn.setAttribute("title", this.markAllTitle());
+    if (!this.muteBtn.disabled) this.syncMute(!!list.preferences.sound_enabled);
     const total = list.counts.all ?? 0;
     this.badge.hidden = total === 0;
     this.badge.textContent = total > 99 ? "99+" : String(total);
@@ -328,11 +457,71 @@ export class Bell {
       }),
     );
 
-    const gs = groups(list, this.tab, this.o.ctl.withRead);
+    const allGs = groups(list, this.tab, this.o.ctl.withRead);
+    const hasQuery = this.query.trim().length > 0;
+    const gs = hasQuery ? allGs.filter((g) => matchesQuery(list, g, this.query, t)) : allGs;
     this.listEl.replaceChildren(
-      ...(gs.length ? gs.slice(0, 50).map((g) => this.row(list, g)) : [h("li", { class: "glpi-rt-empty", text: t.empty })]),
+      ...(gs.length ? gs.slice(0, 50).map((g) => this.row(list, g)) : [h("li", { class: "glpi-rt-empty", text: hasQuery ? t.noMatches : t.empty })]),
     );
     void doc;
+  }
+
+  private toggleSearch(open = Boolean(this.searchBar.hidden)): void {
+    this.searchBar.hidden = !open;
+    this.searchToggleBtn.setAttribute("aria-expanded", String(open));
+    this.searchToggleBtn.classList.toggle("is-active", open);
+    if (open) {
+      this.searchInput.focus();
+    } else if (this.query) {
+      this.setQuery("");
+    }
+  }
+
+  private setQuery(value: string): void {
+    this.query = value;
+    if (this.searchInput.value !== value) this.searchInput.value = value;
+    this.searchClearBtn.hidden = value.length === 0;
+    if (this.o.ctl.list) this.render(this.o.ctl.list);
+  }
+
+  private syncMute(soundEnabled: boolean): void {
+    const { t } = this.o;
+    const muted = !soundEnabled;
+    this.muteBtn.hidden = false;
+    this.muteBtn.setAttribute("aria-pressed", String(muted));
+    this.muteBtn.classList.toggle("is-muted", muted);
+    const label = muted ? t.unmuteSound : t.muteSound;
+    this.muteBtn.setAttribute("title", label);
+    this.muteBtn.setAttribute("aria-label", label);
+    this.muteBtn.replaceChildren(icon(muted ? "volume-off" : "volume"));
+  }
+
+  private async toggleMute(): Promise<void> {
+    const list = this.o.ctl.list;
+    if (!list || this.muteBtn.disabled) return;
+    const next = !list.preferences.sound_enabled;
+    this.muteBtn.disabled = true;
+    this.syncMute(next);
+    try {
+      await this.o.api.savePreferences({ sound_enabled: next });
+      await this.o.ctl.load();
+    } finally {
+      this.muteBtn.disabled = false;
+      if (this.o.ctl.list) this.syncMute(!!this.o.ctl.list.preferences.sound_enabled);
+    }
+  }
+
+  private showNotice(text: string, isError: boolean): void {
+    if (this.noticeTimer !== null) clearTimeout(this.noticeTimer);
+    this.noticeEl.textContent = text;
+    this.noticeEl.classList.toggle("is-error", isError);
+    this.noticeEl.hidden = false;
+    this.noticeTimer = setTimeout(() => {
+      this.noticeTimer = null;
+      this.noticeEl.hidden = true;
+      this.noticeEl.textContent = "";
+    }, NOTICE_DISMISS_MS);
+    (this.noticeTimer as { unref?: () => void }).unref?.();
   }
 
   private row(list: InboxList, g: Group): HTMLElement {
@@ -341,44 +530,20 @@ export class Bell {
     const latest = g.events[0];
     const href = safeHref(g.object.url);
     const open = (e: Event) => {
+      if (href && isModifiedClick(e)) {
+        void this.o.ctl.act({ action: "read_item", item: g.key });
+        return;
+      }
       e.preventDefault();
       void this.o.ctl.act({ action: "read_item", item: g.key }).finally(() => href && this.o.go(href));
     };
-    const sub =
-      g.events.length > 1
-        ? h(
-            "ul",
-            { class: "glpi-rt-n-sub", hidden: true },
-            ...g.events.map((e) =>
-              h("li", { text: `${groupText({ ...g, events: [e] }, style, t)} · ${authors(list, e, t)} · ${timeAgo(e.ts, new Date(), t)}` }),
-            ),
-          )
-        : null;
-    const text = h("div", { class: "glpi-rt-n-text", text: groupText(g, style, t) });
-    if (sub) {
-      const count = g.events.length;
-      const toggle = h(
-        "button",
-        {
-          type: "button",
-          class: "glpi-rt-sub-toggle",
-          "aria-expanded": "false",
-          title: t.showEvents(count),
-          "aria-label": t.showEvents(count),
-          onclick: () => {
-            const expanded = sub.hidden;
-            sub.hidden = !expanded;
-            toggle.setAttribute("aria-expanded", String(expanded));
-            const label = expanded ? t.hideEvents(count) : t.showEvents(count);
-            toggle.setAttribute("title", label);
-            toggle.setAttribute("aria-label", label);
-          },
-        },
-        String(count),
-        icon("chevron-down"),
-      );
-      text.append(" ", toggle);
-    }
+    const onAuxClick = (e: Event) => {
+      if (href && isMiddleClick(e)) {
+        void this.o.ctl.act({ action: "read_item", item: g.key });
+      }
+    };
+    const details = subEvents(list, g, style, t);
+    const text = h("div", { class: "glpi-rt-n-text" }, groupText(g, style, t), details ? " " : null, details?.toggle ?? null);
     const actions = h("div", { class: "glpi-rt-n-actions" });
     if (g.unread) {
       actions.append(h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.read, "aria-label": t.read, onclick: () => void this.o.ctl.act({ action: "read_item", item: g.key }) }, icon("eye")));
@@ -386,7 +551,18 @@ export class Bell {
       actions.append(h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.unread, "aria-label": t.unread, onclick: () => void this.o.ctl.act({ action: "unread", id: latest.id }) }, icon("eye-off")));
     }
     if (g.queue === "new" && g.object.can_assign) {
-      actions.append(h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.assumeHint, "aria-label": t.assume, onclick: () => void this.assume(g.key) }, icon("user-plus")));
+      const assumeBtn = h(
+        "button",
+        {
+          type: "button",
+          class: "glpi-rt-icon-btn",
+          title: t.assumeHint,
+          "aria-label": t.assume,
+          onclick: () => void this.assume(g.key, assumeBtn),
+        },
+        icon("user-plus"),
+      ) as HTMLButtonElement;
+      actions.append(assumeBtn);
     }
     return h(
       "li",
@@ -395,7 +571,7 @@ export class Bell {
       h(
         "div",
         { class: "glpi-rt-n-body" },
-        h("a", { class: "glpi-rt-n-title", href: href ?? "#", onclick: open, text: `#${g.object.id} ${g.object.title}` }),
+        h("a", { class: "glpi-rt-n-title", href: href ?? "#", onclick: open, onauxclick: onAuxClick, text: `#${g.object.id} ${g.object.title}` }),
         text,
         h(
           "div",
@@ -404,15 +580,25 @@ export class Bell {
           h("span", { text: authors(list, latest, t) }),
           h("span", { text: timeAgo(g.ts, new Date(), t), title: g.date }),
         ),
-        sub,
+        details?.list ?? null,
       ),
       actions,
     );
   }
 
-  private async assume(item: string): Promise<void> {
-    await this.o.api.assign(item);
-    await this.o.ctl.load();
+  private async assume(item: string, btn: HTMLButtonElement): Promise<void> {
+    btn.disabled = true;
+    try {
+      const res = await this.o.api.assign(item).catch(() => null);
+      if (res?.ok === true) {
+        this.showNotice(this.o.t.assumed, false);
+      } else {
+        this.showNotice(res?.message || this.o.t.assumeFailed, true);
+      }
+      await this.o.ctl.load();
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   /** Opens the preferences; right after the page loaded, once the list (they are in it) arrived. */

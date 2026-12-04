@@ -106,6 +106,13 @@ export const LABELS = register("inbox", {
     assume: "Prendre en charge",
     assumeHint: "Prendre en charge (vous attribuer ce ticket)",
     assumed: "Ticket pris en charge",
+    assumeFailed: "Impossible de prendre en charge ce ticket",
+    muteSound: "Couper le son des notifications",
+    unmuteSound: "Réactiver le son des notifications",
+    searchToggle: "Filtrer les notifications",
+    searchPlaceholder: "Filtrer par n°, titre ou auteur…",
+    clearSearch: "Effacer le filtre",
+    noMatches: "Aucun résultat",
     open: "Ouvrir",
     showEvents: (n: number) => `Afficher le détail des ${n} événements`,
     hideEvents: (n: number) => `Masquer le détail des ${n} événements`,
@@ -242,6 +249,13 @@ export const LABELS = register("inbox", {
     assume: "Assume",
     assumeHint: "Assume (assign this ticket to yourself)",
     assumed: "Ticket assumed",
+    assumeFailed: "Could not assume this ticket",
+    muteSound: "Mute notification sound",
+    unmuteSound: "Unmute notification sound",
+    searchToggle: "Filter notifications",
+    searchPlaceholder: "Filter by #, title or author…",
+    clearSearch: "Clear filter",
+    noMatches: "No matching notifications",
     open: "Open",
     showEvents: (n: number) => `Show details of ${n} events`,
     hideEvents: (n: number) => `Hide details of ${n} events`,
@@ -505,6 +519,23 @@ export function authors(list: InboxList, it: InboxItem, t: Labels): string {
 
 export function actorName(list: InboxList, uid: number, t: Labels): string {
   return uid > 0 ? (list.users[String(uid)] ?? `#${uid}`) : t.glpi;
+}
+
+/** Case-insensitive quick filter matching #, title, entity, requesters, event summary, or authors. */
+export function matchesQuery(list: InboxList, g: Group, query: string, t: Labels): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const o = g.object;
+  const style = list.preferences.update_message_style;
+  const parts = [
+    `#${o.id}`,
+    o.title,
+    o.entity ?? "",
+    ...(o.requesters ?? []),
+    groupText(g, style, t),
+    ...g.events.map((ev) => authors(list, ev, t)),
+  ];
+  return parts.some((p) => p.toLowerCase().includes(q));
 }
 
 const QUEUES: readonly Queue[] = ["new", "mine", "team", "observed", "requested", "other", "resolved", "closed"];
