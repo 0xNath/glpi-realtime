@@ -454,6 +454,60 @@ export function clearLocalDraft(room: string, kind: DraftKind, storage: Storage 
   }
 }
 
+const DANGEROUS_TAGS = new Set([
+  "script",
+  "style",
+  "iframe",
+  "object",
+  "embed",
+  "form",
+  "base",
+  "meta",
+  "link",
+  "template",
+  "svg",
+  "math",
+]);
+const URL_ATTRS = new Set(["href", "src", "xlink:href", "action", "formaction", "poster"]);
+const SAFE_DATA_IMG = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+
+/**
+ * Strips scripts, inline event handlers (`on*`), and dangerous URL schemes from draft HTML
+ * in an inert `DOMParser` document before passing it to TinyMCE. Prevents inline event
+ * execution and `script-src-attr` CSP violations (GLPI 13+) during draft takeover/restore.
+ */
+export function sanitizeDraftHtml(html: string): string {
+  if (!html) return "";
+  if (typeof globalThis.DOMParser !== "function") {
+    return html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, "").replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  }
+  const doc = new globalThis.DOMParser().parseFromString(`<!doctype html><html><body>${html}</body></html>`, "text/html");
+  for (const el of Array.from(doc.body.querySelectorAll("*"))) {
+    const tag = el.tagName.toLowerCase();
+    if (DANGEROUS_TAGS.has(tag)) {
+      el.remove();
+      continue;
+    }
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on") || name === "srcdoc") {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (URL_ATTRS.has(name)) {
+        const compact = Array.from(attr.value)
+          .filter((c) => c.charCodeAt(0) > 0x20)
+          .join("")
+          .toLowerCase();
+        if (compact.startsWith("javascript:") || compact.startsWith("vbscript:") || (compact.startsWith("data:") && !SAFE_DATA_IMG.test(attr.value.trim()))) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  }
+  return doc.body.innerHTML;
+}
+
 /** Extracts a short, safe plain-text preview snippet from draft HTML (never executes HTML). */
 export function draftPreview(html: string, maxLen = 100): string {
   if (!html) return "";
@@ -1307,7 +1361,7 @@ export class SharedDrafts {
     ]);
     if (!ed || this.writing?.block !== block || this.writing.draftId !== draftId) return;
     this.bindEditor(block, ed);
-    ed.setContent(resolvedHtml);
+    ed.setContent(sanitizeDraftHtml(resolvedHtml));
     restoreMeta(block, meta);
     const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
     if (box && box.checked !== priv) box.click();
@@ -1447,7 +1501,7 @@ export class SharedDrafts {
             banner.remove();
             void this.editorIn(block, 0).then((ed) => {
               if (!ed) return;
-              ed.setContent(local.html);
+              ed.setContent(sanitizeDraftHtml(local.html));
               restoreMeta(block, local.meta);
               const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
               if (box && box.checked !== local.private) box.click();
