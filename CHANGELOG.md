@@ -4,6 +4,16 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+- Client diagnostics and live RTT inspector: the browser client now tracks in-memory
+  connection health metrics (`state`, `connectAttempts`, `reconnectCount`, `messagesIn`,
+  `messagesOut`, `lastErrorCode`, sorted `activeRooms`, `lastPingRttMs`, 20-sample rolling
+  `avgRttMs`, and active `features`) without storing any tokens, cookies, draft text, or
+  user PII, and exposes a frozen read-only `window.__glpiRealtimeDiagnostics?.snapshot()`
+  helper. Periodic protocol `ping`/`pong` heartbeats measure live RTT without changing the
+  WebSocket wire protocol.
+
 ## 0.10.0 (2026-12-04)
 
 Configuration: if your Valkey ACL user `rt-glpi` comes from the previous

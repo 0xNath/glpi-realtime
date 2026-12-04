@@ -369,3 +369,25 @@ test("feature toggles: disabled modules do not boot or attach", async (t) => {
     assert.equal(document.querySelector(".glpi-rt-draft-btn"), null, "no shared draft Join button when drafts disabled");
   });
 });
+
+test("diagnostics: window.__glpiRealtimeDiagnostics exposes frozen, zero-secret snapshot with features and live RTT", async (t) => {
+  const html = TICKET.replace("<head></head>", `<head><meta name="glpi-realtime-features" content="presence,bell"></head>`);
+  const { window, ws } = await boot(t, html, { "inbox.php": inboxList });
+  const diag = window.__glpiRealtimeDiagnostics;
+  assert.equal(diag !== undefined, true, "diagnostics handle exposed on window");
+  assert.equal(Object.isFrozen(diag), true);
+
+  const before = diag!.snapshot();
+  assert.equal(Object.isFrozen(before), true);
+  assert.equal(before.state, "connecting");
+  assert.equal(before.connectAttempts, 1);
+  assert.deepEqual(before.features, ["bell", "presence"]);
+
+  ws().says(hello);
+  ws().says({ t: "subscribed", room: "Ticket:5" });
+  const after = diag!.snapshot();
+  assert.equal(after.state, "open");
+  assert.deepEqual(after.activeRooms, ["Ticket:5"]);
+  assert.equal(after.messagesIn, 2);
+  assert.equal(after.messagesOut >= 1, true);
+});

@@ -1,6 +1,7 @@
 import { ActivityTracker } from "./activity.ts";
 import { glpiHeaders } from "./http.ts";
 import { RealtimeClient } from "./client.ts";
+import { type DiagnosticsHandle, DiagnosticsTracker } from "./diagnostics.ts";
 import { Bell, InboxController } from "./bell.ts";
 import { InboxApi, type InboxList, labelsFor } from "./inbox.ts";
 import { FieldsEditor, targetFor } from "./editor.ts";
@@ -19,6 +20,7 @@ import { roomParts } from "./room.ts";
 declare global {
   interface Window {
     glpiRealtime?: RealtimeClient;
+    __glpiRealtimeDiagnostics?: DiagnosticsHandle;
   }
 }
 
@@ -122,11 +124,15 @@ export function enabledFeatures(doc: Document): Set<Module> {
 function boot(): void {
   if (window.glpiRealtime || !("WebSocket" in window)) return;
   const features = enabledFeatures(document);
+  const diagnostics = new DiagnosticsTracker();
+  diagnostics.setFeatures(features);
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   const debug = localStorage?.getItem?.("glpi-realtime-debug") === "1" ? console.debug.bind(console) : undefined;
   const rootDoc: string = window.CFG_GLPI?.root_doc ?? "";
   const client = new RealtimeClient({
     url: `${scheme}//${location.host}${wsPath(document)}`,
+    diagnostics,
+    heartbeat: true,
     ...(debug ? { debug } : {}),
     // Rights on the item may have changed: GLPI recomputes our grant (or removes it).
     regrant: (room) => {
@@ -147,6 +153,7 @@ function boot(): void {
     },
   });
   window.glpiRealtime = client;
+  window.__glpiRealtimeDiagnostics = diagnostics.handle();
   anchors = new AnchorReporter(
     (m) =>
       fetch(`${rootDoc}/plugins/realtime/ajax/anchors.php`, {
