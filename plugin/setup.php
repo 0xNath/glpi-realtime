@@ -95,10 +95,17 @@ function plugin_init_realtime(): void
         } else {
             // Where the client opens its WebSocket: the setting that is also the session
             // cookie's Path (SessionToken), so that the browser sends the cookie there.
-            $PLUGIN_HOOKS[Hooks::ADD_HEADER_TAG]['realtime'] = [[
-                'tag'        => 'meta',
-                'properties' => ['name' => 'glpi-realtime-ws-path', 'content' => Settings::get('ws_path')],
-            ]];
+            // Enabled modules are passed alongside so the client only starts what is on.
+            $PLUGIN_HOOKS[Hooks::ADD_HEADER_TAG]['realtime'] = [
+                [
+                    'tag'        => 'meta',
+                    'properties' => ['name' => 'glpi-realtime-ws-path', 'content' => Settings::get('ws_path')],
+                ],
+                [
+                    'tag'        => 'meta',
+                    'properties' => ['name' => 'glpi-realtime-features', 'content' => implode(',', Settings::enabledFeatures())],
+                ],
+            ];
         }
 
         // Session token: issued, slid and revoked on regular GLPI requests (no extra request).
@@ -114,14 +121,18 @@ function plugin_init_realtime(): void
         }
 
         // One solution at a time, enforced by GLPI.
-        $PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime'] = ['ITILSolution' => [SolutionGuard::class, 'onPreAdd']];
+        if (Settings::featureEnabled('timeline') && Settings::featureEnabled('locks')) {
+            $PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime'] = ['ITILSolution' => [SolutionGuard::class, 'onPreAdd']];
+        }
 
         // Never save a fields form older than the database (whatever the browsers do).
         // (Updates without the form's hidden date, or of items without one, pass.)
-        $PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime'] = array_fill_keys(
-            Settings::enabledItemtypes(),
-            [ConcurrencyGuard::class, 'onPreUpdate']
-        );
+        if (Settings::featureEnabled('locks')) {
+            $PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime'] = array_fill_keys(
+                Settings::enabledItemtypes(),
+                [ConcurrencyGuard::class, 'onPreUpdate']
+            );
+        }
 
         // Administration > Entities > Realtime: shared reading of notifications.
         Plugin::registerClass(EntityTab::class, ['addtabon' => ['Entity']]);

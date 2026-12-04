@@ -23,6 +23,11 @@ Two places, which must agree where they overlap (Valkey, key prefix, cookie name
 | `cookie_name` | `glpi_rt` | the WebSocket session cookie; the server's `[security] cookie_name` |
 | `ws_path` | `/ws` | the web server's location for WebSockets |
 | `draft_ttl_minutes` | `1440` (24 hours) | shared draft expiration enforced by the `draftpurge` automatic action (5 to 43200 minutes; `0` disables automatic cleanup and relies solely on the server's `[drafts] ttl_secs`) |
+| `feature_presence` | `1` (enabled) | presence avatars on items and active viewers on lists (`0` disables) |
+| `feature_locks` | `1` (enabled) | single-editor advisory lock and server-side concurrency / one-solution guards (`0` disables) |
+| `feature_timeline` | `1` (enabled) | live timeline updates, typing indicators, one-solution guard, and unread markers (`0` disables) |
+| `feature_drafts` | `1` (enabled) | shared answer drafts (`0` disables; requires `feature_timeline`) |
+| `feature_bell` | `1` (enabled) | notification bell, inbox page, desktop alerts, and self-service toasts (`0` disables) |
 | `valkey_timeout` | `0.05` | how long GLPI waits for Valkey on each call, in seconds; command line only |
 
 From the command line (scripts, `valkey_timeout`), as the user running GLPI:
