@@ -114,7 +114,10 @@ test("tabs, status and period narrow the table; an empty view says so", async ()
 
   const status = document.querySelectorAll<HTMLSelectElement>("select")[0];
   // Named for screen readers (no visible label): axe's select-name.
-  assert.deepEqual(Array.from(document.querySelectorAll("select")).map((e) => e.getAttribute("aria-label")), [en.statusFilter, en.periodFilter]);
+  assert.deepEqual(
+    Array.from(document.querySelectorAll("select")).map((e) => e.getAttribute("aria-label")),
+    [en.statusFilter, en.periodFilter, en.priorityFilter, en.entityFilter],
+  );
   assert.deepEqual(Array.from(status.querySelectorAll("option")).map((o) => o.textContent), [en.allStatuses, "Processing", "Pending"]);
   choose(status, "4");
   assert.deepEqual(rows(), ["Ticket:2"], "status: pending");
@@ -205,7 +208,7 @@ test("page links respect Ctrl/Cmd/Shift clicks and middle-click while marking re
   const went: string[] = [];
   (globalThis as any).location = { set href(v: string) { went.push(v); } };
 
-  for (const sel of ["tr[data-key='Ticket:1'] td:first-child a", `tr[data-key='Ticket:1'] a[aria-label='${en.open}']`]) {
+  for (const sel of ["tr[data-key='Ticket:1'] td:nth-child(2) a", `tr[data-key='Ticket:1'] a[aria-label='${en.open}']`]) {
     const before = calls.length;
     const ctrl = event("click", { button: 0, ctrlKey: true }, { bubbles: true, cancelable: true });
     $(sel)!.dispatchEvent(ctrl);
@@ -221,7 +224,7 @@ test("page links respect Ctrl/Cmd/Shift clicks and middle-click while marking re
   }
 
   // Plain click on title link marks read and navigates.
-  $("tr[data-key='Ticket:1'] td:first-child a")!.click();
+  $("tr[data-key='Ticket:1'] td:nth-child(2) a")!.click();
   await tick();
   await tick();
   assert.deepEqual(went, ["/front/ticket.form.php?id=1"]);
@@ -312,4 +315,101 @@ test("page search filters live, preserves input element across reloads, and grou
   search.dispatchEvent(event("keydown", { key: "Escape" }, { bubbles: true, cancelable: true }));
   assert.equal(search.value, "");
   assert.deepEqual(rows(), ["Ticket:10", "Ticket:20"]);
+});
+
+test("priority & entity filters narrow the table and sort options", async () => {
+  const l = list([
+    item({ id: 1, key: "Ticket:1", ts: now - 10 }),
+    item({ id: 2, key: "Ticket:2", ts: now - 20 }),
+    item({ id: 3, key: "Ticket:3", ts: now - 30 }),
+  ]);
+  l.objects["Ticket:1"] = { ...l.objects["Ticket:1"], priority: 5, priority_label: "Very high", entity: "Lyon" };
+  l.objects["Ticket:2"] = { ...l.objects["Ticket:2"], priority: 3, priority_label: "Medium", entity: "Bordeaux" };
+  l.objects["Ticket:3"] = { ...l.objects["Ticket:3"], priority: 4, priority_label: "High", entity: "Lyon" };
+
+  const { ctl, rows, document } = setup(l);
+  await ctl.load();
+
+  const prioritySel = document.querySelector<HTMLSelectElement>(`select[aria-label='${en.priorityFilter}']`)!;
+  const entitySel = document.querySelector<HTMLSelectElement>(`select[aria-label='${en.entityFilter}']`)!;
+  assert.deepEqual(
+    Array.from(prioritySel.querySelectorAll("option")).map((o) => [o.getAttribute("value"), o.textContent]),
+    [["", en.allPriorities], ["3", "Medium"], ["4", "High"], ["5", "Very high"]],
+    "priorities sorted numerically",
+  );
+  assert.deepEqual(
+    Array.from(entitySel.querySelectorAll("option")).map((o) => [o.getAttribute("value"), o.textContent]),
+    [["", en.allEntities], ["Bordeaux", "Bordeaux"], ["Lyon", "Lyon"]],
+    "entities sorted alphabetically",
+  );
+
+  choose(prioritySel, "4");
+  assert.deepEqual(rows(), ["Ticket:3"]);
+  choose(prioritySel, "");
+  assert.deepEqual(rows(), ["Ticket:1", "Ticket:2", "Ticket:3"]);
+
+  choose(entitySel, "Lyon");
+  assert.deepEqual(rows(), ["Ticket:1", "Ticket:3"]);
+  choose(prioritySel, "5");
+  assert.deepEqual(rows(), ["Ticket:1"]);
+});
+
+test("batch selection: select rows, select all, prune on filter, mark selected read", async () => {
+  const l = list([
+    item({ id: 1, key: "Ticket:1", queue: "mine", ts: now - 10 }),
+    item({ id: 2, key: "Ticket:2", queue: "team", ts: now - 20 }),
+    item({ id: 3, key: "Ticket:3", queue: "mine", ts: now - 30 }),
+  ]);
+  const { ctl, calls, $, document } = setup(l);
+  await ctl.load();
+
+  const batchBtn = $<HTMLButtonElement>(".glpi-rt-mark-selected")!;
+  assert.equal(batchBtn.hidden, true, "hidden when nothing selected");
+
+  // Select one row -> batch button appears with count (1) and master checkbox is indeterminate.
+  const cb1 = $<HTMLInputElement>("input[data-select-key='Ticket:1']")!;
+  cb1.checked = true;
+  cb1.dispatchEvent(event("change", {}, { bubbles: true }));
+  assert.equal(batchBtn.hidden, false);
+  assert.ok(batchBtn.textContent?.includes(en.markSelected(1)));
+  const master = $<HTMLInputElement>(`thead input[aria-label='${en.selectAll}']`)!;
+  assert.equal(master.checked, false);
+  assert.equal(master.indeterminate, true);
+
+  // Select all via header checkbox -> all 3 selected.
+  master.checked = true;
+  master.dispatchEvent(event("change", {}, { bubbles: true }));
+  assert.ok(batchBtn.textContent?.includes(en.markSelected(3)));
+  assert.equal($<HTMLInputElement>("input[data-select-key='Ticket:2']")!.checked, true);
+
+  // Switching tab prunes keys no longer visible (only Ticket:2 is in team).
+  $<HTMLElement>(".glpi-rt-tab[data-tab='team']")!.click();
+  assert.ok(batchBtn.textContent?.includes(en.markSelected(1)));
+
+  // Back to all, select Ticket:1 and Ticket:3, click Mark selected read.
+  $<HTMLElement>(".glpi-rt-tab[data-tab='all']")!.click();
+  const c1 = $<HTMLInputElement>("input[data-select-key='Ticket:1']")!;
+  const c2 = $<HTMLInputElement>("input[data-select-key='Ticket:2']")!;
+  const c3 = $<HTMLInputElement>("input[data-select-key='Ticket:3']")!;
+  c1.checked = true;
+  c1.dispatchEvent(event("change", {}, { bubbles: true }));
+  c2.checked = false;
+  c2.dispatchEvent(event("change", {}, { bubbles: true }));
+  c3.checked = true;
+  c3.dispatchEvent(event("change", {}, { bubbles: true }));
+  assert.ok(batchBtn.textContent?.includes(en.markSelected(2)));
+
+  const before = calls.length;
+  batchBtn.click();
+  await tick();
+  await tick();
+  await tick();
+  const afterCalls = calls.slice(before);
+  assert.deepEqual(afterCalls, [
+    { method: "act", body: { action: "read_item", item: "Ticket:1" } },
+    { method: "act", body: { action: "read_item", item: "Ticket:3" } },
+    { method: "list" },
+  ]);
+  assert.equal(batchBtn.hidden, true, "selection cleared after batch read");
+  void document;
 });
