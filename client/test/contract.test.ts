@@ -66,6 +66,26 @@ const SERVER_SAMPLES: ServerMsg[] = [
     draft_id: "d-1",
     by: { id: 6, name: "Bob", conn: "conn-2" },
   },
+  {
+    v: 1,
+    id: 6,
+    t: "draft_image_ok",
+    room: "Ticket:1",
+    kind: "followup",
+    draft_id: "d-1",
+    image_id: "img-1",
+  },
+  {
+    v: 1,
+    id: 7,
+    t: "draft_image",
+    room: "Ticket:1",
+    kind: "followup",
+    draft_id: "d-1",
+    image_id: "img-1",
+    mime: "image/png",
+    data: "iVBORw0KGgo=",
+  },
   { v: 1, t: "lock", room: "Ticket:1", scope: "fields", holder: SAMPLE_HOLDER },
   {
     v: 1,
@@ -93,6 +113,16 @@ const CLIENT_SAMPLES: ClientMsg[] = [
   { t: "draft_take", room: "Ticket:1", kind: "followup", draft_id: "d-1" },
   { t: "draft_request", room: "Ticket:1", kind: "followup", draft_id: "d-1" },
   { t: "draft_handoff", room: "Ticket:1", kind: "followup", draft_id: "d-1", to_conn: "conn-2" },
+  {
+    t: "draft_image_put",
+    room: "Ticket:1",
+    kind: "followup",
+    draft_id: "d-1",
+    image_id: "img-1",
+    mime: "image/png",
+    data: "iVBORw0KGgo=",
+  },
+  { t: "draft_image_get", room: "Ticket:1", kind: "followup", draft_id: "d-1", image_id: "img-1" },
 ];
 
 /** Exhaustive compile-time check: adding a ServerMsg variant fails tsc until handled here. */
@@ -113,6 +143,8 @@ function tagOfServer(m: ServerMsg): ServerMsg["t"] {
     case "draft":
     case "draft_info":
     case "draft_request":
+    case "draft_image_ok":
+    case "draft_image":
     case "lock":
     case "notification":
       return m.t;
@@ -140,6 +172,8 @@ function tagOfClient(m: ClientMsg): ClientMsg["t"] {
     case "draft_take":
     case "draft_request":
     case "draft_handoff":
+    case "draft_image_put":
+    case "draft_image_get":
       return m.t;
     default: {
       const _exhaustive: never = m;

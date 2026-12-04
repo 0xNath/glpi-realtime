@@ -208,6 +208,20 @@ fn all_server_messages() -> Vec<ServerMsg> {
                 anon: None,
             },
         },
+        ServerMsg::DraftImageOk {
+            room: "Ticket:1".into(),
+            kind: Kind::Followup,
+            draft_id: "d-1".into(),
+            image_id: "img-1".into(),
+        },
+        ServerMsg::DraftImage {
+            room: "Ticket:1".into(),
+            kind: Kind::Followup,
+            draft_id: "d-1".into(),
+            image_id: "img-1".into(),
+            mime: Some("image/png".into()),
+            data: Some("iVBORw0KGgo=".into()),
+        },
         ServerMsg::Lock {
             room: "Ticket:1".into(),
             scope: Scope::Fields,
@@ -242,6 +256,8 @@ fn all_server_messages() -> Vec<ServerMsg> {
         | ServerMsg::Draft { .. }
         | ServerMsg::DraftInfo { .. }
         | ServerMsg::DraftRequest { .. }
+        | ServerMsg::DraftImageOk { .. }
+        | ServerMsg::DraftImage { .. }
         | ServerMsg::Lock { .. }
         | ServerMsg::Notification { .. } => (),
     };
@@ -290,6 +306,14 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
             "draft_handoff",
             r#"{"v":1,"t":"draft_handoff","room":"Ticket:1","kind":"followup","draft_id":"d-1","to_conn":"conn-2"}"#,
         ),
+        (
+            "draft_image_put",
+            r#"{"v":1,"t":"draft_image_put","room":"Ticket:1","kind":"followup","draft_id":"d-1","image_id":"img-1","mime":"image/png","data":"iVBORw0KGgo="}"#,
+        ),
+        (
+            "draft_image_get",
+            r#"{"v":1,"t":"draft_image_get","room":"Ticket:1","kind":"followup","draft_id":"d-1","image_id":"img-1"}"#,
+        ),
         ("watch", r#"{"v":1,"t":"watch","rooms":["Ticket:1"]}"#),
         (
             "compose",
@@ -310,6 +334,8 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
         | ClientMsg::DraftTake { .. }
         | ClientMsg::DraftRequest { .. }
         | ClientMsg::DraftHandoff { .. }
+        | ClientMsg::DraftImagePut { .. }
+        | ClientMsg::DraftImageGet { .. }
         | ClientMsg::Watch { .. }
         | ClientMsg::Compose { .. } => (),
     };
@@ -475,7 +501,7 @@ fn wire_format_roundtrip_rust_and_ts() {
 
     // Every ClientMsg sample decodes cleanly in Rust.
     let client_frames = all_client_frames();
-    assert_eq!(client_frames.len(), 14);
+    assert_eq!(client_frames.len(), 16);
 
     // Pipe Rust-serialized ServerMsg frames through the real TypeScript `parse()` in Node.
     let node_ok = Command::new("node")

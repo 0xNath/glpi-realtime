@@ -141,6 +141,21 @@ impl Connection {
     }
 
     async fn dispatch(&mut self, text: &str) -> Flow {
+        if text.len() > self.app.cfg.limits.max_message_bytes {
+            #[derive(serde::Deserialize)]
+            struct TypeHead<'a> {
+                t: Option<&'a str>,
+                id: Option<u32>,
+            }
+            let head: Option<TypeHead<'_>> = serde_json::from_str(text).ok();
+            if head.as_ref().and_then(|h| h.t) != Some("draft_image_put") {
+                return self.error(
+                    ErrorCode::TooLarge,
+                    "message too large",
+                    head.and_then(|h| h.id),
+                );
+            }
+        }
         let env = match protocol::decode(text) {
             Decoded::Ok(env) => env,
             Decoded::Err(code, message, id) => return self.error(code, &message, id),
@@ -198,6 +213,26 @@ impl Connection {
                 draft_id,
                 to_conn,
             } => self.draft_handoff(&room, kind, draft_id, to_conn, id).await,
+            ClientMsg::DraftImagePut {
+                room,
+                kind,
+                draft_id,
+                image_id,
+                mime,
+                data,
+            } => {
+                self.draft_image_put(&room, kind, draft_id, image_id, mime, data, id)
+                    .await
+            }
+            ClientMsg::DraftImageGet {
+                room,
+                kind,
+                draft_id,
+                image_id,
+            } => {
+                self.draft_image_get(&room, kind, draft_id, image_id, id)
+                    .await
+            }
         }
     }
 

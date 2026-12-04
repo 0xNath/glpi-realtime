@@ -34,6 +34,8 @@ Every message carries `"v": 1`. A client may add an integer `"id"`, echoed in th
 | `draft_take` | `room`, `kind`, `draft_id?` | `draft` (now ours) or `error` `locked` |
 | `draft_request` | `room`, `kind`, `draft_id?` | none; `draft_request` delivered to the active writer |
 | `draft_handoff` | `room`, `kind`, `draft_id?`, `to_conn?` | none; transfers to `to_conn` or opens handoff |
+| `draft_image_put` | `room`, `kind`, `draft_id?`, `image_id`, `mime`, `data` (base64) | `draft_image_ok` or `error` (`too_large`, `bad_request`, `forbidden`, `locked`) |
+| `draft_image_get` | `room`, `kind`, `draft_id?`, `image_id` | `draft_image` (`mime`/`data` or `null`) or `error` |
 | `watch` | `rooms` (list of items, replaces the previous set) | `watching{rooms}`: those with a `read` grant (max `limits.max_watched_rooms`) |
 | `compose` | `room`, `kind` (`followup`, `task`, `solution`, `validation`, `document`) or `null` | none; presence lists change |
 
@@ -60,6 +62,8 @@ grant is gone, removes the connection from the room and answers `forbidden`.
 | `draft` | `room`, `kind`, `draft_id`, `draft{writer,html,private,meta?,updated,rev,handoff_open}` or `null` | to followers, on each change, and to the new writer on `draft_take` / targeted `draft_handoff` |
 | `draft_info` | `room`, `kind`, `draft_id`, `writer` or `null`, `private`, `updated`, `away`, `rev` | to members allowed to follow it, after `subscribed` and on change |
 | `draft_request` | `room`, `kind`, `draft_id`, `by{id,name,conn}` | to the active writer when an allowed member asks for the hand |
+| `draft_image_ok` | `room`, `kind`, `draft_id`, `image_id` | reply to `draft_image_put` |
+| `draft_image` | `room`, `kind`, `draft_id`, `image_id`, `mime` or `null`, `data` or `null` | reply to `draft_image_get` |
 | `notification` | `nid`, `kind`, `room`, `by{id,name}`, `alert` | the user's notifications changed |
 | `resync` | — | events, list changes or notifications may have been lost (see [Lost messages](#lost-messages)) |
 
@@ -246,6 +250,17 @@ images removed), with optional `meta` (at most 16 string pairs, keys ≤ 64 byte
   own abandoned draft when `away` is `true`). Drafts are stored in
   `rt:d:{room}:{kind}:{draft_id}` (and indexed in `rt:dl:{room}` with field TTL) for
   `drafts.ttl_secs` (86 400 s / 24 h by default), written atomically (Lua).
+- **Pasted images**: when the editor contains `data:image/(png|jpeg|gif|webp);base64,...`
+  images (≤ 256 KiB decoded, at most 8 unique images per draft; SVG is never accepted), the
+  writer uploads each unique image once via `draft_image_put` (keyed by a deterministic
+  lowercase hex `image_id` of 16–64 chars) and replaces the `<img>` in the shared HTML
+  with `<img data-glpi-rt-img="{image_id}" alt="image">` so keystrokes stay lightweight.
+  The server verifies the MIME type, decoded size and magic bytes, stores the image in
+  `rt:di:{room}:{kind}:{draft_id}:{image_id}` (indexed in `rt:dil:{room}:{kind}:{draft_id}`
+  with TTL `drafts.ttl_secs`) and deletes all attached images on `draft_end`. Followers
+  and taking-over writers fetch images on demand via `draft_image_get` (same grant check).
+  Regular messages remain capped at `limits.max_message_bytes` (64 KiB); only
+  `draft_image_put` / `draft_image` frames may use up to 384 KiB on the wire.
 - The content is never logged. Rights are those of the grant GLPI wrote for each session.
 
 ## Notifications

@@ -158,6 +158,24 @@ pub enum ClientMsg {
         #[serde(default)]
         to_conn: Option<String>,
     },
+    /// Upload a pasted image for a shared draft (base64, max 256 KiB decoded).
+    DraftImagePut {
+        room: String,
+        kind: Kind,
+        #[serde(default)]
+        draft_id: Option<String>,
+        image_id: String,
+        mime: String,
+        data: String,
+    },
+    /// Fetch a pasted image belonging to a shared draft.
+    DraftImageGet {
+        room: String,
+        kind: Kind,
+        #[serde(default)]
+        draft_id: Option<String>,
+        image_id: String,
+    },
     /// Follow the presence of these items without being in them (list pages). Replaces
     /// the previous set; items without a `read` grant are left out.
     Watch {
@@ -296,6 +314,22 @@ pub enum ServerMsg {
         kind: Kind,
         draft_id: String,
         by: DraftRequester,
+    },
+    /// Acknowledgement that a pasted image was stored for a shared draft.
+    DraftImageOk {
+        room: String,
+        kind: Kind,
+        draft_id: String,
+        image_id: String,
+    },
+    /// Reply to `draft_image_get`: image MIME and base64 data, or `null` if missing/expired.
+    DraftImage {
+        room: String,
+        kind: Kind,
+        draft_id: String,
+        image_id: String,
+        mime: Option<String>,
+        data: Option<String>,
     },
     /// Who edits the item's fields (`null`: nobody). After `subscribed`, on change, and in
     /// reply to `lock` / `unlock`.
