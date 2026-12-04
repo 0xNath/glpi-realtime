@@ -4,18 +4,17 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 0.10.0 (2026-12-04)
 
 Configuration: if your Valkey ACL user `rt-glpi` comes from the previous
 `valkey.conf.example`, add `+hdel` (`ACL SETUSER rt-glpi +hdel`, and in `valkey.conf`)
 so the new `draftpurge` automatic action can remove expired shared drafts from room
 indexes (`rt:dl:*`). The plugin's health check ("Valkey permissions") now checks `HDEL`.
-
-Configuration: if your Valkey ACL user comes from the previous `valkey.conf.example`
-(`&__keyspace@*__:rt:*`), instant logout was silently off (sessions were checked every
-15 s): Valkey compares a subscribed pattern literally, and that rule did not allow the
-server's subscription to session deletions. Add it, with your `db` and `key_prefix`:
-`ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in valkey.conf. The
+Also, if your Valkey ACL user still uses `&__keyspace@*__:rt:*`, instant logout was
+silently off (sessions were checked every 15 s): Valkey compares a subscribed pattern
+literally, and that rule did not allow the server's subscription to session deletions.
+Add it, with your `db` and `key_prefix`:
+`ACL SETUSER glpi-rt '&__keyspace@6__:rt:s:*'`, and the same rule in `valkey.conf`. The
 other changes are to the examples, for new installs: compare yours with them.
 
 - Shared drafts v2 (pasted images): pasted `image/png`, `image/jpeg`, `image/gif` and
