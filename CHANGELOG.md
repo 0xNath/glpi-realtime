@@ -6,6 +6,14 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- Graceful shutdown drain and `/readyz` readiness probe: added an atomic draining state on
+  the server, a `GET /readyz` endpoint (on both the main and optional `[metrics]`
+  listeners) returning `200` when ready and `503 Service Unavailable` once shutdown begins
+  or when Valkey is unreachable, `503` rejection of new `/ws` upgrades while draining
+  (`rt_handshakes_total{result="draining"}`), and the `rt_draining` Prometheus gauge (`0`
+  or `1`). During `shutdown.grace_secs`, HTTP listeners stay up to answer `/readyz` and
+  `/metrics` while active WebSocket connections drain cleanly after receiving
+  `bye{shutdown}` and close code `1012`.
 - Client diagnostics and live RTT inspector: the browser client now tracks in-memory
   connection health metrics (`state`, `connectAttempts`, `reconnectCount`, `messagesIn`,
   `messagesOut`, `lastErrorCode`, sorted `activeRooms`, `lastPingRttMs`, 20-sample rolling

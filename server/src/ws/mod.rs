@@ -54,6 +54,9 @@ pub async fn handler(
     ws: WebSocketUpgrade,
 ) -> Response {
     let _timer = HandshakeTimer(std::time::Instant::now());
+    if app.draining.load(Ordering::Acquire) {
+        return reject(StatusCode::SERVICE_UNAVAILABLE, "draining");
+    }
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     if !auth::origin_allowed(origin, &app.cfg.security.allowed_origins) {
         return reject(StatusCode::FORBIDDEN, "origin");
@@ -88,6 +91,13 @@ pub async fn handler(
             return reject(StatusCode::SERVICE_UNAVAILABLE, "instance_full");
         }
     };
+    // Re-check after registration: shutdown sets `draining` (SeqCst) before `close_all`,
+    // so a connection that raced past the initial check and registered after `close_all`
+    // is rejected here instead of missing the shutdown signal.
+    if app.draining.load(Ordering::SeqCst) {
+        drop(registration);
+        return reject(StatusCode::SERVICE_UNAVAILABLE, "draining");
+    }
 
     metrics::counter!("rt_handshakes_total", "result" => "ok").increment(1);
     let max = app.cfg.limits.max_message_bytes;
