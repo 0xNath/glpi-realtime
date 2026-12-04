@@ -906,3 +906,127 @@ test("distinct ring kinds and sound volume/distinct preferences with force-play 
   assert.equal(soundVolume(win), 80);
   assert.equal(soundDistinct(win), false);
 });
+
+test("keyboard shortcuts: Alt+N toggles bell, j/k/arrows navigate, Enter opens, m marks read/unread", async () => {
+  const l = list([
+    item({ id: 1, key: "Ticket:10", is_read: false }),
+    item({ id: 2, key: "Ticket:20", is_read: false }),
+    item({ id: 3, key: "Ticket:30", is_read: true }),
+  ]);
+  const { ctl, fake, gone, document, $ } = bell(l);
+  const proto = (document.defaultView as any).HTMLElement.prototype;
+  const origFocus = proto.focus;
+  proto.focus = function (this: HTMLElement) {
+    (document as any).focused = this;
+  };
+  try {
+    ctl.withRead = true;
+    await ctl.load();
+
+    const btn = $<HTMLButtonElement>(".glpi-rt-bell-button")!;
+    const panel = $(".glpi-rt-bell-panel")!;
+    assert.equal(btn.getAttribute("aria-keyshortcuts"), "Alt+N");
+    assert.ok(btn.getAttribute("title")?.includes("Alt+N"));
+    assert.equal(panel.hidden, true);
+
+    // Alt+N opens the panel.
+    document.dispatchEvent(event("keydown", { key: "n", altKey: true }, { bubbles: true, cancelable: true }));
+    assert.equal(panel.hidden, false, "Alt+N opens panel");
+
+    // Alt+N while typing inside an input is ignored.
+    const searchToggle = $<HTMLButtonElement>(".glpi-rt-search-toggle")!;
+    searchToggle.click();
+    const searchInput = $<HTMLInputElement>(".glpi-rt-bell-search input[type='search']")!;
+    searchInput.focus();
+    searchInput.dispatchEvent(event("keydown", { key: "n", altKey: true }, { bubbles: true, cancelable: true }));
+    assert.equal(panel.hidden, false, "Alt+N ignored inside input");
+
+    // Typing j/k/m inside search input is not hijacked.
+    searchInput.dispatchEvent(event("keydown", { key: "j" }, { bubbles: true, cancelable: true }));
+    assert.equal(document.activeElement === searchInput, true);
+
+    // ArrowDown from search input jumps to the first notification row.
+    searchInput.dispatchEvent(event("keydown", { key: "ArrowDown" }, { bubbles: true, cancelable: true }));
+    assert.equal((document.activeElement as HTMLElement)?.getAttribute("data-key"), "Ticket:10");
+
+    // j / ArrowDown moves down, k / ArrowUp moves up.
+    document.dispatchEvent(event("keydown", { key: "j" }, { bubbles: true, cancelable: true }));
+    assert.equal((document.activeElement as HTMLElement)?.getAttribute("data-key"), "Ticket:20");
+    document.dispatchEvent(event("keydown", { key: "ArrowDown" }, { bubbles: true, cancelable: true }));
+    assert.equal((document.activeElement as HTMLElement)?.getAttribute("data-key"), "Ticket:30");
+    document.dispatchEvent(event("keydown", { key: "k" }, { bubbles: true, cancelable: true }));
+    assert.equal((document.activeElement as HTMLElement)?.getAttribute("data-key"), "Ticket:20");
+    document.dispatchEvent(event("keydown", { key: "ArrowUp" }, { bubbles: true, cancelable: true }));
+    assert.equal((document.activeElement as HTMLElement)?.getAttribute("data-key"), "Ticket:10");
+
+    // m marks the focused unread row as read and keeps focus in the list.
+    fake.set(list([
+      item({ id: 1, key: "Ticket:10", is_read: true }),
+      item({ id: 2, key: "Ticket:20", is_read: false }),
+      item({ id: 3, key: "Ticket:30", is_read: true }),
+    ]));
+    document.dispatchEvent(event("keydown", { key: "m" }, { bubbles: true, cancelable: true }));
+    await tick();
+    await tick();
+    assert.deepEqual(fake.calls.at(-1), { method: "act", body: { action: "read_item", item: "Ticket:10" } });
+    assert.equal((document.activeElement as HTMLElement)?.getAttribute("data-key"), "Ticket:10", "focus restored after m");
+
+    // Pressing m again on now-read row marks it unread.
+    document.dispatchEvent(event("keydown", { key: "m" }, { bubbles: true, cancelable: true }));
+    await tick();
+    await tick();
+    assert.deepEqual(fake.calls.at(-1), { method: "act", body: { action: "unread", id: 1 } });
+
+    // Enter on focused row opens the item link.
+    document.dispatchEvent(event("keydown", { key: "Enter" }, { bubbles: true, cancelable: true }));
+    await tick();
+    await tick();
+    assert.equal(gone.at(-1), "/front/ticket.form.php?id=10");
+
+    // Alt+N closes the panel and returns focus to the bell button.
+    document.dispatchEvent(event("keydown", { key: "n", altKey: true }, { bubbles: true, cancelable: true }));
+    assert.equal(panel.hidden, true, "Alt+N closes panel");
+    assert.equal(document.activeElement === btn, true);
+  } finally {
+    proto.focus = origFocus;
+  }
+});
+
+test("foreground room suppression skips sound for the currently open ticket only", async () => {
+  const { document } = page(`<!doctype html><html lang="en"><body><div data-glpi-realtime-room="Ticket:4"></div></body></html>`);
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  const existing = item({ id: 1, key: "Ticket:1", ts: 1000 });
+  const fake = fakeApi(list([existing]));
+  const ctl = new InboxController(fake.api);
+  const ringCalls: Array<SoundKind | undefined> = [];
+  new Bell({
+    doc: document,
+    ctl,
+    api: fake.api,
+    t: en,
+    rootDoc: "",
+    ring: (kind) => ringCalls.push(kind),
+    go: () => {},
+  });
+  await ctl.load();
+
+  // Arrival on Ticket:4 (open in this visible tab) -> badge updates, no sound.
+  const openTicket = item({ id: 2, key: "Ticket:4", event: "commented", ts: 2000 });
+  fake.set(list([existing, openTicket]));
+  ctl.refresh(true);
+  await new Promise((r) => setTimeout(r, 300));
+  await tick();
+  assert.equal(ringCalls.length, 0, "no sound for the ticket open in the foreground tab");
+  assert.equal(document.querySelector(".glpi-rt-bell-badge")!.textContent, "2", "badge still updated");
+
+  // Arrival on Ticket:5 (not open here) -> rings normally.
+  fake.set(list([
+    existing,
+    openTicket,
+    item({ id: 3, key: "Ticket:5", event: "mentioned", ts: 3000 }),
+  ]));
+  ctl.refresh(true);
+  await new Promise((r) => setTimeout(r, 300));
+  await tick();
+  assert.deepEqual(ringCalls, ["mention"], "sound still plays for other tickets");
+});

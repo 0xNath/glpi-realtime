@@ -1,5 +1,5 @@
 import { jitter } from "./backoff.ts";
-import { desktopEnabled, desktopSupported, notifyDesktop, setDesktop } from "./desktop.ts";
+import { desktopEnabled, desktopSupported, filterAlertable, notifyDesktop, setDesktop } from "./desktop.ts";
 import { h, icon, safeHref } from "./dom.ts";
 import { SEL } from "./glpi.ts";
 import {
@@ -224,6 +224,18 @@ function priorityTier(priority?: number): "high" | "very-high" | "major" | null 
   return "high";
 }
 
+function isEditable(target: EventTarget | null): boolean {
+  let el = target as HTMLElement | null;
+  while (el && typeof el.tagName === "string") {
+    const tag = el.tagName.toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    const ce = el.getAttribute?.("contenteditable");
+    if (el.isContentEditable || ce === "" || ce === "true") return true;
+    el = el.parentElement;
+  }
+  return false;
+}
+
 function storage(key: string, value?: string): string | null {
   try {
     if (value !== undefined) localStorage.setItem(key, value);
@@ -267,6 +279,7 @@ export class Bell {
   private faviconOrig: string | null = null;
   private faviconApplied = false;
   private wantFaviconDot = false;
+  private restoreFocusIdx: number | null = null;
 
   constructor(opts: BellOptions) {
     this.o = { go: (url) => (opts.doc.defaultView!.location.href = url), ...opts };
@@ -277,7 +290,7 @@ export class Bell {
       "button",
       // Named by its content ("Notifications 3"): screen readers say what is shown, the
       // badge included (WCAG 2.5.3, label in name).
-      { type: "button", class: "glpi-rt-bell-button", "aria-haspopup": "dialog", onclick: () => this.toggle() },
+      { type: "button", class: "glpi-rt-bell-button", title: `${t.title} (Alt+N)`, "aria-keyshortcuts": "Alt+N", "aria-haspopup": "dialog", onclick: () => this.toggle() },
       icon("bell"),
       h("span", { class: "glpi-rt-sr", text: t.title }),
       this.badge,
@@ -395,9 +408,53 @@ export class Bell {
       doc.body.appendChild(this.root);
     }
     doc.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !e.defaultPrevented && !this.panel.hidden) {
+      if (e.defaultPrevented) return;
+      // Global shortcut: Alt+N toggles the bell panel (skipped while typing or inside a modal).
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === "n") {
+        if (isEditable(e.target) || doc.querySelector(".glpi-rt-overlay")) return;
+        e.preventDefault();
+        const closing = !this.panel.hidden;
+        this.toggle();
+        if (closing) button.focus();
+        return;
+      }
+      if (this.panel.hidden) return;
+      if (e.key === "Escape") {
         this.toggle(false);
         button.focus();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || doc.querySelector(".glpi-rt-overlay")) return;
+      const rows = Array.from(this.listEl.querySelectorAll<HTMLElement>(".glpi-rt-n"));
+      if (e.target === this.searchInput) {
+        if (e.key === "ArrowDown" && rows.length > 0) {
+          e.preventDefault();
+          this.focusRow(rows[0]);
+        }
+        return;
+      }
+      if (isEditable(e.target)) return;
+      const activeEl = doc.activeElement as HTMLElement | null;
+      const curRow = activeEl?.closest?.<HTMLElement>(".glpi-rt-n") ?? null;
+      const curIdx = curRow ? rows.indexOf(curRow) : -1;
+      if (e.key === "ArrowDown" || e.key === "j") {
+        if (rows.length === 0) return;
+        e.preventDefault();
+        this.focusRow(rows[curIdx < 0 ? 0 : Math.min(rows.length - 1, curIdx + 1)]);
+      } else if (e.key === "ArrowUp" || e.key === "k") {
+        if (rows.length === 0) return;
+        e.preventDefault();
+        this.focusRow(rows[curIdx <= 0 ? 0 : curIdx - 1]);
+      } else if (e.key === "Enter" && curRow && activeEl === curRow) {
+        e.preventDefault();
+        curRow.querySelector<HTMLElement>(".glpi-rt-n-title")?.click();
+      } else if (e.key.toLowerCase() === "m" && curRow) {
+        e.preventDefault();
+        const readBtn = curRow.querySelector<HTMLButtonElement>(".glpi-rt-n-actions button[data-action='toggle-read']");
+        if (readBtn) {
+          this.restoreFocusIdx = curIdx;
+          readBtn.click();
+        }
       }
     });
     // Tabs: arrows move between them (WAI-ARIA tabs pattern).
@@ -422,15 +479,24 @@ export class Bell {
     });
     this.o.ctl.onChange((list, ring, fresh) => {
       this.render(list);
-      if (ring) this.ringing(soundKind(fresh, list.objects));
-      if (fresh.length) notifyDesktop(this.o.doc, list, fresh, this.o.t);
+      const alertable = filterAlertable(this.o.doc, fresh);
+      if (ring && alertable.length > 0 && shouldRing(alertable, list.preferences)) {
+        this.ringing(soundKind(alertable, list.objects));
+      }
+      if (alertable.length) notifyDesktop(this.o.doc, list, alertable, this.o.t);
     });
   }
 
   toggle(open = this.panel.hidden): void {
     this.panel.hidden = !open;
-    // Keyboard users land in the panel (the active tab).
-    if (open) setTimeout(() => this.tabsEl.querySelector<HTMLElement>("[aria-selected=true]")?.focus(), 0);
+    // Keyboard users land in the panel (the active tab), unless focus already moved inside it.
+    if (open) {
+      setTimeout(() => {
+        if (!this.panel.hidden && !this.panel.contains(this.o.doc.activeElement)) {
+          this.tabsEl.querySelector<HTMLElement>("[aria-selected=true]")?.focus();
+        }
+      }, 0);
+    }
     this.root.querySelector(".glpi-rt-bell-button")?.setAttribute("aria-expanded", String(open));
     if (open && !this.root.classList.contains("is-docked")) {
       this.root.classList.remove("is-minimized");
@@ -558,6 +624,18 @@ export class Bell {
     this.listEl.replaceChildren(
       ...(gs.length ? gs.slice(0, 50).map((g) => this.row(list, g)) : [h("li", { class: "glpi-rt-empty", text: hasQuery ? t.noMatches : t.empty })]),
     );
+    if (this.restoreFocusIdx !== null && !this.panel.hidden) {
+      const idx = this.restoreFocusIdx;
+      this.restoreFocusIdx = null;
+      const rows = Array.from(this.listEl.querySelectorAll<HTMLElement>(".glpi-rt-n"));
+      if (rows.length > 0) this.focusRow(rows[Math.min(idx, rows.length - 1)]);
+    }
+  }
+
+  private focusRow(row: HTMLElement | undefined): void {
+    if (!row) return;
+    row.focus();
+    row.scrollIntoView?.({ block: "nearest" });
   }
 
   private toggleSearch(open = Boolean(this.searchBar.hidden)): void {
@@ -640,9 +718,9 @@ export class Bell {
     const text = h("div", { class: "glpi-rt-n-text" }, groupText(g, style, t), details ? " " : null, details?.toggle ?? null);
     const actions = h("div", { class: "glpi-rt-n-actions" });
     if (g.unread) {
-      actions.append(h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.read, "aria-label": t.read, onclick: () => void this.o.ctl.act({ action: "read_item", item: g.key }) }, icon("eye")));
+      actions.append(h("button", { type: "button", class: "glpi-rt-icon-btn", "data-action": "toggle-read", title: t.read, "aria-label": t.read, onclick: () => void this.o.ctl.act({ action: "read_item", item: g.key }) }, icon("eye")));
     } else if (latest.id > 0) {
-      actions.append(h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.unread, "aria-label": t.unread, onclick: () => void this.o.ctl.act({ action: "unread", id: latest.id }) }, icon("eye-off")));
+      actions.append(h("button", { type: "button", class: "glpi-rt-icon-btn", "data-action": "toggle-read", title: t.unread, "aria-label": t.unread, onclick: () => void this.o.ctl.act({ action: "unread", id: latest.id }) }, icon("eye-off")));
     }
     if (g.queue === "new" && g.object.can_assign) {
       const assumeBtn = h(
@@ -663,6 +741,7 @@ export class Bell {
       "li",
       {
         class: `glpi-rt-n${g.unread ? " is-unread" : ""}`,
+        tabindex: "-1",
         "data-key": g.key,
         "data-queue": g.queue,
         ...(tier ? { "data-priority": tier } : {}),
