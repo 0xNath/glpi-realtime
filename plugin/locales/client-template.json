@@ -54,18 +54,36 @@
       "closed": "Closed",
       "ended": "Ended"
     },
+    "tabHints": {
+      "all": "All active notifications (and ended ones if shown)",
+      "new": "New unassigned tickets",
+      "mine": "Items assigned directly to you",
+      "team": "Items assigned to one of your groups",
+      "observed": "Items where you (or your group) are an observer",
+      "requested": "Items where you (or your group) are a requester",
+      "other": "Activity on other items visible in your entities",
+      "resolved": "Resolved items",
+      "closed": "Closed items",
+      "ended": "Resolved and closed items combined"
+    },
     "empty": "No notifications",
     "markAll": "Mark all as read",
+    "markAllHint": "Mark all notifications as read",
+    "markTabHint": "Mark notifications in \"{0}\" as read",
     "showRead": "Show read",
-    "viewAll": "View all",
+    "viewAll": "Full history",
+    "viewAllHint": "Open the full notifications page with filters and history",
     "prefs": "Preferences",
     "close": "Close",
     "minimize": "Minimize",
     "read": "Mark as read",
     "unread": "Mark as unread",
     "assume": "Assume",
+    "assumeHint": "Assume (assign this ticket to yourself)",
     "assumed": "Ticket assumed",
     "open": "Open",
+    "showEvents": "Show details of {0} events",
+    "hideEvents": "Hide details of {0} events",
     "updates": "{0} updates",
     "plural": {
       "commented": "{0} new followups",
@@ -158,6 +176,7 @@
     },
     "p": {
       "receive": "Receive",
+      "receiveHelp": "\"Concerning me\" covers items where you are assigned, observer, or requester directly; \"My groups\" covers those via one of your groups.",
       "direct": "Concerning me",
       "group": "My groups",
       "types": {
@@ -169,8 +188,11 @@
       "others": "Activity on tickets, changes and problems I can see (Others tab)",
       "mentions": "When I am mentioned (@)",
       "edits": "Followups and tasks edited or deleted",
-      "shared": "Shared reading: what I read is read for the other technicians reading shared, and the other way round (where the entity leaves the choice)",
+      "shared": "Shared reading",
+      "sharedHelp": "What you read is marked as read for other technicians using shared reading, and vice versa (where the entity leaves the choice).",
       "sound": "Sound",
+      "soundTest": "Test sound",
+      "soundTestHint": "Play the notification sound",
       "desktop": "Desktop notifications while GLPI is in the background (this browser)",
       "soundQueues": {
         "sound_new": "New",
@@ -181,15 +203,19 @@
         "sound_other": "Others",
         "sound_ended": "Resolved / closed"
       },
-      "style": "Several changes",
+      "style": "Grouping on the same item",
+      "styleHelp": "Controls how multiple events or field edits on the same ticket are summarized.",
+      "stylePreview": "Preview",
+      "stylePreviewTitle": "Cannot connect to VPN",
       "styles": {
-        "priority": "The most important",
-        "combined": "Combined",
-        "multiple": "\"Multiple changes\""
+        "priority": "Most important event (e.g. \"New followup\")",
+        "combined": "Combine events (e.g. \"New followup + Priority changed\")",
+        "multiple": "Simple count (e.g. \"3 updates\")"
       },
       "showResolved": "Show resolved",
       "showClosed": "Show closed",
       "ended": "Resolved and closed",
+      "endedHelp": "Controls whether resolved and closed items appear in separate tabs or grouped into one \"Ended\" tab.",
       "endedStyles": {
         "separate": "Separate tabs",
         "ended": "One \"Ended\" tab"

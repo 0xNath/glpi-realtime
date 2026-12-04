@@ -63,11 +63,11 @@ function startInbox(client: RealtimeClient, rootDoc: string): void {
     }
     const pageRoot = document.getElementById("glpi-rt-inbox-page");
     const ctl = new InboxController(api, !!pageRoot);
+    const chime = new Chime(window);
     if (pageRoot) {
       ctl.withRead = true;
-      new InboxPage(pageRoot, ctl, api, t);
+      new InboxPage(pageRoot, ctl, api, t, () => chime.play());
     } else {
-      const chime = new Chime(window);
       const bell = new Bell({ doc: document, ctl, api, t, rootDoc, ring: () => chime.play() });
       report?.report(bellProblems(document, bell.docked));
       // Lists: the rows of items with unread notifications, kept in step with the bell.

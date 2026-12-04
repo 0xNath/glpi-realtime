@@ -286,3 +286,15 @@ test("parseList: what ajax/inbox.php answers, checked before the bell draws it",
   // Rendering the narrowed list works ("fields" was not a list: generic text).
   assert.equal(eventText({ ...item({ event: "updated" }), detail: { fields: [] } }, "priority", en), "Item updated");
 });
+
+test("tab hints and UX clarity labels cover every tab in FR and EN", () => {
+  const allTabs = ["all", "new", "mine", "team", "observed", "requested", "other", "resolved", "closed", "ended"] as const;
+  for (const t of [LABELS.en, LABELS.fr]) {
+    for (const tab of allTabs) {
+      assert.ok(t.tabHints[tab].length > 0, `tabHints.${tab} non-empty`);
+    }
+    assert.ok(t.markTabHint(t.tabs.team).includes(t.tabs.team));
+    assert.ok(t.showEvents(2).includes("2"));
+    assert.ok(t.hideEvents(2).includes("2"));
+  }
+});

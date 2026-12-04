@@ -6,6 +6,19 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- Notification bell UX clarity improvements:
+  - Compact filter tabs in both the bell popover and the full notifications page now carry
+    explanatory hover tooltips (`title`) describing each queue.
+  - Grouped notifications now show a compact count + rotating-chevron pill toggle with
+    `aria-expanded` and descriptive `title`/`aria-label` instead of a bare `+` chevron.
+  - Footer and row controls get clearer tooltips (contextual *Mark all as read* per active
+    tab, *Full history* / *Historique* link with description, explicit *Assume* tooltip).
+  - Notification preferences clarify *Grouping on the same item* with concrete examples in
+    each option and a live mini-preview, add concise helper notes under the Receive table,
+    Shared reading, and Resolved/closed sections, indent and disable sound queue checkboxes
+    when sound is off, add a *Test sound* button, and disable the Resolved/closed tab-style
+    selector when neither resolved nor closed items are shown. Updated client translations
+    (`fr`, `en`, `de_DE`, `es_ES`, `it_IT`, `pt_BR`).
 - Checking a task checkbox in a ticket timeline no longer causes the concurrency guard to
   reject a subsequent save of the main fields form: `ConcurrencyGuard` now compares a
   fingerprint of editable fields and actors when `date_mod` advances, so timeline side

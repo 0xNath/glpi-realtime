@@ -168,6 +168,7 @@ export class Bell {
   private readonly panel: HTMLElement;
   private readonly tabsEl: HTMLElement;
   private readonly listEl: HTMLElement;
+  private readonly markAllBtn: HTMLElement;
 
   constructor(opts: BellOptions) {
     this.o = { go: (url) => (opts.doc.defaultView!.location.href = url), ...opts };
@@ -189,7 +190,19 @@ export class Bell {
       this.o.ctl.withRead = (e.target as HTMLInputElement).checked;
       void this.o.ctl.load();
     } }) as HTMLInputElement;
-    const viewAll = h("a", { class: "btn btn-sm btn-outline-secondary glpi-rt-view-all", href: `${this.o.rootDoc}/plugins/realtime/front/notifications.php`, text: t.viewAll });
+    this.markAllBtn = h(
+      "button",
+      { type: "button", class: "btn btn-sm btn-outline-secondary", title: this.markAllTitle(), onclick: () => void this.o.ctl.act({ action: "read_tab", tab: this.tab }) },
+      icon("checks"),
+      " ",
+      t.markAll,
+    );
+    const viewAll = h("a", {
+      class: "btn btn-sm btn-outline-secondary glpi-rt-view-all",
+      href: `${this.o.rootDoc}/plugins/realtime/front/notifications.php`,
+      title: t.viewAllHint,
+      text: t.viewAll,
+    });
     this.panel = h(
       "div",
       { class: "glpi-rt-bell-panel", role: "dialog", "aria-label": t.title, hidden: true },
@@ -207,7 +220,7 @@ export class Bell {
         "div",
         { class: "glpi-rt-bell-foot" },
         h("label", { class: "d-flex align-items-center gap-1 small" }, showRead, t.showRead),
-        h("button", { type: "button", class: "btn btn-sm btn-outline-secondary", onclick: () => void this.o.ctl.act({ action: "read_tab", tab: this.tab }) }, icon("checks"), " ", t.markAll),
+        this.markAllBtn,
         viewAll,
       ),
     );
@@ -276,10 +289,16 @@ export class Bell {
     this.o.ring();
   }
 
+  private markAllTitle(): string {
+    const { t } = this.o;
+    return this.tab === "all" || !t.tabs[this.tab] ? t.markAllHint : t.markTabHint(t.tabs[this.tab]);
+  }
+
   render(list: InboxList): void {
     const { doc, t } = this.o;
     const shown = tabs(list.preferences, list.can_see_others, list.interface);
     if (!shown.includes(this.tab)) this.tab = "all";
+    this.markAllBtn.setAttribute("title", this.markAllTitle());
     const total = list.counts.all ?? 0;
     this.badge.hidden = total === 0;
     this.badge.textContent = total > 99 ? "99+" : String(total);
@@ -293,6 +312,7 @@ export class Bell {
             type: "button",
             role: "tab",
             "data-tab": tab,
+            title: t.tabHints[tab],
             tabindex: tab === this.tab ? "0" : "-1",
             class: `glpi-rt-tab${tab === this.tab ? " is-active" : ""}`,
             "aria-selected": String(tab === this.tab),
@@ -336,8 +356,28 @@ export class Bell {
         : null;
     const text = h("div", { class: "glpi-rt-n-text", text: groupText(g, style, t) });
     if (sub) {
-      text.append(" ");
-      text.append(h("button", { type: "button", class: "glpi-rt-icon-btn", "aria-label": "+", onclick: () => (sub.hidden = !sub.hidden) }, icon("chevron-down")));
+      const count = g.events.length;
+      const toggle = h(
+        "button",
+        {
+          type: "button",
+          class: "glpi-rt-sub-toggle",
+          "aria-expanded": "false",
+          title: t.showEvents(count),
+          "aria-label": t.showEvents(count),
+          onclick: () => {
+            const expanded = sub.hidden;
+            sub.hidden = !expanded;
+            toggle.setAttribute("aria-expanded", String(expanded));
+            const label = expanded ? t.hideEvents(count) : t.showEvents(count);
+            toggle.setAttribute("title", label);
+            toggle.setAttribute("aria-label", label);
+          },
+        },
+        String(count),
+        icon("chevron-down"),
+      );
+      text.append(" ", toggle);
     }
     const actions = h("div", { class: "glpi-rt-n-actions" });
     if (g.unread) {
@@ -346,7 +386,7 @@ export class Bell {
       actions.append(h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.unread, "aria-label": t.unread, onclick: () => void this.o.ctl.act({ action: "unread", id: latest.id }) }, icon("eye-off")));
     }
     if (g.queue === "new" && g.object.can_assign) {
-      actions.append(h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.assume, "aria-label": t.assume, onclick: () => void this.assume(g.key) }, icon("user-plus")));
+      actions.append(h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.assumeHint, "aria-label": t.assume, onclick: () => void this.assume(g.key) }, icon("user-plus")));
     }
     return h(
       "li",
@@ -380,10 +420,16 @@ export class Bell {
     if (!this.o.ctl.list) await this.o.ctl.load();
     const list = this.o.ctl.list;
     if (!list) return;
-    openPreferences(this.o.doc, list, this.o.t, async (prefs) => {
-      await this.o.api.savePreferences(prefs);
-      await this.o.ctl.load();
-    });
+    openPreferences(
+      this.o.doc,
+      list,
+      this.o.t,
+      async (prefs) => {
+        await this.o.api.savePreferences(prefs);
+        await this.o.ctl.load();
+      },
+      this.o.ring,
+    );
   }
 }
 
@@ -432,14 +478,20 @@ export function dock(doc: Document, bell: HTMLElement): boolean {
 }
 
 /** Preferences dialog (Notifier+'s set). */
-export function openPreferences(doc: Document, list: InboxList, t: Labels, save: (p: Partial<Preferences>) => Promise<void>): void {
+export function openPreferences(
+  doc: Document,
+  list: InboxList,
+  t: Labels,
+  save: (p: Partial<Preferences>) => Promise<void>,
+  onTestSound?: () => void,
+): void {
   const p = list.preferences;
   const helpdesk = list.interface === "helpdesk";
   const box = (key: string, label: string) =>
     h("label", {}, h("input", { type: "checkbox", class: "form-check-input m-0", name: key, checked: !!p[key] }), label);
   // Named after the heading above it (screen readers announce the list's purpose).
   const select = (key: string, options: Record<string, string>, label: string) =>
-    h("select", { class: "form-select form-select-sm", name: key, "aria-label": label }, ...Object.entries(options).map(([v, l]) => h("option", { value: v, selected: p[key] === v, text: l })));
+    h("select", { class: "form-select form-select-sm", name: key, "aria-label": label }, ...Object.entries(options).map(([v, l]) => h("option", { value: v, selected: p[key] === v, text: l }))) as HTMLSelectElement;
   const types = Object.entries(t.p.types).map(([slug, label]) =>
     h(
       "tr",
@@ -449,6 +501,69 @@ export function openPreferences(doc: Document, list: InboxList, t: Labels, save:
       h("td", {}, h("input", { type: "checkbox", class: "form-check-input", name: `notify_${slug}_group`, checked: !!p[`notify_${slug}_group`], "aria-label": `${label} — ${t.p.group}` })),
     ),
   );
+
+  // Sound: queue checkboxes sit in an indented group and follow the master switch.
+  const soundEnabledInput = h("input", { type: "checkbox", class: "form-check-input m-0", name: "sound_enabled", checked: !!p.sound_enabled }) as HTMLInputElement;
+  const soundRow = h(
+    "div",
+    { class: "glpi-rt-prefs-row" },
+    h("label", {}, soundEnabledInput, t.p.sound),
+    onTestSound
+      ? h("button", { type: "button", class: "btn btn-sm btn-outline-secondary glpi-rt-sound-test", title: t.p.soundTestHint, onclick: () => onTestSound() }, icon("volume"), " ", t.p.soundTest)
+      : null,
+  );
+  const soundSub = helpdesk ? null : h("div", { class: "glpi-rt-prefs-sub" }, ...Object.entries(t.p.soundQueues).map(([k, l]) => box(k, l)));
+  const syncSound = () => {
+    if (!soundSub) return;
+    const off = !soundEnabledInput.checked;
+    soundSub.classList.toggle("is-disabled", off);
+    soundSub.querySelectorAll<HTMLInputElement>("input[type=checkbox]").forEach((el) => (el.disabled = off));
+  };
+  syncSound();
+  soundEnabledInput.addEventListener("change", syncSound);
+
+  // Grouping style: live example formatted with the real groupText() logic.
+  const styleSelect = select("update_message_style", t.p.styles, t.p.style);
+  const previewSample: Group = {
+    key: "Ticket:1248",
+    object: { type: "Ticket", id: 1248, title: t.p.stylePreviewTitle, url: "", status: 2 },
+    events: [
+      { id: 1, key: "Ticket:1248", event: "commented", channel: "direct", detail: null, is_read: false, actor: 0, date: "", ts: 3, queue: "mine" },
+      { id: 2, key: "Ticket:1248", event: "commented", channel: "direct", detail: null, is_read: false, actor: 0, date: "", ts: 2, queue: "mine" },
+      { id: 3, key: "Ticket:1248", event: "updated", channel: "direct", detail: { fields: ["priority"] }, is_read: false, actor: 0, date: "", ts: 1, queue: "mine" },
+    ],
+    unread: true,
+    queue: "mine",
+    date: "",
+    ts: 3,
+  };
+  const previewText = h("div", { class: "glpi-rt-prefs-preview-text" });
+  const syncStylePreview = () => {
+    const v = styleSelect.value;
+    const mode: Preferences["update_message_style"] = v === "combined" || v === "multiple" ? v : "priority";
+    previewText.textContent = groupText(previewSample, mode, t);
+  };
+  syncStylePreview();
+  styleSelect.addEventListener("change", syncStylePreview);
+  const stylePreview = h(
+    "div",
+    { class: "glpi-rt-prefs-preview", "aria-live": "polite" },
+    h("span", { class: "glpi-rt-prefs-preview-label", text: t.p.stylePreview }),
+    h("div", { class: "glpi-rt-prefs-preview-title", text: `#1248 ${t.p.stylePreviewTitle}` }),
+    previewText,
+  );
+
+  // Resolved & closed: tab-style dropdown is disabled when neither is shown.
+  const showResolvedInput = h("input", { type: "checkbox", class: "form-check-input m-0", name: "show_resolved", checked: !!p.show_resolved }) as HTMLInputElement;
+  const showClosedInput = h("input", { type: "checkbox", class: "form-check-input m-0", name: "show_closed", checked: !!p.show_closed }) as HTMLInputElement;
+  const endedStyleSelect = select("resolved_closed_style", t.p.endedStyles, t.p.ended);
+  const syncEnded = () => {
+    endedStyleSelect.disabled = !showResolvedInput.checked && !showClosedInput.checked;
+  };
+  syncEnded();
+  showResolvedInput.addEventListener("change", syncEnded);
+  showClosedInput.addEventListener("change", syncEnded);
+
   const form = h(
     "form",
     { class: "glpi-rt-prefs", role: "dialog", "aria-label": t.prefs },
@@ -456,26 +571,33 @@ export function openPreferences(doc: Document, list: InboxList, t: Labels, save:
     ...(helpdesk ? [] : [
       h("h3", { text: t.p.receive }),
       h("table", {}, h("thead", {}, h("tr", {}, h("th"), h("th", { text: t.p.direct }), h("th", { text: t.p.group }))), h("tbody", {}, ...types)),
+      h("p", { class: "glpi-rt-help", text: t.p.receiveHelp }),
     ]),
     box("notify_mentions", t.p.mentions),
     box("notify_edits", t.p.edits),
-    helpdesk ? null : box("shared_read", t.p.shared),
+    ...(helpdesk ? [] : [
+      box("shared_read", t.p.shared),
+      h("p", { class: "glpi-rt-help glpi-rt-help-indent", text: t.p.sharedHelp }),
+    ]),
     list.can_see_others ? box("notify_others", t.p.others) : null,
     h("h3", { text: t.p.sound }),
-    box("sound_enabled", t.p.sound),
-    ...(helpdesk ? [] : Object.entries(t.p.soundQueues).map(([k, l]) => box(k, l))),
+    soundRow,
+    soundSub,
     desktopSupported(doc.defaultView ?? window)
       ? h("label", {}, h("input", { type: "checkbox", class: "form-check-input m-0", "data-desktop": "1", checked: desktopEnabled(doc.defaultView ?? window) }), t.p.desktop)
       : null,
     h("h3", { text: t.p.style }),
-    select("update_message_style", t.p.styles, t.p.style),
+    h("p", { class: "glpi-rt-help", text: t.p.styleHelp }),
+    styleSelect,
+    stylePreview,
     ...(helpdesk ? [] : [
       h("h3", { text: t.p.sla }),
       select("sla_alert", t.p.slaChoices, t.p.sla),
       h("h3", { text: t.p.ended }),
-      box("show_resolved", t.p.showResolved),
-      box("show_closed", t.p.showClosed),
-      select("resolved_closed_style", t.p.endedStyles, t.p.ended),
+      h("label", {}, showResolvedInput, t.p.showResolved),
+      h("label", {}, showClosedInput, t.p.showClosed),
+      h("p", { class: "glpi-rt-help", text: t.p.endedHelp }),
+      endedStyleSelect,
     ]),
     h(
       "div",

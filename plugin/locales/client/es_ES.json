@@ -38,18 +38,36 @@
       "closed": "Cerrados",
       "ended": "Finalizados"
     },
+    "tabHints": {
+      "all": "Todas las notificaciones activas (y finalizadas si se muestran)",
+      "new": "Nuevos casos aún sin asignar",
+      "mine": "Elementos asignados directamente a usted",
+      "team": "Elementos asignados a uno de sus grupos",
+      "observed": "Elementos donde usted (o su grupo) es observador",
+      "requested": "Elementos donde usted (o su grupo) es solicitante",
+      "other": "Actividad de otros elementos visibles en sus entidades",
+      "resolved": "Elementos resueltos",
+      "closed": "Elementos cerrados",
+      "ended": "Elementos resueltos y cerrados combinados"
+    },
     "empty": "Sin notificaciones",
     "markAll": "Marcar todo como leído",
+    "markAllHint": "Marcar todas las notificaciones como leídas",
+    "markTabHint": "Marcar como leídas las notificaciones de la pestaña «{0}»",
     "showRead": "Mostrar leídas",
-    "viewAll": "Ver todo",
+    "viewAll": "Historial",
+    "viewAllHint": "Abrir la página completa de notificaciones con filtros e historial",
     "prefs": "Preferencias",
     "close": "Cerrar",
     "minimize": "Minimizar",
     "read": "Marcar como leída",
     "unread": "Marcar como no leída",
     "assume": "Asumir",
+    "assumeHint": "Asumir (asignarse este caso)",
     "assumed": "Caso asumido",
     "open": "Abrir",
+    "showEvents": "Mostrar el detalle de los {0} eventos",
+    "hideEvents": "Ocultar el detalle de los {0} eventos",
     "updates": "{0} actualizaciones",
     "plural": {
       "commented": "{0} nuevos seguimientos",
@@ -142,6 +160,7 @@
     },
     "p": {
       "receive": "Recibir",
+      "receiveHelp": "«Que me conciernen» cubre los elementos en los que figura directamente como asignado, observador o solicitante; «Mis grupos», a través de uno de sus grupos.",
       "direct": "Que me conciernen",
       "group": "Mis grupos",
       "types": {
@@ -153,8 +172,11 @@
       "others": "Actividad en casos, cambios y problemas que puedo ver (pestaña Otras)",
       "mentions": "Cuando me mencionan (@)",
       "edits": "Seguimientos y tareas editados o eliminados",
-      "shared": "Lectura compartida: lo que leo queda leído para los demás técnicos en lectura compartida, y viceversa (cuando la entidad deja la elección)",
+      "shared": "Lectura compartida",
+      "sharedHelp": "Lo que lee queda marcado como leído para los demás técnicos en lectura compartida, y viceversa (cuando la entidad deja la elección).",
       "sound": "Sonido",
+      "soundTest": "Probar sonido",
+      "soundTestHint": "Reproducir el sonido de notificación",
       "desktop": "Notificaciones de escritorio mientras GLPI está en segundo plano (este navegador)",
       "soundQueues": {
         "sound_new": "Nuevas",
@@ -165,15 +187,19 @@
         "sound_other": "Otras",
         "sound_ended": "Resueltos / cerrados"
       },
-      "style": "Varios cambios",
+      "style": "Agrupación en un mismo elemento",
+      "styleHelp": "Controla cómo se resumen varios eventos o cambios de campos en un mismo caso.",
+      "stylePreview": "Vista previa",
+      "stylePreviewTitle": "Sin acceso a la VPN",
       "styles": {
-        "priority": "El más importante",
-        "combined": "Combinados",
-        "multiple": "\"Varios cambios\""
+        "priority": "Evento más importante (p. ej., «Nuevo seguimiento»)",
+        "combined": "Combinar eventos (p. ej., «Nuevo seguimiento + Prioridad modificada»)",
+        "multiple": "Contador simple (p. ej., «3 actualizaciones»)"
       },
       "showResolved": "Mostrar resueltos",
       "showClosed": "Mostrar cerrados",
       "ended": "Resueltos y cerrados",
+      "endedHelp": "Controla si los elementos resueltos y cerrados aparecen en pestañas separadas o agrupados en «Finalizados».",
       "endedStyles": {
         "separate": "Pestañas separadas",
         "ended": "Una pestaña \"Finalizados\""

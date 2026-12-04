@@ -38,18 +38,36 @@
       "closed": "Chiusi",
       "ended": "Terminati"
     },
+    "tabHints": {
+      "all": "Tutte le notifiche attive (e terminate se visualizzate)",
+      "new": "Nuovi ticket non ancora assegnati",
+      "mine": "Elementi assegnati direttamente a te",
+      "team": "Elementi assegnati a uno dei tuoi gruppi",
+      "observed": "Elementi in cui tu (o il tuo gruppo) sei osservatore",
+      "requested": "Elementi in cui tu (o il tuo gruppo) sei richiedente",
+      "other": "Attività sugli altri elementi visibili nelle tue entità",
+      "resolved": "Elementi risolti",
+      "closed": "Elementi chiusi",
+      "ended": "Elementi risolti e chiusi combinati"
+    },
     "empty": "Nessuna notifica",
     "markAll": "Segna tutte come lette",
+    "markAllHint": "Segna tutte le notifiche come lette",
+    "markTabHint": "Segna come lette le notifiche della scheda «{0}»",
     "showRead": "Mostra lette",
-    "viewAll": "Vedi tutte",
+    "viewAll": "Cronologia",
+    "viewAllHint": "Apri la pagina completa delle notifiche con filtri e cronologia",
     "prefs": "Preferenze",
     "close": "Chiudi",
     "minimize": "Riduci a icona",
     "read": "Segna come letta",
     "unread": "Segna come non letta",
     "assume": "Prendi in carico",
+    "assumeHint": "Prendi in carico (assegna questo ticket a te stesso)",
     "assumed": "Ticket preso in carico",
     "open": "Apri",
+    "showEvents": "Mostra i dettagli di {0} eventi",
+    "hideEvents": "Nascondi i dettagli di {0} eventi",
     "updates": "{0} aggiornamenti",
     "plural": {
       "commented": "{0} nuovi followup",
@@ -142,6 +160,7 @@
     },
     "p": {
       "receive": "Ricevi",
+      "receiveHelp": "«Che mi riguardano» copre gli elementi in cui sei assegnato, osservatore o richiedente direttamente; «I miei gruppi» quelli tramite un tuo gruppo.",
       "direct": "Che mi riguardano",
       "group": "I miei gruppi",
       "types": {
@@ -153,8 +172,11 @@
       "others": "Attività su ticket, modifiche e problemi che posso vedere (scheda Altre)",
       "mentions": "Quando vengo menzionato (@)",
       "edits": "Followup e attività modificati o eliminati",
-      "shared": "Lettura condivisa: ciò che leggo risulta letto per gli altri tecnici in lettura condivisa, e viceversa (dove l'entità lascia la scelta)",
+      "shared": "Lettura condivisa",
+      "sharedHelp": "Ciò che leggi viene segnato come letto anche per gli altri tecnici in lettura condivisa, e viceversa (dove l'entità lascia la scelta).",
       "sound": "Suono",
+      "soundTest": "Prova suono",
+      "soundTestHint": "Riproduci il suono di notifica",
       "desktop": "Notifiche desktop mentre GLPI è in background (questo browser)",
       "soundQueues": {
         "sound_new": "Nuove",
@@ -165,15 +187,19 @@
         "sound_other": "Altre",
         "sound_ended": "Risolti / chiusi"
       },
-      "style": "Più modifiche",
+      "style": "Raggruppamento sullo stesso elemento",
+      "styleHelp": "Controlla come vengono riassunti più eventi o modifiche ai campi sullo stesso ticket.",
+      "stylePreview": "Anteprima",
+      "stylePreviewTitle": "Accesso VPN non riuscito",
       "styles": {
-        "priority": "La più importante",
-        "combined": "Combinate",
-        "multiple": "\"Modifiche multiple\""
+        "priority": "Evento più importante (es. «Nuovo followup»)",
+        "combined": "Combina eventi (es. «Nuovo followup + Priorità modificata»)",
+        "multiple": "Contatore semplice (es. «3 aggiornamenti»)"
       },
       "showResolved": "Mostra risolti",
       "showClosed": "Mostra chiusi",
       "ended": "Risolti e chiusi",
+      "endedHelp": "Controlla se gli elementi risolti e chiusi appaiono in schede separate o raggruppati in «Terminati».",
       "endedStyles": {
         "separate": "Schede separate",
         "ended": "Una scheda \"Terminati\""

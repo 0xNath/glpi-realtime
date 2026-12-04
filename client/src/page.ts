@@ -17,15 +17,17 @@ export class InboxPage {
   private readonly ctl: InboxController;
   private readonly api: InboxApi;
   private readonly t: Labels;
+  private readonly ring: (() => void) | undefined;
   private tab: Tab = "all";
   private status = "";
   private period = "";
 
-  constructor(root: HTMLElement, ctl: InboxController, api: InboxApi, t: Labels) {
+  constructor(root: HTMLElement, ctl: InboxController, api: InboxApi, t: Labels, ring?: () => void) {
     this.root = root;
     this.ctl = ctl;
     this.api = api;
     this.t = t;
+    this.ring = ring;
     root.classList.add("glpi-rt-page");
     ctl.onChange((list) => this.render(list));
   }
@@ -70,17 +72,34 @@ export class InboxPage {
             this.period = v;
             this.render(list);
           }),
-          h("button", { type: "button", class: "btn btn-sm btn-outline-secondary", onclick: () => void this.ctl.act({ action: "read_tab", tab: this.tab }) }, icon("checks"), " ", t.markAll),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-sm btn-outline-secondary",
+              title: this.tab === "all" ? t.markAllHint : t.markTabHint(t.tabs[this.tab]),
+              onclick: () => void this.ctl.act({ action: "read_tab", tab: this.tab }),
+            },
+            icon("checks"),
+            " ",
+            t.markAll,
+          ),
           h("button", { type: "button", class: "btn btn-sm btn-outline-secondary", "aria-label": t.prefs, title: t.prefs, onclick: () =>
-            openPreferences(this.root.ownerDocument, list, t, async (p) => {
-              await this.api.savePreferences(p);
-              await this.ctl.load();
-            }) }, icon("settings")),
+            openPreferences(
+              this.root.ownerDocument,
+              list,
+              t,
+              async (p) => {
+                await this.api.savePreferences(p);
+                await this.ctl.load();
+              },
+              this.ring,
+            ) }, icon("settings")),
         ),
       ),
       h("div", { class: "glpi-rt-tabs", role: "tablist" },
         ...shown.map((tab) =>
-          h("button", { type: "button", role: "tab", class: `glpi-rt-tab${tab === this.tab ? " is-active" : ""}`, "aria-selected": String(tab === this.tab), onclick: () => {
+          h("button", { type: "button", role: "tab", "data-tab": tab, title: t.tabHints[tab], class: `glpi-rt-tab${tab === this.tab ? " is-active" : ""}`, "aria-selected": String(tab === this.tab), onclick: () => {
             this.tab = tab;
             this.render(list);
           } }, t.tabs[tab], list.counts[tab] ? h("span", { class: "glpi-rt-count", text: String(list.counts[tab]) }) : null),
@@ -116,7 +135,7 @@ export class InboxPage {
       // Assume, the row's main action: primary (white on blue); Tabler's outline green on a
       // light row has a contrast of 2.55:1, under WCAG's 4.5:1 (axe).
       g.queue === "new" && o.can_assign
-        ? h("button", { type: "button", class: "btn btn-primary", title: t.assume, "aria-label": t.assume, onclick: () => void this.api.assign(g.key).then(() => this.ctl.load()) }, icon("user-plus"), " ", t.assume)
+        ? h("button", { type: "button", class: "btn btn-primary", title: t.assumeHint, "aria-label": t.assume, onclick: () => void this.api.assign(g.key).then(() => this.ctl.load()) }, icon("user-plus"), " ", t.assume)
         : null,
     );
     return h("tr", { class: g.unread ? "is-unread" : "", "data-key": g.key },

@@ -57,6 +57,15 @@
 .glpi-rt-n-body { flex: 1; min-width: 0; }
 .glpi-rt-n-title { display: block; font-weight: 600; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .glpi-rt-n-text { margin: .1rem 0; }
+.glpi-rt-sub-toggle {
+  display: inline-flex; align-items: center; gap: .15rem; vertical-align: middle;
+  padding: 0 .35rem; border-radius: 1rem; font-size: .72rem; font-weight: 600; line-height: 1.35;
+  border: 1px solid var(--tblr-border-color, #e6e7e9);
+  background: var(--tblr-bg-surface, #fff); color: var(--tblr-body-color, #1d273b);
+}
+.glpi-rt-sub-toggle:hover { background: var(--tblr-bg-surface-secondary, #f1f5f9); }
+.glpi-rt-sub-toggle .ti { font-size: .8rem; transition: transform .15s ease; }
+.glpi-rt-sub-toggle[aria-expanded="true"] .ti { transform: rotate(180deg); }
 .glpi-rt-n-meta { font-size: .75rem; color: var(--tblr-secondary, #667382); display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .glpi-rt-n-sub { list-style: none; padding: 0; margin: .3rem 0 0; font-size: .78rem; color: var(--tblr-secondary, #667382); }
 .glpi-rt-n-sub[hidden] { display: none; }
@@ -82,6 +91,26 @@
 .glpi-rt-prefs table { width: 100%; }
 .glpi-rt-prefs td, .glpi-rt-prefs th { padding: .15rem .3rem; }
 .glpi-rt-prefs label { display: flex; gap: .4rem; align-items: center; margin: .15rem 0; }
+.glpi-rt-help { font-size: .78rem; color: var(--tblr-secondary, #667382); margin: .2rem 0 .45rem; line-height: 1.35; }
+.glpi-rt-help-indent { margin-left: 1.4rem; margin-top: 0; }
+.glpi-rt-prefs-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.glpi-rt-prefs-sub {
+  margin: .3rem 0 .5rem .6rem; padding-left: .75rem;
+  border-left: 2px solid var(--tblr-border-color, #e6e7e9);
+}
+.glpi-rt-prefs-sub.is-disabled label { color: var(--tblr-secondary, #667382); }
+.glpi-rt-prefs-preview {
+  margin-top: .45rem; padding: .45rem .65rem; border-radius: var(--tblr-border-radius, 4px);
+  border: 1px solid var(--tblr-border-color, #e6e7e9);
+  background: var(--tblr-bg-surface-secondary, #f1f5f9);
+  color: var(--tblr-body-color, #1d273b); font-size: .8rem;
+}
+.glpi-rt-prefs-preview-label {
+  display: block; font-size: .7rem; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .03em; color: var(--tblr-body-color, #1d273b); margin-bottom: .15rem;
+}
+.glpi-rt-prefs-preview-title { font-weight: 600; }
+.glpi-rt-prefs-preview-text { margin-top: .1rem; }
 .glpi-rt-prefs .glpi-rt-buttons { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
 
 /* --- Notifications full page (front/notifications.php) --------------------------------- */

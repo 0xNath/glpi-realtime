@@ -38,7 +38,7 @@ function list(items: InboxItem[], statuses: Record<string, [number, string]> = {
   return { enabled: true, items, objects, users: { "7": "Alice" }, counts: { all: unread } as InboxList["counts"], preferences: { ...prefs }, can_see_others: false };
 }
 
-function setup(l: InboxList) {
+function setup(l: InboxList, ring?: () => void) {
   const { document } = page(`<!doctype html><html lang="en"><head></head><body><div id="root"></div></body></html>`);
   const calls: { method: string; body?: unknown }[] = [];
   let current = l;
@@ -49,7 +49,7 @@ function setup(l: InboxList) {
     assign: async (key: string) => (calls.push({ method: "assign", body: key }), { ok: true }),
   } as unknown as InboxApi;
   const ctl = new InboxController(api, true);
-  new InboxPage(document.getElementById("root")!, ctl, api, en);
+  new InboxPage(document.getElementById("root")!, ctl, api, en, ring);
   const rows = () => Array.from(document.querySelectorAll("tbody tr")).map((r) => r.getAttribute("data-key"));
   const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector(sel) as T | null;
   return { document, ctl, calls, rows, $, set: (n: InboxList) => (current = n) };
@@ -144,15 +144,38 @@ test("a link that is not GLPI's own is not made a link", async () => {
 });
 
 test("the page's preferences: saved, then the list reloaded", async () => {
-  const { ctl, calls, $, document } = setup(list([item({})]));
+  let rings = 0;
+  const { ctl, calls, $, document } = setup(list([item({})]), () => rings++);
   await ctl.load();
   $<HTMLElement>(`button[aria-label='${en.prefs}']`)!.click();
   const form = document.querySelector<HTMLFormElement>(".glpi-rt-prefs")!;
   assert.equal(form !== null, true, "the dialog opens");
+  $<HTMLElement>(".glpi-rt-sound-test")!.click();
+  assert.equal(rings, 1, "test sound works from the full page too");
   form.dispatchEvent(event("submit", {}, { cancelable: true }));
   await tick();
   await tick();
   const saved = calls.find((c) => c.method === "savePreferences")?.body as Record<string, unknown>;
   assert.equal(saved.update_message_style, "priority");
   assert.equal(calls.at(-1)?.method, "list", "reloaded after saving");
+});
+
+test("page tabs, contextual mark-all and assume buttons carry explanatory tooltips", async () => {
+  const { ctl, $, document } = setup(list([item({ id: 1, key: "Ticket:1", queue: "new" })]));
+  await ctl.load();
+
+  const tabEls = [...document.querySelectorAll<HTMLElement>(".glpi-rt-tab")];
+  assert.ok(tabEls.length > 0);
+  for (const el of tabEls) {
+    const tab = el.dataset.tab as keyof typeof en.tabHints;
+    assert.equal(el.getAttribute("title"), en.tabHints[tab], `tab ${tab} has hint`);
+  }
+
+  const markAll = () => [...document.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent?.includes(en.markAll))!;
+  assert.equal(markAll().getAttribute("title"), en.markAllHint);
+  $<HTMLElement>(".glpi-rt-tab[data-tab='team']")!.click();
+  assert.equal(markAll().getAttribute("title"), en.markTabHint(en.tabs.team));
+
+  $<HTMLElement>(".glpi-rt-tab[data-tab='all']")!.click();
+  assert.equal($(`tr[data-key='Ticket:1'] button[aria-label='${en.assume}']`)!.getAttribute("title"), en.assumeHint);
 });
