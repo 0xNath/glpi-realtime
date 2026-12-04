@@ -478,10 +478,16 @@ const SAFE_DATA_IMG = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s
  */
 export function sanitizeDraftHtml(html: string): string {
   if (!html) return "";
-  if (typeof globalThis.DOMParser !== "function") {
-    return html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, "").replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  // Pre-strip scripts and inline `on*` handler attributes before DOMParser runs: Chromium
+  // evaluates `script-src-attr` CSP at HTML parse time even inside an inert DOMParser doc.
+  let pre = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, "");
+  for (;;) {
+    const next = pre.replace(/(<[^>]*?)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "$1");
+    if (next === pre) break;
+    pre = next;
   }
-  const doc = new globalThis.DOMParser().parseFromString(`<!doctype html><html><body>${html}</body></html>`, "text/html");
+  if (typeof globalThis.DOMParser !== "function") return pre;
+  const doc = new globalThis.DOMParser().parseFromString(`<!doctype html><html><body>${pre}</body></html>`, "text/html");
   for (const el of Array.from(doc.body.querySelectorAll("*"))) {
     const tag = el.tagName.toLowerCase();
     if (DANGEROUS_TAGS.has(tag)) {

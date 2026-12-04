@@ -95,9 +95,13 @@ test("accessibility: dark theme contrast on bell, preferences, presence and fiel
     root.setAttribute("data-bs-theme", "dark");
     root.style.setProperty("--tblr-bg-surface", "#182433");
     root.style.setProperty("--tblr-bg-surface-secondary", "#1d273b");
+    root.style.setProperty("--tblr-body-bg", "#151f2c");
     root.style.setProperty("--tblr-body-color", "#f1f5f9");
     root.style.setProperty("--tblr-secondary", "#94a3b8");
     root.style.setProperty("--tblr-border-color", "rgba(255, 255, 255, 0.14)");
+    document.body.style.backgroundColor = "#151f2c";
+    const nav = document.getElementById("navigationheader");
+    if (nav) nav.style.backgroundColor = "#182433";
   });
 
   await bob.page.locator(".glpi-rt-bell-button").click();

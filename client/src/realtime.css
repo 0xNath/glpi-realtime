@@ -368,7 +368,10 @@ table.search-results tr.glpi-rt-row-unread td[data-searchopt-content-id='1'] { f
 }
 [data-bs-theme="dark"] .glpi-rt-overlay { background: rgba(0, 0, 0, .65); }
 [data-bs-theme="dark"] .glpi-rt-n.is-unread {
-  background: color-mix(in srgb, var(--tblr-primary, #206bc4) 16%, var(--tblr-bg-surface, #182433));
+  background: color-mix(in srgb, var(--tblr-primary, #206bc4) 12%, var(--tblr-bg-surface, #182433));
+}
+[data-bs-theme="dark"] .glpi-rt-n-meta {
+  color: color-mix(in srgb, var(--tblr-body-color, #f1f5f9) 82%, transparent);
 }
 [data-bs-theme="dark"] .glpi-rt-updates {
   background: color-mix(in srgb, var(--tblr-info, #4299e1) 18%, var(--tblr-bg-surface, #182433));
