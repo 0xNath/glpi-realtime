@@ -1,0 +1,74 @@
+//! Valkey/Redis Lua scripts for atomic shared-draft and pasted-image mutations.
+
+/// Writes a draft atomically, incrementing `rev` and maintaining the room index hash.
+/// KEYS: `[draft_key, index_key]`
+/// ARGV: `[expected_conn, draft_json, mode ("write" | "owner"), ttl_secs, index_field, max_drafts]`
+/// Returns `[status, json]` where `status` is `"ok"`, `"locked"`, `"too_many_drafts"`, or `"not_found"`.
+pub(super) const WRITE: &str = r#"
+local cur = redis.call('GET', KEYS[1])
+local next_rev = 1
+if cur then
+  local decoded = cjson.decode(cur)
+  if decoded.writer.conn ~= ARGV[1] then
+    return {'locked', cur}
+  end
+  next_rev = (decoded.rev or 0) + 1
+else
+  if ARGV[3] == 'owner' then
+    return {'not_found', ''}
+  end
+  if not redis.call('HGET', KEYS[2], ARGV[5]) then
+    local existing = redis.call('HGETALL', KEYS[2])
+    if (#existing / 2) >= tonumber(ARGV[6]) then
+      return {'too_many_drafts', ''}
+    end
+  end
+end
+local obj = cjson.decode(ARGV[2])
+obj.rev = next_rev
+local encoded = cjson.encode(obj)
+redis.call('SET', KEYS[1], encoded, 'EX', ARGV[4])
+redis.call('HSET', KEYS[2], ARGV[5], '1')
+redis.call('HEXPIRE', KEYS[2], ARGV[4], 'FIELDS', 1, ARGV[5])
+return {'ok', encoded}
+"#;
+
+/// Deletes the draft if `writer.conn == ARGV[1]`, removes it from the room index hash,
+/// and deletes any pasted images attached to it.
+/// KEYS: `[draft_key, index_key, image_index_key]`
+/// ARGV: `[expected_conn, index_field, image_key_prefix]`
+pub(super) const END: &str = r#"
+local cur = redis.call('GET', KEYS[1])
+if cur and cjson.decode(cur).writer.conn == ARGV[1] then
+  redis.call('DEL', KEYS[1])
+  redis.call('HDEL', KEYS[2], ARGV[2])
+  local imgs = redis.call('HGETALL', KEYS[3])
+  for i = 1, #imgs, 2 do
+    redis.call('DEL', ARGV[3] .. imgs[i])
+  end
+  redis.call('DEL', KEYS[3])
+  return 1
+end
+return 0
+"#;
+
+/// Stores a pasted image for a draft if no writer owns the draft yet or the caller is the
+/// writer, enforcing `MAX_IMAGES_PER_DRAFT`.
+/// KEYS: `[draft_key, image_key, image_index_key]`
+/// ARGV: `[caller_conn, image_id, image_json, ttl_secs, max_images]`
+pub(super) const PUT_IMAGE: &str = r#"
+local cur = redis.call('GET', KEYS[1])
+if cur and cjson.decode(cur).writer.conn ~= ARGV[1] then
+  return 'locked'
+end
+if not redis.call('HGET', KEYS[3], ARGV[2]) then
+  local existing = redis.call('HGETALL', KEYS[3])
+  if (#existing / 2) >= tonumber(ARGV[5]) then
+    return 'too_many'
+  end
+end
+redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[4])
+redis.call('HSET', KEYS[3], ARGV[2], '1')
+redis.call('HEXPIRE', KEYS[3], ARGV[4], 'FIELDS', 1, ARGV[2])
+return 'ok'
+"#;
