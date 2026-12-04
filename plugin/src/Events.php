@@ -349,6 +349,25 @@ final class Events
     }
 
     /**
+     * Publishes a benign test notification to one user's open WebSocket tabs without
+     * touching GLPI's database or tickets. Uses `by.id = 0` so the server delivers it
+     * with `alert: true` to the user's own active tabs.
+     */
+    public static function publishTestNotification(int $uid): bool
+    {
+        if ($uid <= 0) {
+            return false;
+        }
+        $payload = json_encode([
+            'by'     => ['id' => 0, 'name' => ''],
+            'notify' => [['to' => [$uid], 'kind' => 'test']],
+        ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        return (bool) Valkey::run(static function (Redis $r) use ($payload): bool {
+            return $r->publish(Valkey::key('ev'), $payload) !== false;
+        }, false);
+    }
+
+    /**
      * Live pushes of the inbox, without room: "your bell changed" (`sync`: read state,
      * no alert) or "you have a new notification" (kind = event, item = "Ticket:5").
      *

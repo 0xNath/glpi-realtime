@@ -26,7 +26,10 @@
     "statusShared": "Live shared draft",
     "statusSharedHint": "Colleagues can view this draft live; it is preserved if you reload the page.",
     "statusLocal": "Draft saved locally",
-    "statusLocalHint": "Saved in this browser only; it can be restored if you reload the page."
+    "statusLocalHint": "Saved in this browser only; it can be restored if you reload the page.",
+    "syncing": "Syncing…",
+    "requestersOne": "1 handoff request",
+    "requestersMany": "{0} handoff requests"
   },
   "drafts.kinds": {
     "followup": "followup",

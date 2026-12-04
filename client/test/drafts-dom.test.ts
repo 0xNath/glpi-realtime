@@ -545,3 +545,66 @@ test("writer bar shows discreet Live shared draft status with tooltip, and Draft
   assert.match(localStatus.textContent ?? "", /Draft saved locally/);
   assert.equal(offBlock.block.querySelector(".glpi-rt-draft-bar button"), null, "no Hand off while offline");
 });
+
+test("beforeunload prevents unload only while pendingSync is true, and status pill shows Syncing… + requester count", async () => {
+  const { document, drafts, emit, last } = setup("en");
+  const { block, editor } = answerBlock(document);
+  const win = document.defaultView!;
+
+  const fireBeforeUnload = () => {
+    const ev = event("beforeunload", { returnValue: undefined as unknown }, { cancelable: true });
+    win.dispatchEvent(ev);
+    return ev;
+  };
+
+  // Idle: does not block unload.
+  assert.equal(fireBeforeUnload().defaultPrevented, false, "idle page never blocks unload");
+
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  assert.equal(fireBeforeUnload().defaultPrevented, false, "just-opened empty form does not block unload");
+
+  // Typing sets pendingSync -> shows Syncing… and blocks unload until debounce flushes.
+  editor.type("<p>Unsynced text</p>");
+  const syncingPill = block.querySelector<HTMLElement>(".glpi-rt-draft-status");
+  assert.ok(syncingPill?.classList.contains("is-syncing"), "is-syncing class while debounce pending");
+  assert.match(syncingPill?.textContent ?? "", /Syncing…/);
+
+  const duringDebounce = fireBeforeUnload();
+  assert.equal(duringDebounce.defaultPrevented, true, "unsynced draft blocks unload");
+  assert.equal((duringDebounce as any).returnValue, "");
+
+  // Once flushed, pendingSync clears -> pill returns to Live shared draft and unload is allowed.
+  await debounce();
+  assert.equal(fireBeforeUnload().defaultPrevented, false, "synced draft allows unload");
+  const syncedPill = block.querySelector<HTMLElement>(".glpi-rt-draft-status");
+  assert.ok(syncedPill?.classList.contains("is-shared"));
+  assert.match(syncedPill?.textContent ?? "", /Live shared draft/);
+
+  // Incoming handoff requests show discreet requester count alongside status pill.
+  const draftId = last("draft").draft_id;
+  emit("draft_request", { room: ROOM, kind: "followup", draft_id: draftId, by: ALICE });
+  let reqBadge = block.querySelector<HTMLElement>(".glpi-rt-draft-bar .glpi-rt-draft-requesters");
+  assert.ok(reqBadge, "requester indicator shown");
+  assert.match(reqBadge.textContent ?? "", /1 handoff request/);
+  assert.equal(reqBadge.getAttribute("title"), "Alice");
+
+  emit("draft_request", { room: ROOM, kind: "followup", draft_id: draftId, by: BOB });
+  reqBadge = block.querySelector<HTMLElement>(".glpi-rt-draft-bar .glpi-rt-draft-requesters");
+  assert.match(reqBadge?.textContent ?? "", /2 handoff requests/);
+  assert.equal(reqBadge?.getAttribute("title"), "Alice, Bob");
+
+  // Dismissing requests updates the indicator.
+  for (const btn of Array.from(block.querySelectorAll<HTMLButtonElement>(".glpi-rt-draft-request button"))) {
+    if (btn.textContent === "Dismiss") btn.click();
+  }
+  assert.equal(block.querySelector(".glpi-rt-draft-bar .glpi-rt-draft-requesters"), null, "indicator removed after dismiss");
+
+  // Typing then submitting immediately clears pendingSync so submit/navigation is never blocked.
+  editor.type("<p>Final edit</p>");
+  assert.equal(fireBeforeUnload().defaultPrevented, true);
+  block.querySelector("form")!.dispatchEvent(event("submit", {}, { bubbles: true }));
+  assert.equal(fireBeforeUnload().defaultPrevented, false, "submit clears pendingSync");
+
+  drafts.destroy();
+});

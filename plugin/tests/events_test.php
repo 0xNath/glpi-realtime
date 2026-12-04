@@ -266,4 +266,31 @@ check(
 SolutionGuard::$counter = null;
 SolutionGuard::$mutex = null;
 
+// --- Test notification publish ---------------------------------------------------------------
+$before = $publishes();
+check(Events::publishTestNotification(0) === false && $publishes() === $before, 'test notification rejects non-positive uid');
+check(Events::publishTestNotification(7) === true && $publishes() === $before + 1, 'test notification publishes when Valkey is available');
+$captured = [];
+Valkey::$override = new class ($captured) extends Redis {
+    /** @param list<array{0: string, 1: string}> $out */
+    public function __construct(private array &$out)
+    {
+    }
+    public function publish(string $channel, string $message): int
+    {
+        $this->out[] = [$channel, $message];
+        return 1;
+    }
+};
+Events::publishTestNotification(7);
+Valkey::$override = $r;
+$testPub = $captured[0] ?? null;
+$testMsg = is_array($testPub) ? json_decode($testPub[1], true) : null;
+check(
+    is_array($testPub)
+        && $testPub[0] === Valkey::key('ev')
+        && $testMsg === ['by' => ['id' => 0, 'name' => ''], 'notify' => [['to' => [7], 'kind' => 'test']]],
+    'test notification uses system actor (by.id=0) so the server delivers alert=true to the admin'
+);
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

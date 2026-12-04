@@ -10,7 +10,10 @@
     "statusShared": "Borrador compartido en directo",
     "statusSharedHint": "Sus compañeros pueden ver este borrador en directo; se conserva si recarga la página.",
     "statusLocal": "Borrador guardado localmente",
-    "statusLocalHint": "Guardado solo en este navegador; se puede restaurar si recarga la página."
+    "statusLocalHint": "Guardado solo en este navegador; se puede restaurar si recarga la página.",
+    "syncing": "Sincronizando…",
+    "requestersOne": "1 solicitud de relevo",
+    "requestersMany": "{0} solicitudes de relevo"
   },
   "drafts.kinds": {
     "followup": "seguimiento",

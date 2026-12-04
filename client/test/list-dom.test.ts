@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ListPresence } from "../src/list.ts";
+import { ListPresence, SCROLL_MAX_AGE_MS, SCROLL_STORAGE_KEY } from "../src/list.ts";
 import { page } from "./dom.ts";
 
 // A GLPI list page without a browser: rows that changed since it was displayed are marked,
@@ -170,4 +170,91 @@ test("composing users on a list row get a pencil mini-badge and activity tooltip
   assert.equal(mini.classList.contains("is-composing"), false);
   assert.equal(mini.querySelector(".glpi-rt-avatar-badge"), null);
   assert.match(mini.getAttribute("title") ?? "", /^Bob — active on this ticket$/);
+});
+
+function fakeSessionStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (k: string) => map.get(k) ?? null,
+    key: (i: number) => [...map.keys()][i] ?? null,
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      map.set(k, String(v));
+    },
+  };
+}
+
+test("refresh button saves scroll position and restores it once on matching path and fresh timestamp", async () => {
+  const storage = fakeSessionStorage();
+  const { document, list, emit, reloads } = setup([1, 2]);
+  const win = document.defaultView as any;
+  win.sessionStorage = storage;
+  win.location = { pathname: "/front/ticket.php", search: "?start=50" };
+  win.scrollY = 420;
+
+  await scanned(list);
+  emit("changed", { room: "Ticket:1" });
+  (document.querySelector(".glpi-rt-list-changed button") as HTMLElement).click();
+  assert.equal(reloads(), 1);
+
+  const saved = JSON.parse(storage.getItem(SCROLL_STORAGE_KEY) ?? "null");
+  assert.equal(saved.path, "/front/ticket.php?start=50");
+  assert.equal(saved.y, 420);
+  assert.equal(typeof saved.at, "number");
+
+  // Reloaded list on the same path restores scroll once and clears the key.
+  const next = setup([1, 2]);
+  const nextWin = next.document.defaultView as any;
+  const scrolls: [number, number][] = [];
+  nextWin.sessionStorage = storage;
+  nextWin.location = { pathname: "/front/ticket.php", search: "?start=50" };
+  nextWin.scrollTo = (x: number, y: number) => scrolls.push([x, y]);
+
+  await scanned(next.list);
+  assert.deepEqual(scrolls, [[0, 420]]);
+  assert.equal(storage.getItem(SCROLL_STORAGE_KEY), null, "key removed immediately");
+
+  // Subsequent scans on the same instance do not scroll again even if storage is re-populated.
+  storage.setItem(SCROLL_STORAGE_KEY, JSON.stringify({ path: "/front/ticket.php?start=50", y: 999, at: Date.now() }));
+  await scanned(next.list);
+  assert.deepEqual(scrolls, [[0, 420]], "restored at most once per instance");
+});
+
+test("saved scroll position is ignored when stale or on a different path", async () => {
+  const storage = fakeSessionStorage();
+
+  // Stale entry (> SCROLL_MAX_AGE_MS).
+  storage.setItem(
+    SCROLL_STORAGE_KEY,
+    JSON.stringify({ path: "/front/ticket.php?start=0", y: 300, at: Date.now() - SCROLL_MAX_AGE_MS - 1000 }),
+  );
+  const stale = setup([1]);
+  const staleWin = stale.document.defaultView as any;
+  const staleScrolls: [number, number][] = [];
+  staleWin.sessionStorage = storage;
+  staleWin.location = { pathname: "/front/ticket.php", search: "?start=0" };
+  staleWin.scrollTo = (x: number, y: number) => staleScrolls.push([x, y]);
+  await scanned(stale.list);
+  assert.deepEqual(staleScrolls, []);
+  assert.equal(storage.getItem(SCROLL_STORAGE_KEY), null, "stale entry cleaned up");
+
+  // Different path.
+  storage.setItem(
+    SCROLL_STORAGE_KEY,
+    JSON.stringify({ path: "/front/change.php?start=0", y: 300, at: Date.now() }),
+  );
+  const other = setup([1]);
+  const otherWin = other.document.defaultView as any;
+  const otherScrolls: [number, number][] = [];
+  otherWin.sessionStorage = storage;
+  otherWin.location = { pathname: "/front/ticket.php", search: "?start=0" };
+  otherWin.scrollTo = (x: number, y: number) => otherScrolls.push([x, y]);
+  await scanned(other.list);
+  assert.deepEqual(otherScrolls, []);
 });
