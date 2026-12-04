@@ -1,6 +1,6 @@
-import { h } from "./dom.ts";
+import { h, icon } from "./dom.ts";
 import { own, register } from "./i18n.ts";
-import { labels, look, others } from "./presence.ts";
+import { composingLabel, labels, look, others } from "./presence.ts";
 import type { PresenceUser, ServerMsg, ServerMsgOf } from "./protocol.ts";
 import { itemtypeOf } from "./room.ts";
 import { SEL } from "./glpi.ts";
@@ -173,7 +173,7 @@ export class ListPresence {
       if (!cell) continue;
       const list = others(this.users.get(room) ?? [], this.client.user?.id);
       // Unchanged: leave the DOM alone (a change would wake the page's observer again).
-      const sig = list.map((u) => `${u.id}:${u.active ? 1 : 0}:${u.avatar?.picture ?? ""}`).join(",");
+      const sig = list.map((u) => `${u.id}:${u.active ? 1 : 0}:${u.avatar?.picture ?? ""}:${u.composing ?? ""}`).join(",");
       const old = cell.querySelector<HTMLElement>(".glpi-rt-row-presence");
       if ((old?.dataset.sig ?? "") === sig) continue;
       old?.remove();
@@ -182,10 +182,16 @@ export class ListPresence {
       const box = h("span", { class: "glpi-rt-row-presence", role: "img", "data-sig": sig, "aria-label": `${t.also} ${list.map((u) => u.name).join(", ")}` });
       for (const u of list.slice(0, MAX_AVATARS)) {
         const l = look(u);
-        const el = h("span", { class: `glpi-rt-mini ${u.active ? "is-active" : "is-inactive"}`, title: `${u.name} — ${u.active ? t.active : t.inactive}`, text: l.text });
+        const comp = composingLabel(t, u.composing);
+        const cls = `glpi-rt-mini ${u.active ? "is-active" : "is-inactive"}${comp ? " is-composing" : ""}`;
+        const title = comp ? `${u.name} — ${comp}` : `${u.name} — ${u.active ? t.active : t.inactive}`;
+        const el = h("span", { class: cls, title, text: l.text });
         el.style.backgroundImage = l.picture ? `url("${l.picture}")` : "";
         el.style.backgroundColor = l.picture ? "transparent" : l.bg;
         el.style.color = l.fg;
+        if (comp) {
+          el.appendChild(h("span", { class: "glpi-rt-avatar-badge", "aria-hidden": "true" }, icon("pencil")));
+        }
         box.append(el);
       }
       if (list.length > MAX_AVATARS) {

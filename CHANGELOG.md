@@ -6,6 +6,25 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- Ticket & list live UX improvements:
+  - Floating jump pills on timelines: `.glpi-rt-jump-unread` jumps smoothly to the unread
+    separator when it is outside the viewport (showing message count and `↓`/`↑` direction
+    according to timeline order), and `.glpi-rt-jump-live` appears when newly synced live
+    entries arrive off-screen and accumulates their count until viewed.
+  - Fields editor stale warnings now name the specific fields changed by `item.update`
+    events (e.g. status, priority) instead of a generic notice when field names are known.
+  - Holding the fields lock now displays a subtle `.glpi-rt-editor.is-mine` bar with a
+    *Release* / *Libérer* button when no edits are unsaved (and a save/refresh hint once
+    dirty); when another active user holds the fields lock, a tooltip explains takeover
+    becomes available once they are inactive.
+  - Presence bar now shows a compact *Refresh* / *Actualiser* button while `offline` or
+    `retrying`, and displays rounded live RTT (`ms`) from client diagnostics in the green
+    status dot tooltip.
+  - Shared draft writer bar now shows a discreet status indicator (*Live shared draft* with
+    hover explanation, or *Draft saved locally* when offline/local-only).
+  - Presence avatars in item bars and search result lists now display composing (pencil)
+    and fields-editing (lock) mini-badges with activity hover tooltips and accessible
+    labels. Updated client translations (`fr`, `en`, `de_DE`, `es_ES`, `it_IT`, `pt_BR`).
 - Bell & notifications history page UX improvements:
   - Notification links in both the bell popover and `front/notifications.php` now respect
     `Ctrl`/`Cmd`/`Shift`/`Alt`-click and middle-click (`auxclick`) to open in a new tab or

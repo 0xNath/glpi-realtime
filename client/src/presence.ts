@@ -1,5 +1,5 @@
 import type { State } from "./client.ts";
-import { register } from "./i18n.ts";
+import { own, register } from "./i18n.ts";
 import type { Avatar, PresenceUser } from "./protocol.ts";
 
 /**
@@ -46,6 +46,15 @@ interface Labels {
   more: (n: number) => string;
   active: string;
   inactive: string;
+  refresh: string;
+  editing: string;
+  composing: {
+    followup: string;
+    task: string;
+    solution: string;
+    validation: string;
+    document: string;
+  };
   /** Next to the dot when nobody else is there. */
   status: Record<LiveStatus, string>;
   /** The dot's tooltip and accessible name. */
@@ -58,6 +67,15 @@ const LABELS = register<Record<"fr" | "en", Labels>>("presence", {
     more: (n) => `et ${n} autre${n > 1 ? "s" : ""}`,
     active: "actif sur %",
     inactive: "inactif (onglet en arrière-plan ou inutilisé)",
+    refresh: "Actualiser",
+    editing: "modifie les champs",
+    composing: {
+      followup: "rédige un suivi…",
+      task: "rédige une tâche…",
+      solution: "rédige une solution…",
+      validation: "prépare une demande de validation…",
+      document: "ajoute un document…",
+    },
     status: { live: "En direct", connecting: "Connexion…", retrying: "Hors ligne", offline: "Hors ligne", unavailable: "Pas de temps réel" },
     statusTitle: {
       live: "Connecté au temps réel : les modifications et les personnes présentes s'affichent ici en direct.",
@@ -72,6 +90,15 @@ const LABELS = register<Record<"fr" | "en", Labels>>("presence", {
     more: (n) => `and ${n} more`,
     active: "active on %",
     inactive: "inactive (tab in background or unused)",
+    refresh: "Refresh",
+    editing: "editing fields",
+    composing: {
+      followup: "writing a followup…",
+      task: "writing a task…",
+      solution: "writing a solution…",
+      validation: "preparing an approval request…",
+      document: "adding a document…",
+    },
     status: { live: "Live", connecting: "Connecting…", retrying: "Offline", offline: "Offline", unavailable: "Not live" },
     statusTitle: {
       live: "Connected: changes and who is here show live.",
@@ -89,6 +116,12 @@ export function labels(lang: string, itemtype = "Ticket"): Labels {
   const l = LABELS[code];
   const n = noun(itemtype, code).this;
   return { ...l, also: l.also.replace("%", n), active: l.active.replace("%", n) };
+}
+
+/** Activity label for a user's `composing` kind ("writing a followup…"), or null when idle. */
+export function composingLabel(t: Labels, kind: string | undefined): string | null {
+  if (!kind) return null;
+  return own(t.composing, kind) ?? t.composing.followup;
 }
 
 /** Where to show the bar: GLPI's item title bar, else above the item. */
@@ -193,26 +226,74 @@ function disposeCard(el: Element): void {
   bs?.Popover?.getInstance?.(el)?.dispose?.();
 }
 
-function paint(el: HTMLElement, u: PresenceUser, status: string): void {
+function statusTooltip(doc: Document, status: LiveStatus, base: string): string {
+  if (status !== "live") return base;
+  const snap = doc.defaultView?.__glpiRealtimeDiagnostics?.snapshot();
+  const rtt = snap?.avgRttMs ?? snap?.lastPingRttMs;
+  if (typeof rtt !== "number" || !Number.isFinite(rtt) || rtt < 0) return base;
+  const ms = `(${Math.round(rtt)} ms)`;
+  const colon = base.indexOf(":");
+  if (colon === -1) return `${base} ${ms}`;
+  const prefix = base.slice(0, colon);
+  const trimmed = prefix.trimEnd();
+  return `${trimmed} ${ms}${prefix.slice(trimmed.length)}${base.slice(colon)}`;
+}
+
+function paint(doc: Document, el: HTMLElement, u: PresenceUser, status: string, t: Labels, isEditing: boolean): void {
   const l = look(u);
-  el.className = `glpi-rt-avatar ${u.active ? "is-active" : "is-inactive"}`;
+  const comp = composingLabel(t, u.composing);
+  const isComposing = comp !== null;
+  el.className = `glpi-rt-avatar ${u.active ? "is-active" : "is-inactive"}${isComposing ? " is-composing" : ""}${isEditing ? " is-editing" : ""}`;
   el.dataset.active = String(u.active);
   el.dataset.glpiAvatar = l.picture ? "picture" : "initials";
   el.style.backgroundImage = l.picture ? `url("${l.picture}")` : "";
   el.style.backgroundColor = l.picture ? "transparent" : l.bg;
   el.style.color = l.fg;
   el.textContent = l.text;
-  el.setAttribute("aria-label", `${u.name} — ${status}`);
+
+  const activities: string[] = [];
+  if (isEditing) activities.push(t.editing);
+  if (comp) activities.push(comp);
+  if (activities.length > 0) {
+    const activity = activities.join(", ");
+    el.title = `${u.name} — ${activity}`;
+    el.setAttribute("aria-label", `${u.name} — ${status} — ${activity}`);
+    const badge = doc.createElement("span");
+    badge.className = "glpi-rt-avatar-badge";
+    badge.setAttribute("aria-hidden", "true");
+    const i = doc.createElement("i");
+    i.className = `ti ti-${isComposing ? "pencil" : "lock"}`;
+    i.setAttribute("aria-hidden", "true");
+    badge.appendChild(i);
+    el.appendChild(badge);
+  } else {
+    el.removeAttribute("title");
+    el.setAttribute("aria-label", `${u.name} — ${status}`);
+  }
 }
 
 const lastUsers = new Map<string, PresenceUser[]>();
 const lastStatus = new Map<string, LiveStatus>();
+const lastSelfId = new Map<string, number | undefined>();
+const lastLockHolder = new Map<string, number | null>();
 
 /** The link's status for `room` changed: its bar shows it (people are shown only when live). */
 export function setStatus(doc: Document, room: string, status: LiveStatus, selfId: number | undefined): void {
+  if (selfId !== undefined) lastSelfId.set(room, selfId);
   if (lastStatus.get(room) === status && doc.getElementById(barId(room))) return;
   lastStatus.set(room, status);
   render(doc, room, lastUsers.get(room) ?? [], selfId);
+}
+
+/** Records who holds the fields lock on `room` so their avatar gets an editing badge. */
+export function setLockHolder(doc: Document, room: string, holderId: number | null, selfId?: number): void {
+  if (selfId !== undefined) lastSelfId.set(room, selfId);
+  const prev = lastLockHolder.get(room) ?? null;
+  if (prev === holderId) return;
+  lastLockHolder.set(room, holderId);
+  if (doc.getElementById(barId(room))) {
+    render(doc, room, lastUsers.get(room) ?? [], selfId ?? lastSelfId.get(room));
+  }
 }
 
 function barId(room: string): string {
@@ -224,6 +305,7 @@ function barId(room: string): string {
  *  unrelated change. */
 export function render(doc: Document, room: string, users: PresenceUser[], selfId: number | undefined): void {
   lastUsers.set(room, users);
+  if (selfId !== undefined) lastSelfId.set(room, selfId);
   const status = lastStatus.get(room) ?? "connecting";
   const id = barId(room);
   let bar = doc.getElementById(id);
@@ -238,6 +320,16 @@ export function render(doc: Document, room: string, users: PresenceUser[], selfI
     const dot = doc.createElement("span");
     dot.className = "glpi-rt-status";
     dot.setAttribute("role", "img");
+    const refreshRtt = () => {
+      const cur = (bar?.dataset.status as LiveStatus | undefined) ?? "connecting";
+      if (cur !== "live") return;
+      const curLabels = labels(doc.documentElement.lang || navigator.language || "en", itemtypeOf(room));
+      const next = statusTooltip(doc, "live", curLabels.statusTitle.live);
+      dot.title = next;
+      dot.setAttribute("aria-label", next);
+    };
+    dot.addEventListener("mouseenter", refreshRtt);
+    dot.addEventListener("focus", refreshRtt);
     const label = doc.createElement("span");
     label.className = "glpi-rt-label";
     const avatars = doc.createElement("span");
@@ -255,10 +347,26 @@ export function render(doc: Document, room: string, users: PresenceUser[], selfI
   const t = labels(doc.documentElement.lang || navigator.language || "en", itemtypeOf(room));
   const dot = bar.querySelector<HTMLElement>(".glpi-rt-status")!;
   dot.className = `glpi-rt-status is-${status}`;
-  dot.title = t.statusTitle[status];
-  dot.setAttribute("aria-label", t.statusTitle[status]);
+  const title = statusTooltip(doc, status, t.statusTitle[status]);
+  dot.title = title;
+  dot.setAttribute("aria-label", title);
   label.textContent = list.length ? t.also : t.status[status];
 
+  let reloadBtn = bar.querySelector<HTMLButtonElement>(".glpi-rt-presence-reload");
+  if (status === "offline" || status === "retrying") {
+    if (!reloadBtn) {
+      reloadBtn = doc.createElement("button");
+      reloadBtn.type = "button";
+      reloadBtn.className = "glpi-rt-presence-reload";
+      reloadBtn.addEventListener("click", () => doc.defaultView?.location.reload());
+      bar.appendChild(reloadBtn);
+    }
+    reloadBtn.textContent = t.refresh;
+  } else {
+    reloadBtn?.remove();
+  }
+
+  const lockHolder = lastLockHolder.get(room) ?? null;
   const shown = list.slice(0, MAX_AVATARS);
   const existing = new Map<string, HTMLElement>();
   avatars.querySelectorAll<HTMLElement>(".glpi-rt-avatar[data-uid]").forEach((el) => existing.set(el.dataset.uid!, el));
@@ -271,7 +379,7 @@ export function render(doc: Document, room: string, users: PresenceUser[], selfI
       el.dataset.uid = String(u.id);
       attachCard(el, u.id);
     }
-    paint(el, u, u.active ? t.active : t.inactive);
+    paint(doc, el, u, u.active ? t.active : t.inactive, t, lockHolder !== null && u.id === lockHolder);
     // (Re)ordered by arrival, moving only what is out of place: a moved element loses
     // :hover until the pointer moves again, and its user card would not open.
     const want: Element | null = prev ? prev.nextElementSibling : avatars.firstElementChild;

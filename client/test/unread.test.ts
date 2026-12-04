@@ -77,3 +77,83 @@ test("lists: rows of items with unread notifications, kept in step with the bell
   assert.deepEqual(rows.map((r) => r.classList.contains("glpi-rt-row-unread")), [false, false, true], "read: unmarked");
   assert.equal(rows[0].querySelector(".glpi-rt-row-dot") === null, true, "its dot goes");
 });
+
+test("timeline jump pill: IntersectionObserver shows when off-screen, scrolls and dismisses on click or visibility", (t) => {
+  const callbacks: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+  let disconnected = 0;
+  class FakeIO {
+    constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      callbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {
+      disconnected++;
+    }
+  }
+  const prevIO = (globalThis as any).IntersectionObserver;
+  (globalThis as any).IntersectionObserver = FakeIO;
+  t.after(() => {
+    if (prevIO === undefined) delete (globalThis as any).IntersectionObserver;
+    else (globalThis as any).IntersectionObserver = prevIO;
+  });
+
+  const doc = itemPage(entry("ITILFollowup", 1) + entry("TicketTask", 2), ["ITILFollowup:1", "TicketTask:2"]);
+  markTimeline(doc);
+  const line = doc.querySelector(".glpi-rt-unread-line")!;
+  let scrolled: unknown = null;
+  (line as any).scrollIntoView = (opts: unknown) => {
+    scrolled = opts;
+  };
+  const pill = doc.querySelector<HTMLButtonElement>(".glpi-rt-jump-unread")!;
+  assert.ok(pill, "pill attached");
+  assert.equal(pill.hidden, true, "hidden until IntersectionObserver reports off-screen");
+  assert.equal(pill.textContent, "2 new messages ↓");
+
+  callbacks[0]!([{ isIntersecting: false }]);
+  assert.equal(pill.hidden, false, "shown while unread line is outside viewport");
+
+  pill.click();
+  assert.deepEqual(scrolled, { behavior: "smooth", block: "center" });
+  assert.equal(doc.querySelector(".glpi-rt-jump-unread"), null, "removed after clicking");
+  assert.equal(disconnected, 1, "observer disconnected");
+
+  // Reversed timeline uses ↑ and hides automatically when scrolled into view.
+  const revDoc = itemPage(entry("ITILFollowup", 3), ["ITILFollowup:3"], true);
+  revDoc.documentElement.lang = "fr";
+  markTimeline(revDoc);
+  const revPill = revDoc.querySelector<HTMLButtonElement>(".glpi-rt-jump-unread")!;
+  assert.equal(revPill.textContent, "1 nouveau message ↑");
+  callbacks[1]!([{ isIntersecting: false }]);
+  assert.equal(revPill.hidden, false);
+  callbacks[1]!([{ isIntersecting: true }]);
+  assert.equal(revDoc.querySelector(".glpi-rt-jump-unread"), null, "removed once visible");
+});
+
+test("timeline jump pill: getBoundingClientRect fallback when IntersectionObserver is unavailable", (t) => {
+  const prevIO = (globalThis as any).IntersectionObserver;
+  delete (globalThis as any).IntersectionObserver;
+  t.after(() => {
+    if (prevIO !== undefined) (globalThis as any).IntersectionObserver = prevIO;
+  });
+
+  const doc = itemPage(entry("ITILFollowup", 1), ["ITILFollowup:1"]);
+  const win = doc.defaultView as any;
+  win.innerHeight = 800;
+  let rect = { top: 1200, bottom: 1220, left: 0, right: 300, width: 300, height: 20 };
+  const proto = (doc.createElement("div") as any).__proto__;
+  const origRect = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = () => rect;
+  t.after(() => {
+    proto.getBoundingClientRect = origRect;
+  });
+
+  markTimeline(doc);
+  const pill = doc.querySelector<HTMLButtonElement>(".glpi-rt-jump-unread");
+  assert.ok(pill && !pill.hidden, "shown via getBoundingClientRect fallback");
+  assert.equal(pill.textContent, "1 new message ↓");
+
+  // User scrolls down until line enters viewport.
+  rect = { top: 300, bottom: 320, left: 0, right: 300, width: 300, height: 20 };
+  win.dispatchEvent(new win.Event("scroll"));
+  assert.equal(doc.querySelector(".glpi-rt-jump-unread"), null, "removed on scroll into view");
+});

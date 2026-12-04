@@ -571,6 +571,10 @@ const TEXT = register("drafts", {
     shared: (n: string) => `${n} rédige déjà ce brouillon partagé : le vôtre reste personnel.`,
     tooLarge: "Brouillon trop volumineux pour être partagé.",
     tooMany: "Trop de brouillons partagés sur cet élément : le vôtre reste personnel.",
+    statusShared: "Brouillon partagé en direct",
+    statusSharedHint: "Vos collègues peuvent suivre ce brouillon en direct ; il est conservé si vous rechargez la page.",
+    statusLocal: "Brouillon enregistré localement",
+    statusLocalHint: "Enregistré dans ce navigateur uniquement ; il pourra être restauré si vous rechargez la page.",
   },
   en: {
     join: "Join",
@@ -596,6 +600,10 @@ const TEXT = register("drafts", {
     shared: (n: string) => `${n} already writes this shared draft: yours stays personal.`,
     tooLarge: "Draft too large to be shared.",
     tooMany: "Too many shared drafts on this item: yours stays personal.",
+    statusShared: "Live shared draft",
+    statusSharedHint: "Colleagues can view this draft live; it is preserved if you reload the page.",
+    statusLocal: "Draft saved locally",
+    statusLocalHint: "Saved in this browser only; it can be restored if you reload the page.",
   },
 });
 
@@ -641,8 +649,8 @@ export class SharedDrafts {
   private readonly now: () => number;
   /** Active drafts keyed by `${kind}:${draft_id}`. */
   private readonly infos = new Map<string, DraftInfo>();
-  /** Draft we write: kind, draftId, block, and whether the server accepted us as its writer. */
-  private writing: { kind: DraftKind; draftId: string; block: Element; shared: boolean; timer?: ReturnType<typeof setTimeout> } | null = null;
+  /** Draft we write: kind, draftId, block, whether shared with server, and whether saved locally. */
+  private writing: { kind: DraftKind; draftId: string; block: Element; shared: boolean; localSaved: boolean; timer?: ReturnType<typeof setTimeout> } | null = null;
   private watching: { kind: DraftKind; draftId: string; key: string } | null = null;
   private readonly frames = new Map<string, HTMLIFrameElement>();
   private readonly pending = new Map<number, string>();
@@ -805,7 +813,10 @@ export class SharedDrafts {
 
     client.on("subscribed", (m) => {
       // Reconnected: our draft is ours again only if nobody took it meanwhile.
-      if (m.room === room && this.writing?.shared) void this.share();
+      if (m.room === room && this.writing) {
+        this.renderWriterBar(this.writing.block);
+        if (this.writing.shared) void this.share();
+      }
     });
   }
 
@@ -1058,7 +1069,7 @@ export class SharedDrafts {
     const resuming = this.writing?.block === block;
     if (!resuming) {
       if (this.writing) this.stopWriting();
-      this.writing = { kind, draftId: newDraftId(), block, shared: true };
+      this.writing = { kind, draftId: newDraftId(), block, shared: true, localSaved: false };
       this.incomingRequests.clear();
       this.renderWriterBar(block);
       if (!this.hasOwnServerDraft(kind)) {
@@ -1126,10 +1137,13 @@ export class SharedDrafts {
     const meta = captureMeta(w.block);
     if (!html.trim()) {
       clearLocalDraft(this.room, w.kind, this.storage);
+      w.localSaved = false;
+      this.renderWriterBar(w.block);
       return;
     }
-    saveLocalDraft(this.room, w.kind, { html, private: priv, meta }, this.storage, this.now());
-    if (!w.shared) return;
+    w.localSaved = saveLocalDraft(this.room, w.kind, { html, private: priv, meta }, this.storage, this.now());
+    this.renderWriterBar(w.block);
+    if (!w.shared || !this.client.conn) return;
     const key = draftKey(w.kind, w.draftId);
     for (const img of images) {
       const imgKey = `${key}:${img.imageId}`;
@@ -1186,7 +1200,7 @@ export class SharedDrafts {
     body.querySelector(".glpi-rt-draft-note")?.remove();
 
     if (this.writing && this.writing.block !== block) this.stopWriting();
-    this.writing = { kind, draftId, block, shared: true };
+    this.writing = { kind, draftId, block, shared: true, localSaved: false };
     this.incomingRequests.clear();
     this.uploadedImages.clear();
     for (const imgId of draftImageIds(html)) {
@@ -1216,18 +1230,33 @@ export class SharedDrafts {
   private renderWriterBar(block: Element): void {
     const body = block.querySelector(SEL.cardBody) ?? block;
     body.querySelector(".glpi-rt-draft-bar")?.remove();
-    if (!this.writing?.shared || this.writing.block !== block) return;
+    if (!this.writing || this.writing.block !== block) return;
+    const isShared = this.writing.shared && !!this.client.conn;
+    if (!isShared && !this.writing.localSaved) return;
     const t = TEXT[this.lang];
-    const bar = h(
-      "div",
-      { class: "glpi-rt-draft-bar" },
-      h("button", {
-        type: "button",
-        class: "btn btn-sm btn-outline-secondary",
-        text: t.handOff,
-        onclick: () => this.handoff(),
-      }),
+    const status = h(
+      "span",
+      {
+        class: `glpi-rt-draft-status ${isShared ? "is-shared" : "is-local"}`,
+        title: isShared ? t.statusSharedHint : t.statusLocalHint,
+      },
+      icon(isShared ? "broadcast" : "device-floppy"),
+      " ",
+      isShared ? t.statusShared : t.statusLocal,
     );
+    const bar = isShared
+      ? h(
+          "div",
+          { class: "glpi-rt-draft-bar" },
+          status,
+          h("button", {
+            type: "button",
+            class: "btn btn-sm btn-outline-secondary",
+            text: t.handOff,
+            onclick: () => this.handoff(),
+          }),
+        )
+      : h("div", { class: "glpi-rt-draft-bar" }, status);
     body.prepend(bar);
   }
 

@@ -1,6 +1,6 @@
 import { own, register } from "./i18n.ts";
 import { type DraftClient, draftKey, isDraftKind, SharedDrafts } from "./drafts.ts";
-import { h, icon } from "./dom.ts";
+import { attachJumpPill, h, icon, type JumpPillHandle } from "./dom.ts";
 import { noun } from "./updates.ts";
 import { look } from "./presence.ts";
 import type { Holder, PresenceUser } from "./protocol.ts";
@@ -48,6 +48,8 @@ const TEXT = register("timeline", {
     solutionDone: (n: string) => `${n} a déjà proposé une solution. Actualisez la page pour la voir.`,
     solutionLost: (n: string) => `${n} a pris la main sur la solution : la vôtre ne peut pas être enregistrée.`,
     fieldsBusy: (n: string, it: string) => `${n} modifie les champs de ${it} : attendez qu'il ait enregistré avant d'ajouter une solution ou de le mettre en attente.`,
+    jumpOne: "Nouvelle entrée",
+    jumpMany: (n: number) => `${n} nouvelles entrées`,
   },
   en: {
     composing: {
@@ -61,6 +63,8 @@ const TEXT = register("timeline", {
     solutionDone: (n: string) => `${n} already proposed a solution. Refresh the page to see it.`,
     solutionLost: (n: string) => `${n} took over the solution: yours cannot be saved.`,
     fieldsBusy: (n: string, it: string) => `${n} is editing the fields of ${it}: wait until they save before adding a solution or putting it on hold.`,
+    jumpOne: "New entry",
+    jumpMany: (n: number) => `${n} new entries`,
   },
 });
 
@@ -230,6 +234,8 @@ export class LiveTimeline {
   private users: PresenceUser[] = [];
   /** Events arrived while the tab was hidden: reload when it is shown. */
   private dirty = false;
+  /** Floating "jump to live entry" pill while newly inserted items are off-screen. */
+  private jumpLive: { handle: JumpPillHandle; count: number; target: Element } | null = null;
   /** Shared answer drafts (step 5): Join / Take over on the placeholders. */
   readonly drafts: SharedDrafts | null;
 
@@ -580,6 +586,29 @@ export class LiveTimeline {
     });
     // Placeholders stay where new items go.
     this.renderComposing();
+    if (res.added.length > 0) this.notifyLiveAdded(timeline, res.added);
     return res;
+  }
+
+  private jumpLabel(count: number, reversed: boolean): string {
+    const arrow = reversed ? "↑" : "↓";
+    return `${count === 1 ? this.t.jumpOne : this.t.jumpMany(count)} ${arrow}`;
+  }
+
+  private notifyLiveAdded(timeline: Element, addedKeys: string[]): void {
+    const reversed = isReversed(timeline);
+    if (this.jumpLive && this.jumpLive.target.isConnected) {
+      this.jumpLive.count += addedKeys.length;
+      this.jumpLive.handle.setLabel(this.jumpLabel(this.jumpLive.count, reversed));
+      return;
+    }
+    const firstKey = addedKeys[0];
+    if (!firstKey) return;
+    const firstEl = Array.from(timeline.querySelectorAll(ITEM_SEL)).find((el) => itemKey(el) === firstKey);
+    if (!firstEl) return;
+    const handle = attachJumpPill(this.doc, firstEl, "glpi-rt-jump-live", this.jumpLabel(addedKeys.length, reversed), () => {
+      this.jumpLive = null;
+    });
+    if (handle) this.jumpLive = { handle, count: addedKeys.length, target: firstEl };
   }
 }

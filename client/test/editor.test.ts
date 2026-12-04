@@ -93,3 +93,12 @@ test("held for an answer: the fields editor neither renews nor releases it", () 
   assert.equal(o.mode(), "other");
   assert.ok(!o.canEdit(), "the others cannot edit the fields meanwhile");
 });
+
+test("staleFields accumulates unique changed fields from item.update events", () => {
+  const s = state();
+  s.onEvent("item.update", { id: 7, name: "Bob" }, ["status", "priority"]);
+  s.onEvent("item.update", { id: 8, name: "Alice" }, ["priority", "urgency"]);
+  s.onEvent("actor.add", { id: 8, name: "Alice" });
+  assert.deepEqual(s.staleFields, ["status", "priority", "urgency"]);
+  assert.equal(s.staleBy, "Alice");
+});

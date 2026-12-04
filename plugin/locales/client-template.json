@@ -22,7 +22,11 @@
     "taken": "{0} took over this draft: only send it if you are sure.",
     "shared": "{0} already writes this shared draft: yours stays personal.",
     "tooLarge": "Draft too large to be shared.",
-    "tooMany": "Too many shared drafts on this item: yours stays personal."
+    "tooMany": "Too many shared drafts on this item: yours stays personal.",
+    "statusShared": "Live shared draft",
+    "statusSharedHint": "Colleagues can view this draft live; it is preserved if you reload the page.",
+    "statusLocal": "Draft saved locally",
+    "statusLocalHint": "Saved in this browser only; it can be restored if you reload the page."
   },
   "drafts.kinds": {
     "followup": "followup",
@@ -34,8 +38,14 @@
     "solution": "{0} is adding a solution: the status of {1} will change, its fields are locked until it is sent.",
     "pending": "{0} is putting {1} on hold: its fields are locked until it is sent.",
     "takeOver": "Take over",
+    "takeOverHint": "You will be able to take over once they become inactive.",
+    "mine": "You are editing the fields",
+    "mineDirtyHint": "Save or refresh the page to release the fields.",
+    "release": "Release",
     "stale": "{0} changed {1}. Refresh before editing its fields.",
+    "staleFields": "{0} changed {1} of {2}. Refresh before editing its fields.",
     "mineStale": "{0} changed {1} while you were editing: check before saving.",
+    "mineStaleFields": "{0} changed {1} of {2} while you were editing: check before saving.",
     "lost": "{0} took over the fields. Your unsaved changes can no longer be saved.",
     "refresh": "Refresh",
     "since": "for {0} min"
@@ -282,6 +292,15 @@
     "more": "and {0} more",
     "active": "active on %",
     "inactive": "inactive (tab in background or unused)",
+    "refresh": "Refresh",
+    "editing": "editing fields",
+    "composing": {
+      "followup": "writing a followup…",
+      "task": "writing a task…",
+      "solution": "writing a solution…",
+      "validation": "preparing an approval request…",
+      "document": "adding a document…"
+    },
     "status": {
       "live": "Live",
       "connecting": "Connecting…",
@@ -308,11 +327,15 @@
     "solutionBusy": "{0} is already writing a solution.",
     "solutionDone": "{0} already proposed a solution. Refresh the page to see it.",
     "solutionLost": "{0} took over the solution: yours cannot be saved.",
-    "fieldsBusy": "{0} is editing the fields of {1}: wait until they save before adding a solution or putting it on hold."
+    "fieldsBusy": "{0} is editing the fields of {1}: wait until they save before adding a solution or putting it on hold.",
+    "jumpOne": "New entry",
+    "jumpMany": "{0} new entries"
   },
   "unread": {
     "since": "New since your last visit",
-    "row": "Unread notifications"
+    "row": "Unread notifications",
+    "jumpOne": "1 new message",
+    "jumpMany": "{0} new messages"
   },
   "updates.actions": {
     "followup.add": "added a followup",

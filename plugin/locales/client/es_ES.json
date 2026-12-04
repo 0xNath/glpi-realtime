@@ -6,7 +6,11 @@
     "left": "Borrador de {1} dejado por {0}",
     "taken": "{0} ha tomado el relevo de este borrador: envíelo solo si está seguro.",
     "shared": "{0} ya está redactando este borrador compartido: el suyo sigue siendo personal.",
-    "tooLarge": "El borrador es demasiado grande para compartirlo."
+    "tooLarge": "El borrador es demasiado grande para compartirlo.",
+    "statusShared": "Borrador compartido en directo",
+    "statusSharedHint": "Sus compañeros pueden ver este borrador en directo; se conserva si recarga la página.",
+    "statusLocal": "Borrador guardado localmente",
+    "statusLocalHint": "Guardado solo en este navegador; se puede restaurar si recarga la página."
   },
   "drafts.kinds": {
     "followup": "seguimiento",
@@ -18,8 +22,14 @@
     "solution": "{0} está añadiendo una solución: el estado de {1} cambiará, sus campos están bloqueados hasta que se envíe.",
     "pending": "{0} está poniendo {1} en espera: sus campos están bloqueados hasta que se envíe.",
     "takeOver": "Tomar el relevo",
+    "takeOverHint": "Podrá tomar el relevo en cuanto esta persona quede inactiva.",
+    "mine": "Está editando los campos",
+    "mineDirtyHint": "Guarde o actualice la página para liberar los campos.",
+    "release": "Liberar",
     "stale": "{0} ha modificado {1}. Actualice la página antes de editar sus campos.",
+    "staleFields": "{0} ha modificado {1} de {2}. Actualice la página antes de editar sus campos.",
     "mineStale": "{0} ha modificado {1} mientras lo editaba: compruébelo antes de guardar.",
+    "mineStaleFields": "{0} ha modificado {1} de {2} mientras lo editaba: compruébelo antes de guardar.",
     "lost": "{0} ha tomado el relevo de los campos. Sus cambios sin guardar ya no se pueden guardar.",
     "refresh": "Actualizar",
     "since": "desde hace {0} min"
@@ -266,6 +276,15 @@
     "more": "y {0} más",
     "active": "activo en %",
     "inactive": "inactivo (pestaña en segundo plano o sin usar)",
+    "refresh": "Actualizar",
+    "editing": "editando los campos",
+    "composing": {
+      "followup": "escribiendo un seguimiento…",
+      "task": "escribiendo una tarea…",
+      "solution": "escribiendo una solución…",
+      "validation": "preparando una solicitud de validación…",
+      "document": "añadiendo un documento…"
+    },
     "status": {
       "live": "En directo",
       "connecting": "Conectando…",
@@ -292,11 +311,15 @@
     "solutionBusy": "{0} ya está escribiendo una solución.",
     "solutionDone": "{0} ya ha propuesto una solución. Actualice la página para verla.",
     "solutionLost": "{0} ha tomado el relevo de la solución: la suya no se puede guardar.",
-    "fieldsBusy": "{0} está editando los campos de {1}: espere a que guarde antes de añadir una solución o ponerlo en espera."
+    "fieldsBusy": "{0} está editando los campos de {1}: espere a que guarde antes de añadir una solución o ponerlo en espera.",
+    "jumpOne": "Nueva entrada",
+    "jumpMany": "{0} nuevas entradas"
   },
   "unread": {
     "since": "Novedades desde su última visita",
-    "row": "Notificaciones no leídas"
+    "row": "Notificaciones no leídas",
+    "jumpOne": "1 mensaje nuevo",
+    "jumpMany": "{0} mensajes nuevos"
   },
   "updates.actions": {
     "followup.add": "ha añadido un seguimiento",

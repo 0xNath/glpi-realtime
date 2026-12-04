@@ -1,4 +1,4 @@
-import { h } from "./dom.ts";
+import { attachJumpPill, h } from "./dom.ts";
 import { register } from "./i18n.ts";
 import type { InboxList } from "./inbox.ts";
 import { rowKey } from "./list.ts";
@@ -15,8 +15,18 @@ import { SEL } from "./glpi.ts";
 export const UNREAD_ATTR = "data-glpi-realtime-unread";
 
 const TEXT = register("unread", {
-  fr: { since: "Nouveau depuis votre dernière visite", row: "Notifications non lues" },
-  en: { since: "New since your last visit", row: "Unread notifications" },
+  fr: {
+    since: "Nouveau depuis votre dernière visite",
+    row: "Notifications non lues",
+    jumpOne: "1 nouveau message",
+    jumpMany: (n: number) => `${n} nouveaux messages`,
+  },
+  en: {
+    since: "New since your last visit",
+    row: "Unread notifications",
+    jumpOne: "1 new message",
+    jumpMany: (n: number) => `${n} new messages`,
+  },
 });
 
 function lang(doc: Document): "fr" | "en" {
@@ -55,9 +65,16 @@ export function markTimeline(doc: Document): Element[] {
   for (const el of marked) el.classList.add("glpi-rt-unread");
   // In page order: the first new one (oldest first) or the last one (newest first).
   marked.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-  const line = h("div", { class: "glpi-rt-unread-line", role: "separator", text: TEXT[lang(doc)].since });
-  if (isReversed(timeline)) marked[marked.length - 1]?.after(line);
+  const l = lang(doc);
+  const t = TEXT[l];
+  const reversed = isReversed(timeline);
+  const line = h("div", { class: "glpi-rt-unread-line", role: "separator", text: t.since });
+  if (reversed) marked[marked.length - 1]?.after(line);
   else marked[0]?.before(line);
+  doc.querySelector(".glpi-rt-jump-unread")?.remove();
+  const arrow = reversed ? "↑" : "↓";
+  const jumpText = `${marked.length === 1 ? t.jumpOne : t.jumpMany(marked.length)} ${arrow}`;
+  attachJumpPill(doc, line, "glpi-rt-jump-unread", jumpText);
   return marked;
 }
 

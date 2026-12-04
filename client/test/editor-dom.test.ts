@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 
 import { type EditorClient, FieldsEditor, IDLE_MS, itemTarget } from "../src/editor.ts";
+import { render as renderPresence, setStatus as setPresenceStatus } from "../src/presence.ts";
 import type { Holder } from "../src/protocol.ts";
 import { event, page } from "./dom.ts";
 
@@ -184,4 +185,75 @@ test("a form whose id has quotes is still found", (t) => {
   const target = itemTarget(document, "Printer:3");
   assert.deepEqual(target.outside().map((b) => b.getAttribute("id")), ["out"]);
   assert.equal(itemTarget(document, "Printer:4").contains(document.getElementById("out")!), false, "another item: nothing");
+});
+
+test("stale and mine-stale name the specific fields changed (EN and FR), falling back when unknown", (t) => {
+  const { emit, bar } = setup(t);
+  emit("event", { room: ROOM, kind: "item.update", by: { id: BOB.id, name: "Alice" }, fields: ["status", "priority"] });
+  assert.match(bar().textContent ?? "", /^Alice changed the status and the priority of this ticket\. Refresh before editing its fields\.Refresh$/);
+
+  // French + mine-stale
+  const { document } = page(`<!doctype html><html lang="fr"><head></head><body><div id="tab">
+    <form id="itil-form"><input name="name" value="X"></form>
+    <button form="itil-form" name="update" type="submit">Enregistrer</button></div></body></html>`);
+  const handlers = new Map<string, ((m: any) => void)[]>();
+  const client: EditorClient = {
+    conn: ME.conn, user: { id: ME.id }, lockTtl: 30,
+    lock() {}, unlock() {}, lockOf: () => null,
+    on: (type, h) => (handlers.set(type, [...(handlers.get(type) ?? []), h]), () => {}),
+  };
+  new FieldsEditor(document, client, ROOM, "fr");
+  const emitFr = (type: string, m: any) => (handlers.get(type) ?? []).forEach((h) => h(m));
+  emitFr("lock", { room: ROOM, holder: holder(ME) });
+  emitFr("event", { room: ROOM, kind: "item.update", by: { id: BOB.id, name: "Alice" }, fields: ["status", "priority"] });
+  assert.match(
+    document.querySelector(".glpi-rt-editor")?.textContent ?? "",
+    /^Alice a modifié le statut et la priorité de ce ticket pendant votre saisie : vérifiez avant d'enregistrer\.Actualiser$/,
+  );
+});
+
+test("holding the fields lock shows a subtle bar with Release when clean and hint when dirty", (t) => {
+  const { sent, emit, bar, fire } = setup(t);
+  emit("lock", { room: ROOM, holder: holder(ME) });
+  assert.equal(bar().hidden, false, "shown while holding the fields lock");
+  assert.equal(bar().classList.contains("is-mine"), true);
+  assert.match(bar().textContent ?? "", /You are editing the fields/);
+  const release = bar().querySelector<HTMLButtonElement>(".glpi-rt-editor-release");
+  assert.ok(release, "Release button shown when not dirty");
+  assert.equal(release.textContent, "Release");
+  release.click();
+  assert.deepEqual(sent.at(-1), { t: "unlock" });
+
+  // Once dirty, Release is hidden and tooltip explains how to release.
+  fire("input[name=name]", "input");
+  assert.equal(bar().querySelector(".glpi-rt-editor-release"), null, "no Release once dirty");
+  assert.match(bar().getAttribute("title") ?? "", /Save or refresh/);
+
+  // Lock held for a solution: no mine bar.
+  emit("lock", { room: ROOM, holder: holder(ME, { reason: "solution" }) });
+  assert.equal(bar().hidden, true);
+  assert.equal(bar().classList.contains("is-mine"), false);
+});
+
+test("active holder in other mode explains takeover availability via tooltip", (t) => {
+  const { emit, bar } = setup(t);
+  emit("lock", { room: ROOM, holder: holder(BOB) });
+  assert.equal(bar().getAttribute("title"), "You will be able to take over once they become inactive.");
+  emit("presence", { room: ROOM, users: [{ id: BOB.id, name: BOB.name, active: false }] });
+  assert.equal(bar().getAttribute("title"), null, "tooltip cleared once Take over button is offered");
+});
+
+test("fields lock holder is reflected on the presence bar avatar", (t) => {
+  const { document, emit } = setup(t);
+  document.body.insertAdjacentHTML("afterbegin", `<div id="navigationheader"></div>`);
+  setPresenceStatus(document, ROOM, "live", ME.id);
+  renderPresence(document, ROOM, [{ id: ME.id, name: ME.name, since: 1, active: true }, { id: BOB.id, name: BOB.name, since: 2, active: true }], ME.id);
+  emit("lock", { room: ROOM, holder: holder(BOB) });
+  const bobAvatar = document.querySelector<HTMLElement>(`.glpi-rt-avatar[data-uid="${BOB.id}"]`)!;
+  assert.equal(bobAvatar.classList.contains("is-editing"), true);
+  assert.ok(bobAvatar.querySelector(".glpi-rt-avatar-badge .ti-lock"));
+  assert.equal(bobAvatar.getAttribute("title"), "Bob — editing fields");
+  emit("lock", { room: ROOM, holder: null });
+  assert.equal(bobAvatar.classList.contains("is-editing"), false);
+  assert.equal(bobAvatar.querySelector(".glpi-rt-avatar-badge"), null);
 });
