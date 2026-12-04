@@ -63,7 +63,17 @@ final class Events
     ];
 
     /** Updated fields that are not worth telling anyone about. */
-    private const NOISE = ['date_mod', 'date_creation', 'users_id_lastupdater', 'actiontime'];
+    public const NOISE = [
+        'date_mod',
+        'date_creation',
+        'users_id_lastupdater',
+        'actiontime',
+        'takeintoaccount_delay_stat',
+        'takeintoaccountdate',
+        'waiting_duration',
+        'close_delay_stat',
+        'solve_delay_stat',
+    ];
 
     /** Limits enforced by the server (events::MAX_EVENTS_PER_BATCH). */
     private const MAX_PER_MESSAGE = 64;
