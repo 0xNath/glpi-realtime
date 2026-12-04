@@ -279,3 +279,37 @@ test("a followed draft cannot make the follower's session request other GLPI pag
   const html = `<img src="/front/logout.php"><img src="/ajax/whatever.php?x=1"><img src="/front/document.send.php/../logout.php"><img src="/glpi/front/document.send.php?docid=4">`;
   assert.deepEqual(imageSources(html), ["/glpi/front/document.send.php?docid=4"]);
 });
+
+test("extractPastedImages extracts and deduplicates allowed images, rejects SVG and oversized", async () => {
+  const { extractPastedImages, draftImageIds, reinjectDraftImages } = await import("../src/drafts.ts");
+  const png = "iVBORw0KGgoA";
+  const svg = "PHN2Zz48L3N2Zz4=";
+  const huge = "A".repeat(350_000);
+  const html =
+    `<p><img src="data:image/png;base64,${png}">` +
+    `<img src="data:image/png;base64,${png}">` +
+    `<img src="data:image/svg+xml;base64,${svg}">` +
+    `<img src="data:image/png;base64,${huge}"><script>alert(1)</script></p>`;
+  const res = await extractPastedImages(html);
+  assert.equal(res.images.length, 1, "identical PNG deduplicated, SVG and huge skipped");
+  assert.equal(res.images[0]!.mime, "image/png");
+  assert.equal(res.images[0]!.data, png);
+  assert.match(res.images[0]!.imageId, /^[a-f0-9]{16,64}$/);
+  assert.ok(!res.html.includes("data:image/"), "no raw data URLs left in shared HTML");
+  assert.ok(!res.html.includes("<script"), "scripts stripped");
+  assert.equal(res.html.split("[image]").length - 1, 2, "SVG and huge fell back to [image]");
+  assert.deepEqual(draftImageIds(res.html), [res.images[0]!.imageId]);
+
+  // Re-inject valid image, reject SVG from untrusted server payload
+  const okHtml = reinjectDraftImages(
+    res.html,
+    new Map([[res.images[0]!.imageId, { mime: "image/png", data: png }]]),
+  );
+  assert.equal(okHtml.split(`src="data:image/png;base64,${png}"`).length - 1, 2);
+
+  const badSvg = reinjectDraftImages(
+    res.html,
+    new Map([[res.images[0]!.imageId, { mime: "image/svg+xml", data: svg }]]),
+  );
+  assert.ok(!badSvg.includes("svg"), "SVG never re-injected");
+});

@@ -624,3 +624,247 @@ async fn same_user_can_reclaim_or_discard_own_draft() {
 
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn pasted_images_security_limits_and_cleanup() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 90, "Alice").await;
+    let bob = session(&vk, 91, "Bob").await;
+    let req = session(&vk, 92, "Requester").await;
+    grant(&vk, &alice, "Ticket:5", TECH).await;
+    grant(&vk, &bob, "Ticket:5", TECH).await;
+    grant(&vk, &req, "Ticket:5", REQUESTER).await;
+    let mut a = member(addr, &alice, "Ticket:5").await;
+    let mut b = member(addr, &bob, "Ticket:5").await;
+    let mut q = member(addr, &req, "Ticket:5").await;
+
+    // Valid minimal PNG magic bytes: "\x89PNG\r\n\x1a\n\x00" -> base64 "iVBORw0KGgoA"
+    let png_b64 = "iVBORw0KGgoA";
+    // Valid JPEG magic bytes: [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10] -> "/9j/4AAQ"
+    let jpg_b64 = "/9j/4AAQ";
+    // Valid GIF89a magic bytes: "GIF89a\x01\x00\x01" -> "R0lGODlhAQAB"
+    let gif_b64 = "R0lGODlhAQAB";
+    // Valid WebP magic bytes: "RIFF\x10\x00\x00\x00WEBP" -> "UklGRhAAAABXRUJQ"
+    let webp_b64 = "UklGRhAAAABXRUJQ";
+
+    // SVG is strictly refused.
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 1, "t": "draft_image_put",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "image_id": "0000000000000001",
+            "mime": "image/svg+xml",
+            "data": "PHN2Zz48L3N2Zz4="
+        }),
+    )
+    .await;
+    let err = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 1)
+        .await
+        .unwrap();
+    assert_eq!(err["code"], "bad_request");
+
+    // SVG bytes disguised as image/png are refused by magic-byte check.
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 2, "t": "draft_image_put",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "image_id": "0000000000000001",
+            "mime": "image/png",
+            "data": "PHN2Zz48L3N2Zz4="
+        }),
+    )
+    .await;
+    let err = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 2)
+        .await
+        .unwrap();
+    assert_eq!(err["code"], "bad_request");
+
+    // Oversized image (> 256 KiB decoded) is refused with too_large.
+    // 256 KiB + 3 bytes -> 349,532 base64 chars; start with valid PNG header.
+    let huge_b64 = format!("{png_b64}{}", "A".repeat(349_520));
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 3, "t": "draft_image_put",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "image_id": "0000000000000001",
+            "mime": "image/png",
+            "data": huge_b64
+        }),
+    )
+    .await;
+    let err = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 3)
+        .await
+        .unwrap();
+    assert_eq!(err["code"], "too_large");
+
+    // Non-image message exceeding limits.max_message_bytes (64 KiB) is still rejected.
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 4, "t": "draft",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "html": "x".repeat(70 * 1024)
+        }),
+    )
+    .await;
+    let err = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 4)
+        .await
+        .unwrap();
+    assert_eq!(err["code"], "too_large");
+
+    // Requester without see_private_followup gets forbidden on put and get.
+    send(
+        &mut q,
+        json!({
+            "v": 1, "id": 5, "t": "draft_image_put",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "image_id": "0000000000000001",
+            "mime": "image/png",
+            "data": png_b64
+        }),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut q, Duration::from_secs(3), |m| m["id"] == 5)
+            .await
+            .unwrap()["code"],
+        "forbidden"
+    );
+
+    // Upload 8 valid images (PNG, JPEG, GIF, WebP + 4 more PNGs) before/with draft.
+    let samples = [
+        ("0000000000000001", "image/png", png_b64),
+        ("0000000000000002", "image/jpeg", jpg_b64),
+        ("0000000000000003", "image/gif", gif_b64),
+        ("0000000000000004", "image/webp", webp_b64),
+        ("0000000000000005", "image/png", png_b64),
+        ("0000000000000006", "image/png", png_b64),
+        ("0000000000000007", "image/png", png_b64),
+        ("0000000000000008", "image/png", png_b64),
+    ];
+    for (i, (img_id, mime, data)) in samples.iter().enumerate() {
+        let req_id = 10 + i as u32;
+        send(
+            &mut a,
+            json!({
+                "v": 1, "id": req_id, "t": "draft_image_put",
+                "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+                "image_id": img_id, "mime": mime, "data": data
+            }),
+        )
+        .await;
+        let ok = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == req_id)
+            .await
+            .unwrap();
+        assert_eq!(ok["t"], "draft_image_ok");
+        assert_eq!(ok["image_id"], *img_id);
+    }
+
+    // 9th distinct image exceeds MAX_IMAGES_PER_DRAFT = 8.
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 20, "t": "draft_image_put",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "image_id": "0000000000000009", "mime": "image/png", "data": png_b64
+        }),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 20)
+            .await
+            .unwrap()["code"],
+        "too_large"
+    );
+
+    // Alice creates the draft; Bob cannot upload images into Alice's draft (locked).
+    send(
+        &mut a,
+        json!({
+            "v": 1, "t": "draft",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "html": "<p><img data-glpi-rt-img=\"0000000000000001\" alt=\"image\"></p>"
+        }),
+    )
+    .await;
+    next_t(&mut b, "draft_info").await.unwrap();
+
+    send(
+        &mut b,
+        json!({
+            "v": 1, "id": 21, "t": "draft_image_put",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "image_id": "0000000000000001", "mime": "image/png", "data": png_b64
+        }),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 21)
+            .await
+            .unwrap()["code"],
+        "locked"
+    );
+
+    // Bob (allowed tech) can fetch the image; requester gets forbidden.
+    send(
+        &mut b,
+        json!({
+            "v": 1, "id": 22, "t": "draft_image_get",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "image_id": "0000000000000004"
+        }),
+    )
+    .await;
+    let img = recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 22)
+        .await
+        .unwrap();
+    assert_eq!(img["t"], "draft_image");
+    assert_eq!(img["mime"], "image/webp");
+    assert_eq!(img["data"], webp_b64);
+
+    send(
+        &mut q,
+        json!({
+            "v": 1, "id": 23, "t": "draft_image_get",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "image_id": "0000000000000004"
+        }),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut q, Duration::from_secs(3), |m| m["id"] == 23)
+            .await
+            .unwrap()["code"],
+        "forbidden"
+    );
+
+    // Ending the draft cleans up all attached images in Valkey.
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft_end","room":"Ticket:5","kind":"followup","draft_id":"img1"}),
+    )
+    .await;
+    next_t(&mut b, "draft_info").await.unwrap();
+
+    send(
+        &mut b,
+        json!({
+            "v": 1, "id": 24, "t": "draft_image_get",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "img1",
+            "image_id": "0000000000000004"
+        }),
+    )
+    .await;
+    let gone = recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 24)
+        .await
+        .unwrap();
+    assert_eq!(gone["t"], "draft_image");
+    assert_eq!(gone["mime"], Value::Null);
+    assert_eq!(gone["data"], Value::Null);
+
+    srv.stop().await.unwrap();
+}

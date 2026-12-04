@@ -89,7 +89,12 @@ writer's and each follower's grant flags, as for a private answer whatever the "
 box says: it is often ticked after the text is typed, and what was pushed cannot be taken
 back. Requesters (who may add followups but not see private ones) neither follow nor
 share drafts; drafts are capped at 48 KiB (at most 8 per item) and expire after 24 h (`drafts.ttl_secs`)
-after their last change.
+after their last change. Pasted images attached to a draft are strictly limited to
+`image/png`, `image/jpeg`, `image/gif` and `image/webp` (never `image/svg+xml`), verified
+by magic bytes after base64 decoding, capped at 256 KiB decoded and 8 images per draft
+(at most ~2 MiB per draft in Valkey, expiring after `drafts.ttl_secs` and deleted on
+`draft_end`). Plan Valkey memory accordingly on large deployments or lower `drafts.ttl_secs`
+if memory is tight.
 
 ## Rights changes during a session
 

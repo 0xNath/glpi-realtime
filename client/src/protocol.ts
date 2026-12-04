@@ -41,7 +41,11 @@ export type ServerMsg =
   /** Body of a followed or taken-over shared draft; null when ended. */
   | { v: 1; id?: number; t: "draft"; room: string; kind: string; draft_id: string; draft: DraftPayload | null }
   /** Another member asks the active writer to hand off this draft. */
-  | { v: 1; id?: number; t: "draft_request"; room: string; kind: string; draft_id: string; by: { id: number; name: string; conn: string } };
+  | { v: 1; id?: number; t: "draft_request"; room: string; kind: string; draft_id: string; by: { id: number; name: string; conn: string } }
+  /** Acknowledgement that a pasted image was stored for a shared draft. */
+  | { v: 1; id?: number; t: "draft_image_ok"; room: string; kind: string; draft_id: string; image_id: string }
+  /** Reply to `draft_image_get`: image MIME and base64 data, or null when missing/expired. */
+  | { v: 1; id?: number; t: "draft_image"; room: string; kind: string; draft_id: string; image_id: string; mime: string | null; data: string | null };
 
 export interface DraftPayload {
   writer: Holder;
@@ -119,7 +123,9 @@ export type ClientMsg =
   | { t: "draft_watch"; room: string; kind: string; draft_id: string; on: boolean }
   | { t: "draft_take"; room: string; kind: string; draft_id: string }
   | { t: "draft_request"; room: string; kind: string; draft_id: string }
-  | { t: "draft_handoff"; room: string; kind: string; draft_id: string; to_conn?: string };
+  | { t: "draft_handoff"; room: string; kind: string; draft_id: string; to_conn?: string }
+  | { t: "draft_image_put"; room: string; kind: string; draft_id: string; image_id: string; mime: string; data: string }
+  | { t: "draft_image_get"; room: string; kind: string; draft_id: string; image_id: string };
 
 /** Close code meaning "session revoked": do not reconnect before a new GLPI page load. */
 export const CLOSE_REVOKED = 4001;
