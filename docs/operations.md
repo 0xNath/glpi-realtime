@@ -5,7 +5,17 @@
 ```bash
 glpi-realtime --healthcheck                                          # exit code 0: healthy
 curl --unix-socket /run/glpi-realtime/rt.sock http://localhost/health
+curl --unix-socket /run/glpi-realtime/rt.sock http://localhost/readyz
 ```
+
+- `/health` checks that the process is up and can reach Valkey (`200` when healthy, `503`
+  when Valkey is unreachable).
+- `/readyz` is the readiness probe for reverse proxies, load balancers and Kubernetes: it
+  returns `200` (`{"ready":true,...}`) when Valkey is reachable and the server is accepting
+  traffic, and `503 Service Unavailable` (`{"ready":false,"status":"draining",...}`) as
+  soon as shutdown begins (or when Valkey is unreachable). During the `shutdown.grace_secs`
+  drain window, new `/ws` upgrades are also rejected with `503` while active connections
+  receive `bye{shutdown}` and a WebSocket close frame (`1012`) before the listeners stop.
 
 The checks of GLPI (**Setup > Plugins > Realtime**, or `php bin/console
 plugins:realtime:check --format=json`) cover the whole chain, server included: exit code 0
@@ -16,9 +26,10 @@ again; open tabs get a new session from GLPI and their grants again, without rel
 
 ## Metrics
 
-Prometheus, at `/metrics` next to `/health`. When `[listen]` uses a unix socket, setting
-`[metrics] listen` (for example `127.0.0.1:9090`) starts a secondary HTTP listener serving
-only `/metrics` and `/health` (not `/ws`), so scrapers do not need unix-socket access.
+Prometheus, at `/metrics` next to `/health` and `/readyz`. When `[listen]` uses a unix
+socket, setting `[metrics] listen` (for example `127.0.0.1:9090`) starts a secondary HTTP
+listener serving only `/metrics`, `/health` and `/readyz` (not `/ws`), so scrapers and
+readiness probes do not need unix-socket access.
 `deploy/examples/` has a Grafana dashboard
 ([`grafana-dashboard.json`](../deploy/examples/grafana-dashboard.json)) and alerts
 ([`prometheus-rules.yml`](../deploy/examples/prometheus-rules.yml)).
@@ -26,7 +37,8 @@ only `/metrics` and `/health` (not `/ws`), so scrapers do not need unix-socket a
 | Metric | Labels | Counts |
 |---|---|---|
 | `rt_connections` | | open WebSocket connections (gauge) |
-| `rt_handshakes_total` | `result`: `ok`, `unauthorized`, `origin`, `user_full`, `instance_full`, `unavailable` | connection attempts |
+| `rt_draining` | | `1` while the instance is draining for shutdown, `0` otherwise (gauge) |
+| `rt_handshakes_total` | `result`: `ok`, `unauthorized`, `origin`, `user_full`, `instance_full`, `draining`, `unavailable` | connection attempts |
 | `rt_handshake_duration_seconds` | | WebSocket handshake and authentication duration, in seconds (histogram) |
 | `rt_disconnects_total` | `reason` | connections closed |
 | `rt_revocations_total` | | connections closed because GLPI revoked their session (logout, rights) |
@@ -72,11 +84,14 @@ You can run several `glpi-realtime` instances behind a load balancer (for exampl
 - **Health checks see every instance.** Each server publishes its status under
   `rt:srv:<id>` in Valkey, so **Setup > Plugins > Realtime** and
   `plugins:realtime:check` report all running instances and verify their settings agree.
-- **Restarts and crashes.** When an instance stops cleanly (`shutdown.grace_secs`, 5 s) or
-  crashes, browsers reconnect through the load balancer to a remaining instance and show
-  "Live updates were interrupted" so changes missed while disconnected are not lost
-  silently. Presence entries from a crashed instance expire after `presence.ttl_secs`
-  (45 s by default).
+- **Restarts and crashes.** Point load-balancer readiness checks at `/readyz`: when an
+  instance receives `SIGTERM`/`SIGINT`, it flips to draining immediately (`/readyz` and new
+  `/ws` upgrades return `503`, `rt_draining` becomes `1`), notifies active clients with
+  `bye{shutdown}` and close code `1012`, and waits up to `shutdown.grace_secs` (5 s) for
+  connections to close before exiting. Browsers reconnect through the load balancer to a
+  remaining instance and show "Live updates were interrupted" so changes missed while
+  disconnected are not lost silently. Presence entries from a crashed instance expire after
+  `presence.ttl_secs` (45 s by default).
 
 The following stay **per-instance**:
 

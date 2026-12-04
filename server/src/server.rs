@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -40,6 +41,7 @@ pub struct AppState {
     pub locks: Arc<Locks>,
     pub drafts: Arc<Drafts>,
     pub metrics: Option<PrometheusHandle>,
+    pub draining: Arc<AtomicBool>,
 }
 
 /// Latency histogram bucket boundaries (seconds): 0.5 ms to 5 s.
@@ -58,14 +60,16 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/ws", get(ws::handler))
         .route("/health", get(health))
+        .route("/readyz", get(readyz))
         .route("/metrics", get(metrics_page))
         .with_state(state)
 }
 
-/// Router for the optional `[metrics]` TCP listener: only `/health` and `/metrics` (not `/ws`).
+/// Router for the optional `[metrics]` TCP listener: only `/health`, `/readyz` and `/metrics` (not `/ws`).
 pub fn metrics_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/readyz", get(readyz))
         .route("/metrics", get(metrics_page))
         .with_state(state)
 }
@@ -89,6 +93,35 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
     (code, Json(body))
 }
 
+async fn readyz(State(app): State<AppState>) -> impl IntoResponse {
+    if app.draining.load(Ordering::Acquire) {
+        let body = serde_json::json!({
+            "ready": false,
+            "status": "draining",
+            "draining": true,
+            "connections": app.registry.len(),
+        });
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(body));
+    }
+    let valkey = matches!(
+        tokio::time::timeout(Duration::from_secs(1), app.store.ping()).await,
+        Ok(Ok(()))
+    );
+    let body = serde_json::json!({
+        "ready": valkey,
+        "status": if valkey { "ok" } else { "degraded" },
+        "valkey": valkey,
+        "draining": false,
+        "connections": app.registry.len(),
+    });
+    let code = if valkey {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (code, Json(body))
+}
+
 async fn metrics_page(State(app): State<AppState>) -> impl IntoResponse {
     match &app.metrics {
         Some(h) => (StatusCode::OK, h.render()),
@@ -103,24 +136,46 @@ pub struct Running {
     /// Bound address of the optional `[metrics]` HTTP listener (useful with port 0 in tests).
     pub metrics_addr: Option<SocketAddr>,
     pub registry: Arc<Registry>,
+    draining: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
     join: JoinHandle<anyhow::Result<()>>,
 }
 
 impl Running {
+    /// Marks the server as draining without closing the listeners yet: `/readyz` and
+    /// new `/ws` upgrades immediately answer `503 Service Unavailable` and `rt_draining`
+    /// becomes `1`.
+    pub fn begin_drain(&self) {
+        self.draining.store(true, Ordering::SeqCst);
+        metrics::gauge!("rt_draining").set(1.0);
+    }
+
+    /// Whether the server is currently draining.
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::Acquire)
+    }
+
     /// Graceful stop: clients receive `bye{shutdown}`, then the process may exit.
     pub async fn stop(self) -> anyhow::Result<()> {
+        self.begin_drain();
         let _ = self.stop.send(true);
         self.join.await.context("server task panicked")?
     }
 
     /// Runs until `signal` resolves (then stops gracefully) or the server fails.
     pub async fn run_until(self, signal: impl Future<Output = ()>) -> anyhow::Result<()> {
-        let Running { stop, mut join, .. } = self;
+        let Running {
+            draining,
+            stop,
+            mut join,
+            ..
+        } = self;
         tokio::select! {
             _ = signal => {}
             r = &mut join => return r.context("server task panicked")?,
         }
+        draining.store(true, Ordering::SeqCst);
+        metrics::gauge!("rt_draining").set(1.0);
         let _ = stop.send(true);
         join.await.context("server task panicked")?
     }
@@ -146,6 +201,8 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
     let hub = Hub::new(Arc::clone(&registry));
     let locks = Locks::new(store.clone(), Arc::clone(&hub), cfg.locks.ttl_secs);
     let drafts = Drafts::new(store.clone(), Arc::clone(&hub), cfg.drafts.ttl_secs);
+    let draining = Arc::new(AtomicBool::new(false));
+    metrics::gauge!("rt_draining").set(0.0);
     let state = AppState {
         cfg: Arc::clone(&cfg),
         store: store.clone(),
@@ -156,6 +213,7 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
         locks,
         drafts,
         metrics,
+        draining: Arc::clone(&draining),
     };
     let (stop_tx, stop_rx) = watch::channel(false);
 
@@ -215,9 +273,10 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
         None => None,
     };
     let metrics_addr = metrics_listener.as_ref().map(|(_, a)| *a);
+    let (drain_done_tx, drain_done_rx) = watch::channel(false);
     let metrics_join = metrics_listener.map(|(ml, _)| {
         let m_app = metrics_router(state.clone());
-        let mut m_stop = stop_rx.clone();
+        let mut m_stop = drain_done_rx.clone();
         tokio::spawn(async move {
             axum::serve(ml, m_app)
                 .with_graceful_shutdown(async move {
@@ -232,11 +291,16 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
     let grace = Duration::from_secs(cfg.shutdown.grace_secs);
     let shutdown = {
         let registry = Arc::clone(&registry);
+        let draining = Arc::clone(&draining);
         let mut stop = stop_rx.clone();
         async move {
             let _ = stop.changed().await;
+            draining.store(true, Ordering::SeqCst);
+            metrics::gauge!("rt_draining").set(1.0);
             info!(connections = registry.len(), "shutting down");
             registry.close_all(ByeReason::Shutdown);
+            drain(&registry, grace).await;
+            let _ = drain_done_tx.send(true);
         }
     };
 
@@ -246,12 +310,10 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
             let l = bind_tcp(*addr, cfg.limits.listen_backlog)?;
             let local = l.local_addr()?;
             info!(%local, "listening (tcp)");
-            let reg = Arc::clone(&registry);
             (
                 Some(local),
                 tokio::spawn(async move {
                     axum::serve(l, app).with_graceful_shutdown(shutdown).await?;
-                    drain(&reg, grace).await;
                     if let Some(mj) = metrics_join {
                         mj.await.context("metrics listener task panicked")??;
                     }
@@ -262,13 +324,11 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
         Listen::Unix { path, mode, group } => {
             let l = bind_unix(path, *mode, group.as_deref(), cfg.limits.listen_backlog)?;
             info!(path = %path.display(), "listening (unix)");
-            let reg = Arc::clone(&registry);
             let path = path.clone();
             (
                 None,
                 tokio::spawn(async move {
                     axum::serve(l, app).with_graceful_shutdown(shutdown).await?;
-                    drain(&reg, grace).await;
                     if let Some(mj) = metrics_join {
                         mj.await.context("metrics listener task panicked")??;
                     }
@@ -283,6 +343,7 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
         local_addr,
         metrics_addr,
         registry,
+        draining,
         stop: stop_tx,
         join,
     })
