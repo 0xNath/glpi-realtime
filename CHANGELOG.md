@@ -6,6 +6,18 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- List, shared drafts, and admin configuration UX improvements:
+  - List *Refresh* banner now preserves vertical scroll position in `sessionStorage` across
+    the reload and restores it once when the same list path reloads within 30 seconds.
+  - Shared drafts now register a `beforeunload` guard while local edits are still waiting
+    for the send debounce timer to flush (and never prompt once synced or idle); the writer
+    bar displays *Syncing…* / *Synchronisation…* during pending flushes and shows a discreet
+    handoff-request count alongside the status pill when colleagues request ownership.
+    Updated client translations (`fr`, `en`, `de_DE`, `es_ES`, `it_IT`, `pt_BR`).
+  - Admin configuration page (`front/config.php`) adds a zero-PII *Copy diagnostics* JSON
+    button, a *Send test notification* button (backed by `ajax/test_notification.php`,
+    publishing directly to the administrator's own WebSocket tabs via Valkey without
+    touching tickets), and a live text filter above the *Item types* checklist.
 - Ticket & list live UX improvements:
   - Floating jump pills on timelines: `.glpi-rt-jump-unread` jumps smoothly to the unread
     separator when it is outside the viewport (showing message count and `↓`/`↑` direction

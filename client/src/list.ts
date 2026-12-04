@@ -14,6 +14,9 @@ import { SEL } from "./glpi.ts";
 /** Rows a list page may follow at most (server: limits.max_watched_rooms). */
 export const MAX_ROWS = 200;
 export const MAX_AVATARS = 3;
+/** Session storage key and max age for preserving scroll position across a banner refresh. */
+export const SCROLL_STORAGE_KEY = "glpi-rt-list-scroll";
+export const SCROLL_MAX_AGE_MS = 30_000;
 
 const FORM_TYPES: Record<string, string> = { ticket: "Ticket", change: "Change", problem: "Problem" };
 
@@ -76,6 +79,7 @@ export class ListPresence {
   private readonly changed = new Set<string>();
   /** Changes may have been missed since the list was displayed (`resync`). */
   private stale = false;
+  private scrollRestored = false;
   private readonly reload: () => void;
 
   constructor(doc: Document, client: ListClient, grant: (items: string[]) => Promise<string[]>, lang: string, reload?: () => void) {
@@ -121,7 +125,15 @@ export class ListPresence {
         "div",
         { class: "glpi-rt-list-changed alert alert-info", role: "status" },
         h("span", { class: "glpi-rt-list-changed-text" }),
-        h("button", { type: "button", class: "btn btn-sm btn-primary", text: t.refresh, onclick: () => this.reload() }),
+        h("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          text: t.refresh,
+          onclick: () => {
+            this.saveScroll();
+            this.reload();
+          },
+        }),
       );
       (table.closest(SEL.resultsWrapper) ?? table).before(el);
     }
@@ -143,7 +155,56 @@ export class ListPresence {
     return out;
   }
 
+  private saveScroll(): void {
+    const win = this.doc.defaultView;
+    if (!win) return;
+    try {
+      const storage = win.sessionStorage;
+      if (!storage) return;
+      const path = (win.location?.pathname ?? "") + (win.location?.search ?? "");
+      const y = typeof win.scrollY === "number" && Number.isFinite(win.scrollY) && win.scrollY >= 0 ? win.scrollY : 0;
+      storage.setItem(SCROLL_STORAGE_KEY, JSON.stringify({ path, y, at: Date.now() }));
+    } catch {
+      /* ignore unavailable storage */
+    }
+  }
+
+  private restoreScroll(): void {
+    const win = this.doc.defaultView;
+    if (!win) return;
+    try {
+      const storage = win.sessionStorage;
+      if (!storage) return;
+      const raw = storage.getItem(SCROLL_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { path?: unknown; y?: unknown; at?: unknown } | null;
+      const path = (win.location?.pathname ?? "") + (win.location?.search ?? "");
+      const age = typeof parsed?.at === "number" && Number.isFinite(parsed.at) ? Date.now() - parsed.at : Infinity;
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        parsed.path === path &&
+        age >= -5_000 &&
+        age <= SCROLL_MAX_AGE_MS &&
+        typeof parsed.y === "number" &&
+        Number.isFinite(parsed.y) &&
+        parsed.y >= 0
+      ) {
+        storage.removeItem(SCROLL_STORAGE_KEY);
+        if (typeof win.scrollTo === "function") win.scrollTo(0, parsed.y);
+      } else if (age > SCROLL_MAX_AGE_MS) {
+        storage.removeItem(SCROLL_STORAGE_KEY);
+      }
+    } catch {
+      /* ignore malformed or unavailable storage */
+    }
+  }
+
   private async follow(): Promise<void> {
+    if (!this.scrollRestored) {
+      this.scrollRestored = true;
+      this.restoreScroll();
+    }
     const rows = this.rows();
     const keys = [...rows.keys()].sort().join(",");
     if (keys === this.keys) {

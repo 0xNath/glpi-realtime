@@ -10,7 +10,10 @@
     "statusShared": "Bozza condivisa in diretta",
     "statusSharedHint": "I colleghi possono seguire questa bozza in tempo reale; viene conservata se ricarichi la pagina.",
     "statusLocal": "Bozza salvata localmente",
-    "statusLocalHint": "Salvata solo in questo browser; potrà essere ripristinata se ricarichi la pagina."
+    "statusLocalHint": "Salvata solo in questo browser; potrà essere ripristinata se ricarichi la pagina.",
+    "syncing": "Sincronizzazione…",
+    "requestersOne": "1 richiesta di subentro",
+    "requestersMany": "{0} richieste di subentro"
   },
   "drafts.kinds": {
     "followup": "followup",

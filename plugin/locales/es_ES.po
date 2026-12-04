@@ -55,7 +55,7 @@ msgstr "%s llega a glpi-realtime (HTTP %d)."
 msgid "%s, database %d."
 msgstr "%s, base de datos %d."
 
-#: front/config.php:203
+#: front/config.php:209
 msgid ""
 "/ws is answered by GLPI itself (HTTP 404): the web server does not forward "
 "it."
@@ -79,7 +79,7 @@ msgstr ""
 "Añada \"%s\" a [security] allowed_origins en config.toml y reinicie el "
 "servidor."
 
-#: front/config.php:204 src/HealthProbe.php:72
+#: front/config.php:210 src/HealthProbe.php:72
 msgid ""
 "Add the /ws location to the GLPI vhost (docs/install.md, \"Web server\": "
 "nginx location or Apache ProxyPass), then reload the web server."
@@ -87,7 +87,7 @@ msgstr ""
 "Añada la ubicación /ws al vhost de GLPI (docs/install.md, \"Web server\": "
 "location de nginx o ProxyPass de Apache) y recargue el servidor web."
 
-#: front/config.php:134
+#: front/config.php:140
 msgid ""
 "Advisory field lock while editing, plus server-side conflict protection."
 msgstr ""
@@ -96,7 +96,7 @@ msgstr ""
 msgid "Allowed origin"
 msgstr "Origen permitido"
 
-#: front/config.php:130
+#: front/config.php:136
 msgid "Avatars on items and active viewers on lists."
 msgstr ""
 
@@ -137,7 +137,7 @@ msgstr ""
 msgid "Cannot try without the PHP redis extension."
 msgstr "No se puede probar sin la extensión PHP redis."
 
-#: front/config.php:77
+#: front/config.php:78
 msgid "Check again"
 msgstr "Comprobar de nuevo"
 
@@ -184,11 +184,11 @@ msgstr ""
 "context=plugin:realtime valkey_password ...) frente al usuario ACL de "
 "valkey.conf."
 
-#: front/config.php:96
+#: front/config.php:101
 msgid "Checking…"
 msgstr "Comprobando…"
 
-#: front/config.php:209
+#: front/config.php:215
 #, php-format
 msgid "Connected and authenticated as %s."
 msgstr "Conectado y autenticado como %s."
@@ -197,12 +197,24 @@ msgstr "Conectado y autenticado como %s."
 msgid "Cookie name: letters, digits, _ and - only."
 msgstr "Nombre de la cookie: solo letras, dígitos, _ y -."
 
+#: front/config.php:220
+msgid "Copied"
+msgstr ""
+
+#: front/config.php:79 front/config.php:219
+msgid "Copy diagnostics"
+msgstr ""
+
+#: front/config.php:222
+msgid "Could not send test notification."
+msgstr ""
+
 #: src/EntityTab.php:71
 #, php-format
 msgid "Currently: %s"
 msgstr "Actualmente: %s"
 
-#: front/config.php:187
+#: front/config.php:193
 msgid ""
 "Delete shared drafts untouched for this many minutes via the \"draftpurge\" "
 "automatic action (5 to 43200, default 1440 = 24 hours). Set to 0 to disable "
@@ -213,7 +225,7 @@ msgstr ""
 msgid "Do not request GLPI's URL (web server checks)"
 msgstr "No consultar la URL de GLPI (comprobaciones del servidor web)"
 
-#: front/config.php:185
+#: front/config.php:191
 msgid "Draft expiration (minutes)"
 msgstr ""
 
@@ -227,7 +239,7 @@ msgstr ""
 msgid "Each user's choice (their preference)"
 msgstr "Elección de cada usuario (su preferencia)"
 
-#: front/config.php:167
+#: front/config.php:173
 msgid "Empty without ACL user."
 msgstr "Vacío si no hay usuario ACL."
 
@@ -241,7 +253,7 @@ msgstr ""
 "Actívela en Configuración > Acciones automáticas (\"slaalert\") para "
 "avisarles."
 
-#: front/config.php:150
+#: front/config.php:156
 msgid ""
 "Enable or disable individual modules for all users. Changes take effect on "
 "the next page load."
@@ -276,7 +288,7 @@ msgstr "Error"
 msgid "Everything the real-time layer needs is available."
 msgstr "Todo lo que necesita la capa en tiempo real está disponible."
 
-#: front/config.php:149
+#: front/config.php:155
 msgid "Features"
 msgstr ""
 
@@ -285,7 +297,11 @@ msgstr ""
 msgid "Files are revalidated every %d s."
 msgstr "Los archivos se revalidan cada %d s."
 
-#: front/config.php:142
+#: front/config.php:121
+msgid "Filter item types…"
+msgstr ""
+
+#: front/config.php:148
 msgid ""
 "Follow and take over answer drafts in progress (requires Live timeline)."
 msgstr ""
@@ -369,7 +385,7 @@ msgstr ""
 msgid "HTTPS"
 msgstr "HTTPS"
 
-#: front/config.php:211
+#: front/config.php:217
 msgid ""
 "If the line above is OK: the web server does not pass the upgrade (nginx: "
 "proxy_http_version 1.1 and the Upgrade/Connection headers; Apache: "
@@ -383,7 +399,7 @@ msgstr ""
 "sesión (consulte las comprobaciones \"Origen permitido\" y \"Nombre de la "
 "cookie de sesión\", y journalctl -u glpi-realtime)."
 
-#: front/config.php:146
+#: front/config.php:152
 msgid ""
 "In-app notification bell, inbox page, desktop alerts, and self-service "
 "toasts."
@@ -424,11 +440,11 @@ msgstr "Instancias: %d, conexiones: %d."
 msgid "Instant logout"
 msgstr "Cierre de sesión instantáneo"
 
-#: front/config.php:114 src/HealthValkey.php:262
+#: front/config.php:119 src/HealthValkey.php:262
 msgid "Item types"
 msgstr "Tipos de elementos"
 
-#: front/config.php:176
+#: front/config.php:182
 msgid "Key prefix"
 msgstr "Prefijo de clave"
 
@@ -466,11 +482,11 @@ msgstr ""
 "Última ejecución: %s; ejecutada por las páginas de GLPI (modo GLPI): solo "
 "mientras alguien navega por GLPI."
 
-#: front/config.php:137
+#: front/config.php:143
 msgid "Live timeline and unread markers"
 msgstr ""
 
-#: front/config.php:138
+#: front/config.php:144
 msgid ""
 "Live updates, typing indicators, one-solution guard, and unread markers."
 msgstr ""
@@ -494,7 +510,7 @@ msgstr "Faltan: %s."
 msgid "Mode"
 msgstr "Modo"
 
-#: front/config.php:100 src/Console/CheckCommand.php:89
+#: front/config.php:105 src/Console/CheckCommand.php:89
 #, php-format
 msgid "More on each problem: %s."
 msgstr "Más información sobre cada problema: %s."
@@ -517,7 +533,7 @@ msgstr ""
 msgid "No answer from %s: %s"
 msgstr "Sin respuesta de %s: %s"
 
-#: front/config.php:212
+#: front/config.php:218
 msgid "No answer within 5 s."
 msgstr "Sin respuesta en 5 s."
 
@@ -543,11 +559,11 @@ msgstr ""
 msgid "Not loaded by the PHP that runs GLPI (%s)."
 msgstr "No cargada por el PHP que ejecuta GLPI (%s)."
 
-#: front/config.php:172
+#: front/config.php:178
 msgid "Not set. Stored encrypted by GLPI."
 msgstr "No configurada. GLPI la almacena cifrada."
 
-#: front/config.php:145
+#: front/config.php:151
 msgid "Notification bell and toasts"
 msgstr ""
 
@@ -598,7 +614,7 @@ msgstr "Plugin %s, servidor %s."
 msgid "Plugin tables"
 msgstr "Tablas del plugin"
 
-#: front/config.php:129
+#: front/config.php:135
 msgid "Presence"
 msgstr ""
 
@@ -661,7 +677,7 @@ msgstr ""
 "Elimine allowed_itemtypes de [security] en config.toml (el servidor seguirá "
 "entonces la lista de GLPI), o añádalos allí; después reinicie el servidor."
 
-#: front/config.php:173
+#: front/config.php:179
 msgid "Remove the password"
 msgstr "Eliminar la contraseña"
 
@@ -680,9 +696,13 @@ msgstr ""
 "plugin:install --force realtime y después bin/console plugin:activate "
 "realtime (como el usuario que ejecuta GLPI)."
 
-#: front/config.php:193
+#: front/config.php:199
 msgid "Save"
 msgstr "Guardar"
+
+#: front/config.php:80
+msgid "Send test notification"
+msgstr ""
 
 #: src/Health.php:178
 msgid ""
@@ -696,7 +716,7 @@ msgstr ""
 msgid "Server version"
 msgstr "Versión del servidor"
 
-#: front/config.php:177 src/HealthValkey.php:215
+#: front/config.php:183 src/HealthValkey.php:215
 msgid "Session cookie name"
 msgstr "Nombre de la cookie de sesión"
 
@@ -716,7 +736,7 @@ msgstr ""
 "Configure \"notify-keyspace-events Kgx\" en valkey.conf (o CONFIG SET notify-"
 "keyspace-events Kgx) y reinicie Valkey."
 
-#: front/config.php:171
+#: front/config.php:177
 msgid "Set (stored encrypted by GLPI). Leave empty to keep it."
 msgstr ""
 "Configurada (almacenada cifrada por GLPI). Déjela vacía para conservarla."
@@ -735,7 +755,7 @@ msgstr ""
 "Configure su modo a CLI en Configuración > Acciones automáticas, con una "
 "tarea cron del sistema que ejecute \"php front/cron.php\" cada minuto."
 
-#: front/config.php:112
+#: front/config.php:117
 msgid "Settings"
 msgstr "Ajustes"
 
@@ -743,7 +763,7 @@ msgstr "Ajustes"
 msgid "Settings saved. The checks below use them."
 msgstr "Ajustes guardados. Las comprobaciones siguientes los utilizan."
 
-#: front/config.php:141 front/config.php:181
+#: front/config.php:147 front/config.php:187
 msgid "Shared drafts"
 msgstr ""
 
@@ -759,7 +779,7 @@ msgstr "Lectura compartida guardada."
 msgid "Shared: what a technician reads is read for the others"
 msgstr "Compartida: lo que lee un técnico queda leído para los demás"
 
-#: front/config.php:133
+#: front/config.php:139
 msgid "Single editor and concurrency guard"
 msgstr ""
 
@@ -774,7 +794,7 @@ msgstr ""
 "por qué se detuvo). Su config.toml debe usar el mismo Valkey que GLPI: "
 "[valkey] url, db = %d, key_prefix = \"%s\"."
 
-#: front/config.php:206 src/HealthProbe.php:75
+#: front/config.php:212 src/HealthProbe.php:75
 msgid ""
 "Start the server (systemctl status glpi-realtime). With a unix socket, the "
 "web server's user must be in the socket's group: [listen] group in "
@@ -784,7 +804,11 @@ msgstr ""
 "usuario del servidor web debe pertenecer al grupo del socket: [listen] group "
 "en config.toml y SupplementaryGroups del servicio."
 
-#: front/config.php:210
+#: front/config.php:221
+msgid "Test notification sent."
+msgstr ""
+
+#: front/config.php:216
 #, php-format
 msgid ""
 "The WebSocket was refused or closed before the server greeted it (close code "
@@ -819,7 +843,7 @@ msgid "The real-time layer works, with limitations: see the warnings."
 msgstr ""
 "La capa en tiempo real funciona, con limitaciones: consulte las advertencias."
 
-#: front/config.php:202
+#: front/config.php:208
 #, php-format
 msgid "The request reached glpi-realtime (HTTP %s)."
 msgstr "La petición llegó a glpi-realtime (HTTP %s)."
@@ -877,16 +901,16 @@ msgstr ""
 "al grupo del socket (valkey o redis, consulte \"unixsocketperm\" en "
 "valkey.conf) y reinicie PHP."
 
-#: front/config.php:205 src/HealthProbe.php:75
+#: front/config.php:211 src/HealthProbe.php:75
 #, php-format
 msgid "The web server cannot reach glpi-realtime (HTTP %s)."
 msgstr "El servidor web no puede alcanzar glpi-realtime (HTTP %s)."
 
-#: front/config.php:178
+#: front/config.php:184
 msgid "The web server's location to the server (/ws)."
 msgstr "La ubicación del servidor web hacia el servidor (/ws)."
 
-#: front/config.php:163
+#: front/config.php:169
 msgid ""
 "These must match the server's config.toml: Valkey (url, db), key prefix, "
 "cookie name; the WebSocket path is the web server's location."
@@ -908,7 +932,7 @@ msgstr ""
 msgid "This setting cannot be saved for this entity."
 msgstr "Este ajuste no se puede guardar para esta entidad."
 
-#: front/config.php:115
+#: front/config.php:120
 msgid ""
 "Tickets, changes and problems get every feature; other items get presence "
 "(on the item and on the lists) and a single editor of their form. The server "
@@ -932,12 +956,12 @@ msgstr "Respuesta inesperada de %s: HTTP %d."
 msgid "Unexpected answer: HTTP %d."
 msgstr "Respuesta inesperada: HTTP %d."
 
-#: front/config.php:207
+#: front/config.php:213
 #, php-format
 msgid "Unexpected answer: HTTP %s."
 msgstr "Respuesta inesperada: HTTP %s."
 
-#: front/config.php:165
+#: front/config.php:171
 msgid "Unix socket path, or host[:port]."
 msgstr "Ruta del socket unix o host[:puerto]."
 
@@ -963,11 +987,11 @@ msgstr ""
 "Use el mismo nombre: [security] cookie_name en config.toml y el ajuste "
 "cookie_name del plugin."
 
-#: front/config.php:40 front/config.php:165 src/Console/CheckCommand.php:59
+#: front/config.php:40 front/config.php:171 src/Console/CheckCommand.php:59
 msgid "Valkey"
 msgstr "Valkey"
 
-#: front/config.php:162
+#: front/config.php:168
 msgid "Valkey and server"
 msgstr "Valkey y servidor"
 
@@ -975,7 +999,7 @@ msgstr "Valkey y servidor"
 msgid "Valkey connection"
 msgstr "Conexión a Valkey"
 
-#: front/config.php:166
+#: front/config.php:172
 msgid "Valkey database"
 msgstr "Base de datos Valkey"
 
@@ -983,7 +1007,11 @@ msgstr "Base de datos Valkey"
 msgid "Valkey database: a number from 0 to 15."
 msgstr "Base de datos Valkey: un número de 0 a 15."
 
-#: front/config.php:168
+#: ajax/test_notification.php:30
+msgid "Valkey is unreachable."
+msgstr ""
+
+#: front/config.php:174
 msgid "Valkey password"
 msgstr "Contraseña de Valkey"
 
@@ -1003,7 +1031,7 @@ msgstr ""
 "Valkey requiere una contraseña: configure valkey_username y valkey_password "
 "(bin/console config:set --context=plugin:realtime valkey_password ...)."
 
-#: front/config.php:167
+#: front/config.php:173
 msgid "Valkey user (ACL)"
 msgstr "Usuario de Valkey (ACL)"
 
@@ -1050,19 +1078,19 @@ msgstr "Advertencia"
 msgid "Web server"
 msgstr "Servidor web"
 
-#: front/config.php:94
+#: front/config.php:99
 msgid "Web server and browser"
 msgstr "Servidor web y navegador"
 
-#: front/config.php:201 src/HealthProbe.php:61
+#: front/config.php:207 src/HealthProbe.php:61
 msgid "Web server forwards /ws"
 msgstr "El servidor web reenvía /ws"
 
-#: front/config.php:208
+#: front/config.php:214
 msgid "WebSocket from this browser"
 msgstr "WebSocket desde este navegador"
 
-#: front/config.php:178
+#: front/config.php:184
 msgid "WebSocket path"
 msgstr "Ruta WebSocket"
 
@@ -1106,19 +1134,19 @@ msgstr ""
 "Su token ya no está en Valkey (Valkey se reinició, u otra base de datos/"
 "prefijo)."
 
-#: front/config.php:177
+#: front/config.php:183
 msgid "[security] cookie_name in config.toml."
 msgstr "[security] cookie_name en config.toml."
 
-#: front/config.php:166
+#: front/config.php:172
 msgid "[valkey] db in config.toml."
 msgstr "[valkey] db en config.toml."
 
-#: front/config.php:176
+#: front/config.php:182
 msgid "[valkey] key_prefix in config.toml."
 msgstr "[valkey] key_prefix en config.toml."
 
-#: front/config.php:122
+#: front/config.php:128
 msgid "all features"
 msgstr "todas las funciones"
 
@@ -1168,6 +1196,6 @@ msgstr "presencia en listas"
 msgid "public/realtime.js is missing."
 msgstr "falta public/realtime.js."
 
-#: front/config.php:101
+#: front/config.php:106
 msgid "troubleshooting guide"
 msgstr "guía de solución de problemas"

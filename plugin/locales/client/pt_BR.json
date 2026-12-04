@@ -10,7 +10,10 @@
     "statusShared": "Rascunho compartilhado ao vivo",
     "statusSharedHint": "Seus colegas podem acompanhar este rascunho em tempo real; ele é preservado se você recarregar a página.",
     "statusLocal": "Rascunho salvo localmente",
-    "statusLocalHint": "Salvo apenas neste navegador; poderá ser restaurado se você recarregar a página."
+    "statusLocalHint": "Salvo apenas neste navegador; poderá ser restaurado se você recarregar a página.",
+    "syncing": "Sincronizando…",
+    "requestersOne": "1 solicitação de repasse",
+    "requestersMany": "{0} solicitações de repasse"
   },
   "drafts.kinds": {
     "followup": "acompanhamento",

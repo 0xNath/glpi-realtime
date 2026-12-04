@@ -10,7 +10,10 @@
     "statusShared": "Live geteilter Entwurf",
     "statusSharedHint": "Kollegen können diesen Entwurf live verfolgen; er bleibt beim Neuladen der Seite erhalten.",
     "statusLocal": "Entwurf lokal gespeichert",
-    "statusLocalHint": "Nur in diesem Browser gespeichert; er kann beim Neuladen der Seite wiederhergestellt werden."
+    "statusLocalHint": "Nur in diesem Browser gespeichert; er kann beim Neuladen der Seite wiederhergestellt werden.",
+    "syncing": "Synchronisierung…",
+    "requestersOne": "1 Übernahmeanfrage",
+    "requestersMany": "{0} Übernahmeanfragen"
   },
   "drafts.kinds": {
     "followup": "Nachverfolgung",

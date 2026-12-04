@@ -72,9 +72,14 @@ echo '<style>#glpi-rt-health .glpi-rt-badge-ok{background:#1a7f37;color:#fff}'
     // Same columns in every section.
     . '#glpi-rt-health table{table-layout:fixed}#glpi-rt-health td:nth-child(1){width:7rem}#glpi-rt-health td:nth-child(2){width:30%}</style>';
 echo '<div class="container-xl my-3" id="glpi-rt-health">';
-echo '<div class="d-flex align-items-center gap-2 mb-3"><i class="ti ti-activity-heartbeat fs-1" aria-hidden="true"></i>';
+echo '<div class="d-flex flex-wrap align-items-center gap-2 mb-3"><i class="ti ti-activity-heartbeat fs-1" aria-hidden="true"></i>';
 echo '<h1 class="h2 mb-0">' . htmlescape(sprintf(__('Realtime %s: health checks', 'realtime'), PLUGIN_REALTIME_VERSION)) . '</h1>';
-echo '<a class="btn btn-outline-secondary ms-auto" href="' . htmlescape($CFG_GLPI['root_doc'] . '/plugins/realtime/front/config.php') . '"><i class="ti ti-refresh me-1" aria-hidden="true"></i>' . htmlescape(__('Check again', 'realtime')) . '</a></div>';
+echo '<div class="ms-auto d-flex flex-wrap gap-2">';
+echo '<a class="btn btn-outline-secondary" href="' . htmlescape($CFG_GLPI['root_doc'] . '/plugins/realtime/front/config.php') . '"><i class="ti ti-refresh me-1" aria-hidden="true"></i>' . htmlescape(__('Check again', 'realtime')) . '</a>';
+echo '<button type="button" class="btn btn-outline-secondary" id="glpi-rt-copy-diag"><i class="ti ti-clipboard-copy me-1" aria-hidden="true"></i><span class="glpi-rt-btn-label">' . htmlescape(__('Copy diagnostics', 'realtime')) . '</span></button>';
+echo '<button type="button" class="btn btn-outline-primary" id="glpi-rt-test-notif"><i class="ti ti-bell-ringing me-1" aria-hidden="true"></i>' . htmlescape(__('Send test notification', 'realtime')) . '</button>';
+echo '</div></div>';
+echo '<div id="glpi-rt-action-status" class="alert d-none" role="status" aria-live="polite"></div>';
 echo '<div class="alert alert-' . ['ok' => 'success', 'warning' => 'warning', 'error' => 'danger'][$worst] . '">' . htmlescape($summary) . '</div>';
 
 foreach ($groups as $g => $title) {
@@ -113,7 +118,8 @@ echo '<div class="card-header"><h2 class="card-title h3 mb-0">' . htmlescape(__(
 
 echo '<fieldset class="mb-4"><legend class="h4">' . htmlescape(__('Item types', 'realtime')) . '</legend>';
 echo '<p class="form-hint">' . htmlescape(__('Tickets, changes and problems get every feature; other items get presence (on the item and on the lists) and a single editor of their form. The server follows this list.', 'realtime')) . '</p>';
-echo '<div class="row">';
+echo '<input type="search" class="form-control form-control-sm mb-2" id="glpi-rt-type-filter" style="max-width: 22rem" placeholder="' . htmlescape(__('Filter item types…', 'realtime')) . '" aria-label="' . htmlescape(__('Filter item types…', 'realtime')) . '">';
+echo '<div class="row" id="glpi-rt-type-list">';
 foreach (SettingsForm::candidates() as $class => $label) {
     $id = 'glpi-rt-type-' . md5($class);
     echo '<div class="col-12 col-sm-6 col-lg-4"><label class="form-check" for="' . $id . '">'
@@ -210,10 +216,16 @@ $t = [
     'wsFail'      => __('The WebSocket was refused or closed before the server greeted it (close code %s).', 'realtime'),
     'wsFailFix'   => __('If the line above is OK: the web server does not pass the upgrade (nginx: proxy_http_version 1.1 and the Upgrade/Connection headers; Apache: upgrade=websocket), or the server refused this origin or session (see the "Allowed origin" and "Session cookie name" checks, and journalctl -u glpi-realtime).', 'realtime'),
     'wsTimeout'   => __('No answer within 5 s.', 'realtime'),
+    'copyDiag'    => __('Copy diagnostics', 'realtime'),
+    'copied'      => __('Copied', 'realtime'),
+    'testNotifOk' => __('Test notification sent.', 'realtime'),
+    'testNotifErr' => __('Could not send test notification.', 'realtime'),
 ];
 $wsPath = Settings::get('ws_path');
+$testNotifUrl = $CFG_GLPI['root_doc'] . '/plugins/realtime/ajax/test_notification.php';
+$glpiVersion = defined('GLPI_VERSION') ? (string) constant('GLPI_VERSION') : '';
 echo Html::scriptBlock('(function () {
-  const t = ' . json_encode($t) . ';
+  const t = ' . json_encode($t, JSON_HEX_TAG) . ';
   const body = document.getElementById("glpi-rt-browser-checks");
   const rows = [];
   const row = (status, label, detail, fix) => {
@@ -227,7 +239,7 @@ echo Html::scriptBlock('(function () {
     rows.push(tr); body.replaceChildren(...rows);
   };
   const fmt = (s, v) => s.replace("%s", v);
-  const path = ' . json_encode($wsPath) . ';
+  const path = ' . json_encode($wsPath, JSON_HEX_TAG) . ';
   (async () => {
     try {
       const resp = await fetch(path, { credentials: "same-origin", cache: "no-store" });
@@ -250,6 +262,105 @@ echo Html::scriptBlock('(function () {
     ws.onclose = (ev) => finish("error", fmt(t.wsFail, ev.code), t.wsFailFix);
     setTimeout(() => finish("error", t.wsTimeout, t.wsFailFix), 5000);
   })();
+
+  const copyBtn = document.getElementById("glpi-rt-copy-diag");
+  if (copyBtn) {
+    const pluginVersion = ' . json_encode(PLUGIN_REALTIME_VERSION, JSON_HEX_TAG) . ';
+    const glpiVersion = ' . json_encode($glpiVersion, JSON_HEX_TAG) . ';
+    let resetTimer = null;
+    const copyText = async (text) => {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+      }
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) {}
+      ta.remove();
+      return ok;
+    };
+    copyBtn.addEventListener("click", async () => {
+      const checks = [];
+      document.querySelectorAll("#glpi-rt-health .card tbody tr").forEach((tr) => {
+        const tds = tr.querySelectorAll("td");
+        if (tds.length < 3) return;
+        const badge = tds[0].querySelector(".badge");
+        checks.push({
+          id: tr.getAttribute("data-check") || null,
+          status: (badge ? badge.textContent : tds[0].textContent || "").trim(),
+          label: (tds[1].textContent || "").trim(),
+          detail: (tds[2].textContent || "").trim(),
+        });
+      });
+      const diag = window.__glpiRealtimeDiagnostics && typeof window.__glpiRealtimeDiagnostics.snapshot === "function"
+        ? window.__glpiRealtimeDiagnostics.snapshot()
+        : null;
+      const report = {
+        plugin_version: pluginVersion,
+        glpi_version: glpiVersion,
+        checks: checks,
+        client_diagnostics: diag,
+      };
+      const ok = await copyText(JSON.stringify(report, null, 2));
+      if (ok) {
+        const lbl = copyBtn.querySelector(".glpi-rt-btn-label");
+        if (lbl) lbl.textContent = t.copied;
+        if (resetTimer) clearTimeout(resetTimer);
+        resetTimer = setTimeout(() => { if (lbl) lbl.textContent = t.copyDiag; }, 2000);
+      }
+    });
+  }
+
+  const testBtn = document.getElementById("glpi-rt-test-notif");
+  const actionStatus = document.getElementById("glpi-rt-action-status");
+  if (testBtn) {
+    const testUrl = ' . json_encode($testNotifUrl, JSON_HEX_TAG) . ';
+    const showStatus = (ok, msg) => {
+      if (!actionStatus) return;
+      actionStatus.className = "alert alert-" + (ok ? "success" : "danger");
+      actionStatus.textContent = msg;
+    };
+    testBtn.addEventListener("click", async () => {
+      testBtn.disabled = true;
+      try {
+        const csrf = document.querySelector("meta[property=\"glpi:csrf_token\"]");
+        const headers = { "X-Requested-With": "XMLHttpRequest" };
+        if (csrf && csrf.getAttribute("content")) headers["X-Glpi-Csrf-Token"] = csrf.getAttribute("content");
+        const resp = await fetch(testUrl, { method: "POST", credentials: "same-origin", headers: headers });
+        const data = await resp.json().catch(() => null);
+        if (resp.ok && data && data.ok) {
+          showStatus(true, t.testNotifOk);
+        } else {
+          showStatus(false, (data && data.error) || t.testNotifErr);
+        }
+      } catch (e) {
+        showStatus(false, t.testNotifErr);
+      } finally {
+        testBtn.disabled = false;
+      }
+    });
+  }
+
+  const typeFilter = document.getElementById("glpi-rt-type-filter");
+  const typeList = document.getElementById("glpi-rt-type-list");
+  if (typeFilter && typeList) {
+    const cols = Array.from(typeList.querySelectorAll(".col-12.col-sm-6.col-lg-4"));
+    typeFilter.addEventListener("input", () => {
+      const q = typeFilter.value.trim().toLowerCase();
+      cols.forEach((col) => {
+        if (!q) { col.hidden = false; return; }
+        const lbl = (col.querySelector(".form-check-label") || col).textContent || "";
+        const inp = col.querySelector("input[type=\"checkbox\"]");
+        const cls = inp ? inp.value : "";
+        col.hidden = !lbl.toLowerCase().includes(q) && !cls.toLowerCase().includes(q);
+      });
+    });
+  }
 })();');
 
 Html::footer();
