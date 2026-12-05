@@ -350,3 +350,34 @@ test("soundKind distinguishes urgent (SLA / priority >= 5), mention, and default
     "urgent outranks mention",
   );
 });
+
+test("filterByAlertLevel separates bell reception from sound/desktop alert thresholds", async () => {
+  const { filterByAlertLevel } = await import("../src/inbox.ts");
+  const objs: InboxList["objects"] = {
+    "Ticket:1": { type: "Ticket", id: 1, title: "Normal team", url: "/t/1", status: 2, priority: 3 },
+    "Ticket:2": { type: "Ticket", id: 2, title: "High team", url: "/t/2", status: 2, priority: 4 },
+    "Ticket:3": { type: "Ticket", id: 3, title: "Very high", url: "/t/3", status: 2, priority: 5 },
+    "Ticket:4": { type: "Ticket", id: 4, title: "Mine normal", url: "/t/4", status: 2, priority: 3 },
+  };
+  const items = [
+    item({ id: 1, key: "Ticket:1", queue: "team", event: "commented" }),
+    item({ id: 2, key: "Ticket:2", queue: "team", event: "commented" }),
+    item({ id: 3, key: "Ticket:3", queue: "team", event: "commented" }),
+    item({ id: 4, key: "Ticket:4", queue: "mine", event: "commented" }),
+    item({ id: 5, key: "Ticket:1", queue: "team", event: "mentioned" }),
+    item({ id: 6, key: "Ticket:1", queue: "team", event: "validation_asked" }),
+    item({ id: 7, key: "Ticket:1", queue: "team", event: "ttr_soon" }),
+  ];
+
+  assert.equal(filterByAlertLevel(items, objs, { ...prefs, alert_level: "all" }).length, 7);
+  assert.deepEqual(
+    filterByAlertLevel(items, objs, { ...prefs, alert_level: "important" }).map((i) => i.id),
+    [2, 3, 4, 5, 6, 7],
+    "important keeps priority >= 4, mine, mentions, approvals, SLA; drops normal team followup",
+  );
+  assert.deepEqual(
+    filterByAlertLevel(items, objs, { ...prefs, alert_level: "urgent" }).map((i) => i.id),
+    [3, 5, 7],
+    "urgent keeps only priority >= 5, mentions, and SLA",
+  );
+});

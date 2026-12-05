@@ -10,6 +10,7 @@ export type { SoundKind };
 export type Queue = "new" | "mine" | "team" | "observed" | "requested" | "other" | "resolved" | "closed";
 export type Tab = "all" | Queue | "ended";
 export type ActorRole = "observer" | "requester";
+export type AlertLevel = "all" | "important" | "urgent";
 
 export interface InboxItem {
   /** 0 for unassigned tickets offered to technicians (no row yet). */
@@ -197,6 +198,8 @@ export const LABELS = register("inbox", {
       receiveHelp: "« Me concernant » couvre les éléments où vous êtes attribué, observateur ou demandeur directement ; « Mes groupes » couvre ceux via un de vos groupes.",
       direct: "Me concernant",
       group: "Mes groupes",
+      groupAssigned: "Suivre les éléments de mes groupes même après attribution à un technicien",
+      groupAssignedHelp: "Décoché, les membres du groupe ne sont prévenus que jusqu'à ce qu'un technicien prenne le ticket en charge.",
       types: { ticket: "Tickets", change: "Changements", problem: "Problèmes", projecttask: "Tâches de projet" } as Record<string, string>,
       others: "Activité des tickets, changements et problèmes que je peux voir (onglet Autres)",
       mentions: "Quand on me mentionne (@)",
@@ -204,6 +207,13 @@ export const LABELS = register("inbox", {
       shared: "Lecture partagée",
       sharedHelp: "Ce que vous lisez est marqué comme lu pour les autres techniciens en lecture partagée, et inversement (là où l'entité laisse le choix).",
       sound: "Son",
+      alertLevel: "Seuil d'alerte (son et bureau)",
+      alertLevelHelp: "Toutes les notifications restent dans la cloche ; seul le déclenchement du son et des notifications du bureau est filtré.",
+      alertLevels: {
+        all: "Toutes les files activées",
+        important: "Important uniquement (mes tickets, mentions, validations, SLA, priorité ≥ Haute)",
+        urgent: "Urgent uniquement (mentions, SLA, priorité ≥ Très haute)",
+      } as Record<string, string>,
       soundTest: "Tester",
       soundTestHint: "Jouer le son de notification",
       soundVolume: "Volume",
@@ -350,6 +360,8 @@ export const LABELS = register("inbox", {
       receiveHelp: "\"Concerning me\" covers items where you are assigned, observer, or requester directly; \"My groups\" covers those via one of your groups.",
       direct: "Concerning me",
       group: "My groups",
+      groupAssigned: "Follow group items even after a technician is assigned",
+      groupAssignedHelp: "When unchecked, group members are only notified until an individual technician takes the ticket.",
       types: { ticket: "Tickets", change: "Changes", problem: "Problems", projecttask: "Project tasks" } as Record<string, string>,
       others: "Activity on tickets, changes and problems I can see (Others tab)",
       mentions: "When I am mentioned (@)",
@@ -357,6 +369,13 @@ export const LABELS = register("inbox", {
       shared: "Shared reading",
       sharedHelp: "What you read is marked as read for other technicians using shared reading, and vice versa (where the entity leaves the choice).",
       sound: "Sound",
+      alertLevel: "Alert threshold (sound & desktop)",
+      alertLevelHelp: "Every notification still appears in the bell; only sound and desktop alerts are filtered.",
+      alertLevels: {
+        all: "All enabled queues",
+        important: "Important only (assigned to me, mentions, approvals, SLA, priority ≥ High)",
+        urgent: "Urgent only (mentions, SLA, priority ≥ Very high)",
+      } as Record<string, string>,
       soundTest: "Test sound",
       soundTestHint: "Play the notification sound",
       soundVolume: "Volume",
@@ -522,6 +541,38 @@ export function arrivals(prev: InboxList | null, next: InboxList): InboxItem[] {
 export function shouldRing(items: InboxItem[], prefs: Preferences): boolean {
   if (!prefs.sound_enabled) return false;
   return items.some((i) => !!prefs[i.queue === "resolved" || i.queue === "closed" ? "sound_ended" : `sound_${i.queue}`]);
+}
+
+/** Normalized alert threshold from user preferences (`all` by default). */
+export function alertLevel(prefs: Preferences): AlertLevel {
+  const v = prefs.alert_level;
+  return v === "important" || v === "urgent" ? v : "all";
+}
+
+/** Whether a single arrival meets the user's sound/desktop alert threshold. */
+export function matchesAlertLevel(it: InboxItem, objects: Record<string, InboxObject>, level: AlertLevel): boolean {
+  if (level === "all") return true;
+  const priority = objects[it.key]?.priority ?? 0;
+  const isSla = it.event === "ttr_soon" || it.event === "ttr_late";
+  const isMention = it.event === "mentioned";
+  if (level === "urgent") {
+    return isMention || isSla || priority >= 5;
+  }
+  return (
+    isMention ||
+    isSla ||
+    it.event === "validation_asked" ||
+    it.event === "validation_reminder" ||
+    it.queue === "mine" ||
+    priority >= 4
+  );
+}
+
+/** Filters arrivals to those that should trigger sound / desktop alerts (bell still receives all). */
+export function filterByAlertLevel(items: InboxItem[], objects: Record<string, InboxObject>, prefs: Preferences): InboxItem[] {
+  const level = alertLevel(prefs);
+  if (level === "all") return items;
+  return items.filter((it) => matchesAlertLevel(it, objects, level));
 }
 
 /** Picks the chime tone for a batch of newly arrived notifications. */

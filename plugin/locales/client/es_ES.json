@@ -198,6 +198,8 @@
       "receiveHelp": "«Que me conciernen» cubre los elementos en los que figura directamente como asignado, observador o solicitante; «Mis grupos», a través de uno de sus grupos.",
       "direct": "Que me conciernen",
       "group": "Mis grupos",
+      "groupAssigned": "Seguir los elementos de mis grupos incluso tras asignarse a un técnico",
+      "groupAssignedHelp": "Si está desmarcado, los miembros del grupo solo reciben avisos hasta que un técnico tome el ticket.",
       "types": {
         "ticket": "Casos",
         "change": "Cambios",
@@ -210,6 +212,13 @@
       "shared": "Lectura compartida",
       "sharedHelp": "Lo que lee queda marcado como leído para los demás técnicos en lectura compartida, y viceversa (cuando la entidad deja la elección).",
       "sound": "Sonido",
+      "alertLevel": "Umbral de alerta (sonido y escritorio)",
+      "alertLevelHelp": "Todas las notificaciones siguen en la campana; solo se filtran el sonido y las notificaciones de escritorio.",
+      "alertLevels": {
+        "all": "Todas las colas activadas",
+        "important": "Solo importante (mis tickets, menciones, validaciones, SLA, prioridad ≥ Alta)",
+        "urgent": "Solo urgente (menciones, SLA, prioridad ≥ Muy alta)"
+      },
       "soundTest": "Probar sonido",
       "soundTestHint": "Reproducir el sonido de notificación",
       "soundVolume": "Volumen",

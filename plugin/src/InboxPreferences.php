@@ -24,6 +24,8 @@ final class InboxPreferences
         'notify_problem_group'      => true,
         'notify_projecttask_direct' => true,
         'notify_projecttask_group'  => true,
+        // Follow group items even after an individual technician is assigned directly.
+        'notify_group_assigned'     => false,
         // Activity on items one can see without being an actor (STEAL right only).
         'notify_others'             => false,
         // "@me" in a description, followup, task, solution or approval.
@@ -50,12 +52,15 @@ final class InboxPreferences
         'resolved_closed_style'     => 'separate',
         // Minutes before an assigned ticket's time to resolve to be warned; '0': never.
         'sla_alert'                 => '60',
+        // Which notifications trigger sound & desktop alerts (everything still stays in the bell).
+        'alert_level'               => 'all',
     ];
 
     private const CHOICES = [
         'update_message_style'  => ['priority', 'combined', 'multiple'],
         'resolved_closed_style' => ['separate', 'ended'],
         'sla_alert'             => ['0', '30', '60', '240'],
+        'alert_level'           => ['all', 'important', 'urgent'],
     ];
 
     /** @internal tests: users_id => stored preferences, instead of the database. */

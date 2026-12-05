@@ -61,15 +61,38 @@ function summary(array $rows): array
 }
 
 // --- Followups --------------------------------------------------------------------------
+// Ticket:5 has direct technician 13 assigned: by default (notify_group_assigned = false),
+// group-only members (21, 22, 23) stop receiving ordinary activity once a technician took it.
 [$rows, $pushes] = request(fn() => Events::onAdd(new ITILFollowup(['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 0])));
 check(summary($rows) === [
-    '11:commented:direct', '12:commented:direct', '13:commented:direct',
-    '21:commented:group', '22:commented:group', '23:commented:group', '30:commented:other',
-], 'public followup: every actor, then "others" who asked (actors are not counted twice), never the author');
-check($pushes === [['Ticket:5', 'commented', [11, 12, 13, 21, 22, 23, 30], false]], 'one live push per item and event');
+    '11:commented:direct', '12:commented:direct', '13:commented:direct', '30:commented:other',
+], 'public followup on assigned ticket: direct actors + others, group members silenced by default');
+check($pushes === [['Ticket:5', 'commented', [11, 12, 13, 30], false]], 'one live push per item and event');
 
 [$rows] = request(fn() => Events::onAdd(new ITILFollowup(['id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1])));
-check(summary($rows) === ['13:commented:direct', '21:commented:group', '22:commented:group'], 'private followup: assigned technicians only');
+check(summary($rows) === ['13:commented:direct'], 'private followup on assigned ticket: direct assigned technician only by default');
+
+// Group-only ticket (no direct technician assigned yet): group members still receive updates.
+$dir->actors['Ticket:55'] = [
+    11 => ['channel' => 'direct', 'types' => [R]],
+    21 => ['channel' => 'group', 'types' => [A]],
+    22 => ['channel' => 'group', 'types' => [A]],
+];
+[$rows] = request(fn() => Events::onAdd(new ITILFollowup(['id' => 3, 'itemtype' => 'Ticket', 'items_id' => 55, 'is_private' => 0])));
+check(summary($rows) === ['11:commented:direct', '13:commented:other', '21:commented:group', '22:commented:group', '30:commented:other'], 'group-only ticket: group members receive followups until a technician takes it');
+
+// Opt-in notify_group_assigned = true: user 21 keeps receiving group activity even when 13 is assigned.
+InboxPreferences::$reader = static fn(int $u): array => $u === 21 ? ['notify_group_assigned' => true] : [];
+InboxPreferences::reset();
+[$rows] = request(fn() => Events::onAdd(new ITILFollowup(['id' => 4, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1])));
+check(summary($rows) === ['13:commented:direct', '21:commented:group'], 'opt-in notify_group_assigned=true restores group notifications after assignment');
+InboxPreferences::$reader = null;
+InboxPreferences::reset();
+
+// Preferences validation for notify_group_assigned and alert_level.
+$cleaned = InboxPreferences::clean(['notify_group_assigned' => '1', 'alert_level' => 'important']);
+check($cleaned['notify_group_assigned'] === true && $cleaned['alert_level'] === 'important', 'notify_group_assigned and alert_level validated');
+check(InboxPreferences::clean(['alert_level' => 'invalid'])['alert_level'] === 'all', 'unknown alert_level falls back to all');
 
 // --- Creation -------------------------------------------------------------------------------
 $dir->technicians[3] = [40, 41, 7];
@@ -86,7 +109,7 @@ check(summary($rows) === ['11:created:direct', '13:assigned:direct'], 'created w
 
 // --- Ticket updates ---------------------------------------------------------------------------
 [$rows] = request(fn() => Events::onUpdate(new Ticket(['id' => 5, 'status' => 4], ['status', 'date_mod'])));
-check(count($rows) === 7 && $rows[0]['event'] === 'status_changed' && $rows[0]['detail'] === '{"status":4}', 'status change with the new status');
+check(count($rows) === 4 && $rows[0]['event'] === 'status_changed' && $rows[0]['detail'] === '{"status":4}', 'status change with the new status');
 [$rows] = request(fn() => Events::onUpdate(new Ticket(['id' => 5], ['priority', 'date_mod', 'urgency'])));
 check($rows[0]['event'] === 'updated' && json_decode($rows[0]['detail'], true) === ['fields' => ['priority', 'urgency']], 'watched fields only');
 [$rows] = request(fn() => Events::onUpdate(new Ticket(['id' => 5], ['date_mod', 'actiontime'])));
@@ -99,7 +122,7 @@ check(in_array('13:transferred:direct', summary($rows), true), 'assigned ticket 
 
 // --- Solutions ---------------------------------------------------------------------------------
 [$rows] = request(fn() => Events::onAdd(new ITILSolution(['id' => 3, 'itemtype' => 'Ticket', 'items_id' => 5])));
-check(count($rows) === 7 && $rows[0]['event'] === 'solution', 'solution: actors and others');
+check(count($rows) === 4 && $rows[0]['event'] === 'solution', 'solution: direct actors and others');
 [$rows] = request(function () {
     Events::onUpdate(new ITILSolution(['id' => 3, 'itemtype' => 'Ticket', 'items_id' => 5, 'status' => CommonITILValidation::REFUSED], ['status']));
     Events::onUpdate(new Ticket(['id' => 5, 'status' => 2], ['status']));
@@ -115,13 +138,13 @@ check(summary($rows) === ['70:validation_asked:group', '71:validation_asked:grou
 [$rows] = request(fn() => Events::onAdd(new TicketValidation(['id' => 5, 'tickets_id' => 5, 'itemtype_target' => 'User', 'items_id_target' => 72])));
 check(summary($rows) === ['72:validation_asked:direct'], 'approval asked to a user');
 [$rows] = request(fn() => Events::onUpdate(new TicketValidation(['id' => 4, 'tickets_id' => 5, 'status' => CommonITILValidation::ACCEPTED], ['status'])));
-check(count($rows) === 6 && $rows[0]['detail'] === '{"status":3}', 'approval answered: actors (GLPI 12 statuses)');
+check(count($rows) === 3 && $rows[0]['detail'] === '{"status":3}', 'approval answered: direct actors (GLPI 12 statuses)');
 [$rows] = request(fn() => Events::onUpdate(new TicketValidation(['id' => 4, 'tickets_id' => 5, 'status' => CommonITILValidation::WAITING], ['comment_validation'])));
 check($rows === [], 'other approval edits: nothing');
 
 // --- Tasks ----------------------------------------------------------------------------------------
 [$rows] = request(fn() => Events::onAdd(new TicketTask(['id' => 6, 'tickets_id' => 5, 'is_private' => 1, 'users_id_tech' => 50])));
-check(summary($rows) === ['13:task_added:direct', '21:task_added:group', '22:task_added:group', '50:task_added:direct'], 'private task: assignees, and its technician');
+check(summary($rows) === ['13:task_added:direct', '50:task_added:direct'], 'private task: direct assignee and task technician');
 [$rows] = request(fn() => Events::onUpdate(new TicketTask(['id' => 6, 'tickets_id' => 5, 'users_id_tech' => 51], ['users_id_tech'])));
 check(summary($rows) === ['51:task_added:direct'], 'task given to another technician');
 
@@ -187,9 +210,9 @@ check($rows === [], 'removed from the team: nothing announced');
 
 // --- Documents -----------------------------------------------------------------------------------------------
 [$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5])));
-check(count($rows) === 7 && $rows[0]['event'] === 'document_added', 'document on the ticket: actors and others');
+check(count($rows) === 4 && $rows[0]['event'] === 'document_added', 'document on the ticket: direct actors and others');
 [$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1])));
-check(summary($rows) === ['13:document_added:direct', '21:document_added:group', '22:document_added:group'], 'private document (GLPI 12): assigned technicians only');
+check(summary($rows) === ['13:document_added:direct'], 'private document (GLPI 12): direct assigned technician only by default');
 [$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 3, 'itemtype' => 'ITILFollowup', 'items_id' => 1])));
 check($rows === [], 'document of a followup: the followup says it');
 [$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 3, 'itemtype' => 'Computer', 'items_id' => 1])));
@@ -209,7 +232,7 @@ $dir->pendingReasons[2] = 'Waiting for the supplier';
     Events::onAdd(new PendingReason_Item(['pendingreasons_id' => 2, 'itemtype' => 'ITILFollowup', 'items_id' => 9]));
     Events::onUpdate(new Ticket(['id' => 5, 'status' => 4], ['status']));
 });
-check(array_unique(array_column($rows, 'event')) === ['pending_added'] && count($rows) === 7, 'put on hold: the reason, instead of the status change (once, on the ticket)');
+check(array_unique(array_column($rows, 'event')) === ['pending_added'] && count($rows) === 4, 'put on hold: the reason, instead of the status change (once, on the ticket)');
 check($rows[0]['detail'] === '{"reason":"Waiting for the supplier"}', 'with the reason\'s name');
 [$rows] = request(function () {
     Events::onPurge(new PendingReason_Item(['pendingreasons_id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5]));
@@ -236,21 +259,21 @@ check($rows === [], 'its automatic followups counted: nothing');
 
 // --- Followups and tasks edited or deleted ----------------------------------------------------------------------
 [$rows] = request(fn() => Events::onUpdate(new ITILFollowup(['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 0], ['content', 'date_mod'])));
-check(count($rows) === 7 && $rows[0]['event'] === 'followup_updated', 'public followup edited: like a new one');
+check(count($rows) === 4 && $rows[0]['event'] === 'followup_updated', 'public followup edited: like a new one');
 [$rows] = request(fn() => Events::onUpdate(new ITILFollowup(['id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1], ['content'])));
-check(summary($rows) === ['13:followup_updated:direct', '21:followup_updated:group', '22:followup_updated:group'], 'private followup edited: assigned technicians only');
+check(summary($rows) === ['13:followup_updated:direct'], 'private followup edited: direct assigned technician only by default');
 [$rows] = request(fn() => Events::onUpdate(new ITILFollowup(['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5], ['date_mod', 'timeline_position'])));
 check($rows === [], 'followup touched without a change of content: nothing');
 [$rows] = request(fn() => Events::onPurge(new ITILFollowup(['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 0])));
-check(count($rows) === 7 && $rows[0]['event'] === 'followup_deleted', 'followup deleted');
+check(count($rows) === 4 && $rows[0]['event'] === 'followup_deleted', 'followup deleted');
 [$rows] = request(fn() => Events::onUpdate(new TicketTask(['id' => 6, 'tickets_id' => 5, 'is_private' => 0, 'users_id_tech' => 13], ['state'])));
-check(count($rows) === 7 && $rows[0]['event'] === 'task_updated', 'task done (state): actors and others');
+check(count($rows) === 4 && $rows[0]['event'] === 'task_updated', 'task done (state): direct actors and others');
 [$rows] = request(fn() => Events::onUpdate(new TicketTask(['id' => 6, 'tickets_id' => 5, 'is_private' => 0, 'users_id_tech' => 51], ['users_id_tech', 'content'])));
 check(summary($rows) !== [] && in_array('51:task_added:direct', summary($rows), true) && !in_array('51:task_updated:direct', summary($rows), true), 'task given to someone and edited: "given to you" for them');
 [$rows] = request(fn() => Events::onUpdate(new TicketTask(['id' => 6, 'tickets_id' => 5], ['date_mod'])));
 check($rows === [], 'task touched without a change: nothing');
 [$rows] = request(fn() => Events::onPurge(new TicketTask(['id' => 6, 'tickets_id' => 5, 'is_private' => 1])));
-check(summary($rows) === ['13:task_deleted:direct', '21:task_deleted:group', '22:task_deleted:group'], 'private task deleted: assigned technicians only');
+check(summary($rows) === ['13:task_deleted:direct'], 'private task deleted: direct assigned technician only by default');
 [$rows, , $cleanups] = request(function () {
     Events::onPurge(new ITILFollowup(['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5]));
     Events::onPurge(new TicketTask(['id' => 6, 'tickets_id' => 5]));

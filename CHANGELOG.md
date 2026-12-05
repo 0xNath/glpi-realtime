@@ -4,6 +4,20 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+- Notifications for large teams (#42):
+  - **Group noise reduction** (`notify_group_assigned`, default `false`): group members
+    receive creation, group assignment, transfers, and updates while no individual
+    technician is assigned; once a technician takes the item directly, ordinary activity
+    (followups, tasks, status/field edits) stops notifying group-only members unless they
+    enable *Follow group items even after a technician is assigned* in bell preferences.
+  - **Receive vs alert threshold** (`alert_level`, default `all`): everything still arrives
+    in the bell, while sound and desktop notifications can be restricted to *Important*
+    (assigned to me, mentions, approvals, SLA, priority ≥ High) or *Urgent* (mentions, SLA,
+    priority ≥ Very high). Updated client translations (`fr`, `en`, `de_DE`, `es_ES`,
+    `it_IT`, `pt_BR`).
+
 ## 0.11.0 (2026-12-04)
 
 - Draft resume preview & GLPI dark theme polish:

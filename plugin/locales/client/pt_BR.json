@@ -198,6 +198,8 @@
       "receiveHelp": "\"Relacionados a mim\" abrange itens em que você é atribuído, observador ou requerente diretamente; \"Meus grupos\", por meio de um de seus grupos.",
       "direct": "Relacionados a mim",
       "group": "Meus grupos",
+      "groupAssigned": "Acompanhar itens dos meus grupos mesmo após atribuição a um técnico",
+      "groupAssignedHelp": "Quando desmarcado, os membros do grupo só são notificados até que um técnico assuma o chamado.",
       "types": {
         "ticket": "Chamados",
         "change": "Mudanças",
@@ -210,6 +212,13 @@
       "shared": "Leitura compartilhada",
       "sharedHelp": "O que você lê fica marcado como lido para os outros técnicos em leitura compartilhada, e vice-versa (onde a entidade permite a escolha).",
       "sound": "Som",
+      "alertLevel": "Nível de alerta (som e área de trabalho)",
+      "alertLevelHelp": "Todas as notificações continuam no sino; apenas o som e os alertas da área de trabalho são filtrados.",
+      "alertLevels": {
+        "all": "Todas as filas ativadas",
+        "important": "Somente importantes (meus chamados, menções, aprovações, SLA, prioridade ≥ Alta)",
+        "urgent": "Somente urgentes (menções, SLA, prioridade ≥ Muito alta)"
+      },
       "soundTest": "Testar som",
       "soundTestHint": "Reproduzir o som de notificação",
       "soundVolume": "Volume",

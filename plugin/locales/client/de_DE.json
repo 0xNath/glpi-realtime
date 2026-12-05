@@ -198,6 +198,8 @@
       "receiveHelp": "„Mich betreffend“ gilt für Elemente, bei denen Sie direkt zugewiesen, Beobachter oder Anforderer sind; „Meine Gruppen“ für solche über eine Ihrer Gruppen.",
       "direct": "Mich betreffend",
       "group": "Meine Gruppen",
+      "groupAssigned": "Gruppenelemente auch nach Zuweisung an einen Techniker verfolgen",
+      "groupAssignedHelp": "Wenn deaktiviert, werden Gruppenmitglieder nur benachrichtigt, bis ein einzelner Techniker das Ticket übernimmt.",
       "types": {
         "ticket": "Tickets",
         "change": "Änderungen",
@@ -210,6 +212,13 @@
       "shared": "Gemeinsames Lesen",
       "sharedHelp": "Was Sie lesen, gilt auch für andere Techniker mit gemeinsamem Lesen als gelesen und umgekehrt (wo die Einheit die Wahl lässt).",
       "sound": "Ton",
+      "alertLevel": "Alarmschwelle (Ton & Desktop)",
+      "alertLevelHelp": "Alle Benachrichtigungen bleiben in der Glocke; nur Ton und Desktop-Benachrichtigungen werden gefiltert.",
+      "alertLevels": {
+        "all": "Alle aktivierten Warteschlangen",
+        "important": "Nur Wichtiges (mir zugewiesen, Erwähnungen, Genehmigungen, SLA, Priorität ≥ Hoch)",
+        "urgent": "Nur Dringendes (Erwähnungen, SLA, Priorität ≥ Sehr hoch)"
+      },
       "soundTest": "Ton testen",
       "soundTestHint": "Benachrichtigungston abspielen",
       "soundVolume": "Lautstärke",
