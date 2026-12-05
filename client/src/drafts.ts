@@ -147,13 +147,56 @@ const DATA_IMG_TAG = /<img\b[^>]*\bsrc\s*=\s*(?:"(data:[^"]*)"|'(data:[^']*)'|(d
 const DATA_URL_B64 = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
 
 /**
+ * Strips `<tag>...</tag>` blocks (including malformed closing tags such as `</script\t\n bar>`,
+ * unclosed opening tags, and nested obfuscations like `<scr<script></script>ipt>`) in a
+ * fixed-point loop without tag-filtering regular expressions.
+ */
+function stripTagBlocks(html: string, tag: "script" | "style", replacement = ""): string {
+  const open = `<${tag}`;
+  const close = `</${tag}`;
+  let cur = html;
+  for (;;) {
+    const lower = cur.toLowerCase();
+    let out = "";
+    let pos = 0;
+    let changed = false;
+    while (pos < cur.length) {
+      const idx = lower.indexOf(open, pos);
+      if (idx === -1) {
+        out += cur.slice(pos);
+        break;
+      }
+      const after = lower.charCodeAt(idx + open.length);
+      const isBoundary =
+        Number.isNaN(after) || after <= 0x20 || after === 0x2f /* / */ || after === 0x3e /* > */;
+      if (!isBoundary) {
+        out += cur.slice(pos, idx + open.length);
+        pos = idx + open.length;
+        continue;
+      }
+      out += cur.slice(pos, idx) + replacement;
+      changed = true;
+      const closeIdx = lower.indexOf(close, idx + open.length);
+      if (closeIdx === -1) {
+        pos = cur.length;
+        break;
+      }
+      const endGt = lower.indexOf(">", closeIdx + close.length);
+      pos = endGt === -1 ? cur.length : endGt + 1;
+    }
+    if (!changed) return out;
+    cur = out;
+  }
+}
+
+/**
  * Extracts allowed pasted `data:image/(png|jpeg|gif|webp);base64,...` images (<= 256 KiB,
  * up to 8 unique images per draft) into placeholders `<img data-glpi-rt-img="{id}" alt="image">`
  * so keystrokes stay lightweight. Disallowed MIME types (e.g. SVG) or oversized images
  * fall back to `"[image]"`. Scripts are stripped.
  */
 export async function extractPastedImages(html: string): Promise<{ html: string; images: ExtractedImage[] }> {
-  const noScripts = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, "");
+  const noScripts = stripTagBlocks(html, "script");
   const matches = Array.from(noScripts.matchAll(DATA_IMG_TAG));
   if (matches.length === 0) return { html: noScripts, images: [] };
 
@@ -480,7 +523,7 @@ export function sanitizeDraftHtml(html: string): string {
   if (!html) return "";
   // Pre-strip scripts and inline `on*` handler attributes before DOMParser runs: Chromium
   // evaluates `script-src-attr` CSP at HTML parse time even inside an inert DOMParser doc.
-  let pre = html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, "");
+  let pre = stripTagBlocks(html, "script");
   for (;;) {
     const next = pre.replace(/(<[^>]*?)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "$1");
     if (next === pre) break;
@@ -514,20 +557,23 @@ export function sanitizeDraftHtml(html: string): string {
   return doc.body.innerHTML;
 }
 
+const PREVIEW_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  "#39": "'",
+  apos: "'",
+};
+
 /** Extracts a short, safe plain-text preview snippet from draft HTML (never executes HTML). */
 export function draftPreview(html: string, maxLen = 100): string {
   if (!html) return "";
-  const text = html
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
-    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
+  const text = stripTagBlocks(stripTagBlocks(html, "script", " "), "style", " ")
     .replace(/<img\b[^>]*>/gi, " [image] ")
     .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&(nbsp|amp|lt|gt|quot|#39|apos);/gi, (m, e: string) => PREVIEW_ENTITIES[e.toLowerCase()] ?? m)
     .replace(/\s+/g, " ")
     .trim();
   if (!text) return "";
@@ -550,9 +596,7 @@ export function draftAge(
 
 /** Removes what must not be shared: pasted images (data URLs, huge) and scripts. */
 export function cleanHtml(html: string): string {
-  return html
-    .replace(/<img\b[^>]*\bsrc\s*=\s*["']?data:[^>]*>/gi, "[image]")
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, "");
+  return stripTagBlocks(html.replace(/<img\b[^>]*\bsrc\s*=\s*["']?data:[^>]*>/gi, "[image]"), "script");
 }
 
 /**
