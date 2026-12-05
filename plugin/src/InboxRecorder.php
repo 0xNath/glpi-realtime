@@ -361,8 +361,24 @@ final class InboxRecorder
             return;
         }
         $actors = Inbox::dir()->actors($type, $id);
+        $hasDirectAssignee = false;
+        foreach ($actors as $a) {
+            if ($a['channel'] === 'direct' && in_array(CommonITILActor::ASSIGN, $a['types'], true)) {
+                $hasDirectAssignee = true;
+                break;
+            }
+        }
+        $alwaysNotifyGroup = in_array($event, [Inbox::CREATED, Inbox::ASSIGNED, Inbox::TRANSFERRED], true);
         foreach ($actors as $uid => $a) {
             if ($assigneesOnly && !in_array(CommonITILActor::ASSIGN, $a['types'], true)) {
+                continue;
+            }
+            if (
+                $hasDirectAssignee
+                && $a['channel'] === 'group'
+                && !$alwaysNotifyGroup
+                && !(bool) InboxPreferences::get($uid)['notify_group_assigned']
+            ) {
                 continue;
             }
             InboxBuffer::add($uid, $type, $id, $event, $a['channel'], $detail, $f);

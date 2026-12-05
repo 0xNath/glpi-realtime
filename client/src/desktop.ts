@@ -1,5 +1,5 @@
 import { MARK } from "./glpi.ts";
-import { eventText, type InboxItem, type InboxList, type Labels } from "./inbox.ts";
+import { eventText, filterByAlertLevel, type InboxItem, type InboxList, type Labels } from "./inbox.ts";
 
 /**
  * Desktop notifications (the browser's Notification API) for new bell items while the GLPI
@@ -154,7 +154,8 @@ export function notifyDesktop(doc: Document, list: InboxList, fresh: InboxItem[]
   if (!win || doc.visibilityState === "visible" || !desktopEnabled(win)) return;
   const N = win.Notification;
   if (!N) return;
-  for (const it of filterAlertable(doc, fresh).slice(0, 3)) {
+  const alertable = filterByAlertLevel(filterAlertable(doc, fresh), list.objects, list.preferences);
+  for (const it of alertable.slice(0, 3)) {
     const n = desktopText(list, it, t);
     if (!n) continue;
     // One per item: a newer event on the same ticket replaces the previous notification.

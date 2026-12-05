@@ -214,6 +214,8 @@
       "receiveHelp": "\"Concerning me\" covers items where you are assigned, observer, or requester directly; \"My groups\" covers those via one of your groups.",
       "direct": "Concerning me",
       "group": "My groups",
+      "groupAssigned": "Follow group items even after a technician is assigned",
+      "groupAssignedHelp": "When unchecked, group members are only notified until an individual technician takes the ticket.",
       "types": {
         "ticket": "Tickets",
         "change": "Changes",
@@ -226,6 +228,13 @@
       "shared": "Shared reading",
       "sharedHelp": "What you read is marked as read for other technicians using shared reading, and vice versa (where the entity leaves the choice).",
       "sound": "Sound",
+      "alertLevel": "Alert threshold (sound & desktop)",
+      "alertLevelHelp": "Every notification still appears in the bell; only sound and desktop alerts are filtered.",
+      "alertLevels": {
+        "all": "All enabled queues",
+        "important": "Important only (assigned to me, mentions, approvals, SLA, priority ≥ High)",
+        "urgent": "Urgent only (mentions, SLA, priority ≥ Very high)"
+      },
       "soundTest": "Test sound",
       "soundTestHint": "Play the notification sound",
       "soundVolume": "Volume",

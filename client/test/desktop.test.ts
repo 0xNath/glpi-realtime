@@ -168,3 +168,26 @@ test("foreground room suppression: visible tab and cross-tab localStorage claim"
 
   stop();
 });
+
+test("notifyDesktop respects alert_level preference", () => {
+  const shown: string[] = [];
+  class N {
+    static permission = "granted";
+    onclick: (() => void) | null = null;
+    constructor(title: string) {
+      shown.push(title);
+    }
+    close() {}
+  }
+  const win = { Notification: N, localStorage: { getItem: (k: string) => (k === "glpi-rt-desktop" ? "1" : null) }, focus() {}, location: {} };
+  const doc = { visibilityState: "hidden", defaultView: win } as unknown as Document;
+  const urgentList = {
+    ...list,
+    preferences: { ...list.preferences, alert_level: "urgent" },
+  } as unknown as InboxList;
+
+  notifyDesktop(doc, urgentList, [{ ...item, queue: "team", event: "commented" }], LABELS.en);
+  assert.deepEqual(shown, [], "normal team followup suppressed when alert_level=urgent");
+  notifyDesktop(doc, urgentList, [{ ...item, queue: "team", event: "mentioned" }], LABELS.en);
+  assert.deepEqual(shown, ["#4 Imprimante en panne"], "mention still alerts under alert_level=urgent");
+});

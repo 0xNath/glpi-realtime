@@ -5,6 +5,7 @@ import { SEL } from "./glpi.ts";
 import {
   authors,
   arrivals,
+  filterByAlertLevel,
   type Group,
   groups,
   groupText,
@@ -479,7 +480,7 @@ export class Bell {
     });
     this.o.ctl.onChange((list, ring, fresh) => {
       this.render(list);
-      const alertable = filterAlertable(this.o.doc, fresh);
+      const alertable = filterByAlertLevel(filterAlertable(this.o.doc, fresh), list.objects, list.preferences);
       if (ring && alertable.length > 0 && shouldRing(alertable, list.preferences)) {
         this.ringing(soundKind(alertable, list.objects));
       }
@@ -983,6 +984,8 @@ export function openPreferences(
       h("h3", { text: t.p.receive }),
       h("table", {}, h("thead", {}, h("tr", {}, h("th"), h("th", { text: t.p.direct }), h("th", { text: t.p.group }))), h("tbody", {}, ...types)),
       h("p", { class: "glpi-rt-help", text: t.p.receiveHelp }),
+      box("notify_group_assigned", t.p.groupAssigned),
+      h("p", { class: "glpi-rt-help glpi-rt-help-indent", text: t.p.groupAssignedHelp }),
     ]),
     box("notify_mentions", t.p.mentions),
     box("notify_edits", t.p.edits),
@@ -992,6 +995,8 @@ export function openPreferences(
     ]),
     list.can_see_others ? box("notify_others", t.p.others) : null,
     h("h3", { text: t.p.sound }),
+    h("p", { class: "glpi-rt-help", text: t.p.alertLevelHelp }),
+    select("alert_level", t.p.alertLevels, t.p.alertLevel),
     soundRow,
     soundSub,
     desktopSupported(win)
