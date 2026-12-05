@@ -115,7 +115,7 @@ export function labels(lang: string, itemtype = "Ticket"): Labels {
   const code = lang.slice(0, 2).toLowerCase() === "fr" ? "fr" : "en";
   const l = LABELS[code];
   const n = noun(itemtype, code).this;
-  return { ...l, also: l.also.replace("%", n), active: l.active.replace("%", n) };
+  return { ...l, also: l.also.split("%").join(n), active: l.active.split("%").join(n) };
 }
 
 /** Activity label for a user's `composing` kind ("writing a followup…"), or null when idle. */

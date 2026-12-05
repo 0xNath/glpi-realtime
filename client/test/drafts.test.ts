@@ -349,3 +349,15 @@ test("sanitizeDraftHtml strips scripts, inline event handlers, and javascript: U
   assert.ok(clean.includes("data:image/png;base64,iVBORw0KGgoA"), "safe pasted PNG kept");
   assert.ok(!/onerror|onclick|<script|javascript:|svg\+xml/i.test(clean), `unsafe markup stripped: ${clean}`);
 });
+
+test("script stripping handles malformed end tags, nested tags, and unclosed tags; draftPreview avoids double-unescaping", async () => {
+  const { cleanHtml, draftPreview, extractPastedImages, sanitizeDraftHtml } = await import("../src/drafts.ts");
+  const malformed = `<p>ok</p><script>bad()</script\t\n bar><scr<script></script>ipt>nested()</script><script>unclosed`;
+  for (const out of [cleanHtml(malformed), sanitizeDraftHtml(malformed), (await extractPastedImages(malformed)).html]) {
+    assert.ok(!/<script/i.test(out), `no <script left in: ${out}`);
+    assert.ok(!out.includes("bad()") && !out.includes("nested()") && !out.includes("unclosed"), `script payload stripped: ${out}`);
+    assert.ok(out.includes("ok"), `safe content preserved: ${out}`);
+  }
+  assert.equal(draftPreview("<p>&amp;lt;b&amp;gt;text&amp;lt;/b&amp;gt;</p>"), "&lt;b&gt;text&lt;/b&gt;");
+  assert.equal(draftPreview("<script>x()</script\t\n bar><p>visible</p>"), "visible");
+});

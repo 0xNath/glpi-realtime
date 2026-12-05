@@ -183,7 +183,7 @@ export function describe(ev: ItemEvent & { by: Actor }, selfId: number | undefin
   // Unknown kinds (a newer server): "updated the ticket".
   const other = own(ACTIONS[l], ev.kind);
   const itemAction = own(ITEM_ACTIONS[l], ev.kind) ?? (other ? null : ITEM_ACTIONS[l]["item.update"]);
-  let action = itemAction ? itemAction.replace("%", noun(itemtype, l).the) : other;
+  let action = itemAction ? itemAction.split("%").join(noun(itemtype, l).the) : other;
   if (ev.kind === "item.update" && ev.fields?.length) {
     const named = ev.fields.map((f) => own(FIELDS[l], f)).filter((f): f is string => !!f);
     const last = named.pop();
