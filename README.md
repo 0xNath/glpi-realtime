@@ -87,7 +87,3 @@ RHEL (.deb, .rpm), a container setup, and how to upgrade.
 - [Plugin integrations](docs/integrations.md): pushing bell notifications from other GLPI plugins
 - [Changes](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md): build, tests, translations
-
-## License
-
-GPL-3.0-or-later.
