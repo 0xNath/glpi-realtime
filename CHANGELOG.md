@@ -4,7 +4,7 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 1.0.1 (2026-12-05)
 
 - Fixed a false-positive conflict in `ConcurrencyGuard` ("changed this item while you were
   editing it") when saving a ticket form after ticking a task checkbox: GLPI's
