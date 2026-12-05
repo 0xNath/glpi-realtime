@@ -4,7 +4,9 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 1.0.0 (2026-12-05)
+
+First stable `1.0.0` release of **glpi-realtime** for GLPI 11 and 12.
 
 - Notifications for large teams (#42):
   - **Group noise reduction** (`notify_group_assigned`, default `false`): group members
@@ -17,6 +19,16 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
     (assigned to me, mentions, approvals, SLA, priority ≥ High) or *Urgent* (mentions, SLA,
     priority ≥ Very high). Updated client translations (`fr`, `en`, `de_DE`, `es_ES`,
     `it_IT`, `pt_BR`).
+- Public inter-plugin PHP notification API (`GlpiPlugin\Realtime\Api`) allowing other GLPI
+  plugins to push bell notifications without touching Valkey directly, documented in
+  `docs/integrations.md`.
+- GLPI 13 CSP & dark-theme accessibility polish: sanitize draft HTML before `DOMParser` /
+  TinyMCE insertion to satisfy strict `script-src-attr` CSP policies, improve dark-theme
+  unread metadata contrast, and add dark-theme axe-core E2E coverage.
+- Multi-instance HA rolling-restart integration test (`server/tests/multi.rs`) covering
+  live draft handoff and cross-instance notifications.
+- Documentation & licensing: added complete feature inventory in `docs/features.md`,
+  refreshed `README.md`, and added the GPL-3.0 `LICENSE` file.
 
 ## 0.11.0 (2026-12-04)
 

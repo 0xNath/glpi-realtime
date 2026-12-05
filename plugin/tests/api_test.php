@@ -50,16 +50,17 @@ Settings::reset();
 ok(Api::notify('Ticket;DROP', 42, 'custom_event', [7]) === 0, 'invalid itemtype rejected');
 ok(Api::notify('Ticket', 0, 'custom_event', [7]) === 0, 'non-positive item id rejected');
 ok(Api::notify('Ticket', 42, 'BAD EVENT!', [7]) === 0, 'invalid event slug rejected');
+ok(Api::notify('Ticket', 42, str_repeat('a', 33), [7]) === 0, 'event slug longer than VARCHAR(32) rejected');
 ok(Api::notify('Ticket', 42, 'custom_event', [0, -5]) === 0, 'non-positive recipients ignored');
 
-// Valid custom notification buffers rows and truncates message to 240 chars.
+// Valid custom notification buffers rows and fits detail JSON inside VARCHAR(255).
 Session::$uid = 1;
 $written = [];
 InboxBuffer::$writer = static function (array $rows) use (&$written): void {
     $written = array_merge($written, $rows);
 };
 
-$longMsg = str_repeat('a', 300);
+$longMsg = str_repeat('é', 200);
 $count = Api::notify('Ticket', 42, 'sensitive_document', [7, 7, 8], [
     'channel' => 'direct',
     'message' => $longMsg,
@@ -69,16 +70,26 @@ $count = Api::notify('Ticket', 42, 'sensitive_document', [7, 7, 8], [
 ]);
 ok($count === 2, 'Api::notify deduplicates recipients and returns count');
 ok(count($written) === 2, 'Api::notify flushes rows for each recipient');
+ok(strlen((string) ($written[0]['detail'] ?? '')) <= 255, 'serialized detail JSON fits in VARCHAR(255)');
 $d = json_decode($written[0]['detail'] ?? '', true);
 ok(is_array($d) && ($d['plugin'] ?? '') === 'documentaliste', 'Api::notify preserves custom detail keys');
-ok(is_array($d) && mb_strlen((string) ($d['message'] ?? '')) === 240, 'Api::notify caps custom message length at 240 chars');
+ok(is_array($d) && ($d['message'] ?? '') !== '' && str_starts_with($longMsg, (string) $d['message']), 'Api::notify trims multibyte message cleanly to fit');
 ok(($written[0]['event'] ?? '') === 'sensitive_document', 'Api::notify records custom event slug');
 ok(($written[0]['actor_users_id'] ?? -1) === 0, 'system=true records system actor (0)');
 
-// Unknown channel falls back to direct.
+// Oversized detail payload and malformed option types fail open without exceeding VARCHAR(255).
 $written = [];
-Api::notify('Ticket', 99, 'custom_alert', [7], ['channel' => 'invalid', 'system' => true, 'flush' => true]);
-ok(($written[0]['channel'] ?? '') === 'direct', 'unknown channel falls back to direct');
+Api::notify('Ticket', 99, 'custom_alert', [7], [
+    'channel' => ['not-a-string'],
+    'message' => 'Short alert',
+    'detail'  => ['blob' => str_repeat('x', 300)],
+    'system'  => true,
+    'flush'   => true,
+]);
+ok(($written[0]['channel'] ?? '') === 'direct', 'malformed channel falls back to direct');
+ok(strlen((string) ($written[0]['detail'] ?? '')) <= 255, 'oversized detail still fits in VARCHAR(255)');
+$d2 = json_decode($written[0]['detail'] ?? '', true);
+ok(is_array($d2) && ($d2['message'] ?? '') === 'Short alert', 'message preserved when oversized extra detail is dropped');
 
 InboxBuffer::$writer = null;
 exit($fails > 0 ? 1 : 0);

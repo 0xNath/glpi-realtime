@@ -39,10 +39,10 @@ if (class_exists(Api::class) && Api::isAvailable()) {
 |---|---|
 | `$itemtype` | GLPI item class (`[A-Za-z_\\]{1,64}`), e.g. `Ticket`, `Change`, `Problem`. |
 | `$itemsId` | Positive item ID. |
-| `$event` | Event slug (`[a-z0-9_]{1,40}`). Built-in `Inbox::*` constants use glpi-realtime's localized labels; custom slugs display `options['message']` in the bell. |
+| `$event` | Event slug (`[a-z0-9_]{1,32}`). Built-in `Inbox::*` constants use glpi-realtime's localized labels; custom slugs display `options['message']` in the bell. |
 | `$userIds` | List of GLPI user IDs (deduplicated; non-positive IDs ignored). |
 | `channel` | `'direct'` (default), `'group'`, or `'other'`. |
-| `message` | Plain-text summary shown in the bell for custom events (trimmed, capped at 240 characters, always rendered as text). |
+| `message` | Plain-text summary shown in the bell for custom events (trimmed so the JSON-encoded `detail` payload fits in `VARCHAR(255)`, always rendered as text). |
 | `detail` | Optional extra JSON-serializable associative array merged into the row's detail payload. |
 | `system` | When `true`, records `actor_users_id = 0` so alerts from background jobs or scanners are delivered even to the user whose request triggered the job. |
 | `flush` | When `true`, writes rows and publishes live pushes immediately instead of waiting for PHP shutdown (recommended in CLI / cron tasks). |
