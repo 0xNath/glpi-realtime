@@ -11,21 +11,27 @@
 A real-time layer for GLPI 11 and 12. Technicians see who else is on a ticket and what
 changes, without reloading the page.
 
-- **Presence**: who is on an item or a list, with GLPI's avatars.
-- **One editor at a time** for an item's fields. GLPI also refuses to save a form that is
-  older than the item.
-- **Live changes**: the ticket's timeline updates as people answer. Lists mark the rows
-  that someone else changed.
-- **Shared drafts**: see who is writing an answer, follow the draft live, and take it
-  over if they left.
-- **Notification bell**: what GLPI would mail (followups, tasks, solutions, approvals,
-  mentions, time to resolve), with read and unread, and "Assume".
+- **Presence**: who is on an item or a search list row, with GLPI's avatars, active/idle
+  rings, composing/editing mini-badges, and live connection RTT.
+- **One editor at a time**: exclusive fields lock and single-solution guard, backed by
+  server-side conflict protection so outdated forms cannot overwrite newer changes.
+- **Live timeline & lists**: new followups, tasks, solutions, and edits appear without
+  reloading, with unread markers, floating jump pills, and scroll-preserving list refresh.
+- **Shared & auto-saved drafts**: followup, task, and solution drafts (content, privacy,
+  form fields, pasted images) are automatically persisted on the server and in
+  `localStorage` so you can resume after a reload or crash with an age & text preview,
+  follow a colleague's draft live in a sandboxed frame, or hand off / take over editing.
+- **Notification bell & full history**: instant bell with queues (*Mine*, *Team*,
+  *Observed*, *Requested*…), `@mentions`, SLA alerts, *Assume*, quick search, keyboard
+  shortcuts (`Alt+N`, `j`/`k`, `m`), browser tab badge, distinct tones, foreground-tab
+  suppression, large-team noise controls, and a filterable history page with batch actions.
+- **Modular & extensible**: toggle each module independently, diagnose the full stack from
+  GLPI's config page, dark-theme & WCAG AA support, and a [public PHP API](docs/integrations.md)
+  for other GLPI plugins.
 
-Presence, list change markers and the single editor work on every enabled GLPI item
-(assets, projects). The live timeline, shared drafts, unread markers and the bell are for
-tickets, changes and problems (see the [feature matrix](docs/configuration.md#feature-matrix)
-by role and item type). GLPI works unchanged when the server, Valkey or the plugin is
-missing.
+See [docs/features.md](docs/features.md) for the complete feature list and the
+[feature matrix](docs/configuration.md#feature-matrix) by role and item type. GLPI works
+unchanged when the server, Valkey or the plugin is missing.
 
 | | |
 |---|---|
@@ -71,6 +77,7 @@ RHEL (.deb, .rpm), a container setup, and how to upgrade.
 
 ## Documentation
 
+- [Features](docs/features.md): complete inventory of all implemented features
 - [Install and upgrade](docs/install.md)
 - [Configuration](docs/configuration.md): settings, who has the plugin, item types, [feature matrix](docs/configuration.md#feature-matrix)
 - [Troubleshooting](docs/troubleshooting.md)
