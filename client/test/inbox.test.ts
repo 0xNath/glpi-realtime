@@ -381,3 +381,12 @@ test("filterByAlertLevel separates bell reception from sound/desktop alert thres
     "urgent keeps only priority >= 5, mentions, and SLA",
   );
 });
+
+test("custom plugin event preserves detail.message through parseList and renders it in eventText", async () => {
+  const { parseList } = await import("../src/inbox.ts");
+  const raw = list([item({ id: 9, event: "sensitive_document", detail: { message: "Sensitive data detected" } })]);
+  const parsed = parseList(raw);
+  assert.equal(parsed?.items[0]?.detail?.message, "Sensitive data detected");
+  assert.equal(eventText(parsed!.items[0]!, "priority", en), "Sensitive data detected");
+  assert.equal(eventText(item({ event: "unknown_custom", detail: null }), "priority", en), en.events.updated);
+});

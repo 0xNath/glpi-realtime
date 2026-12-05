@@ -77,6 +77,7 @@ RHEL (.deb, .rpm), a container setup, and how to upgrade.
 - [Operations](docs/operations.md): health, metrics, performance
 - [Security model](docs/security.md), [reporting a vulnerability](SECURITY.md)
 - [Protocol](docs/protocol.md)
+- [Plugin integrations](docs/integrations.md): pushing bell notifications from other GLPI plugins
 - [Changes](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md): build, tests, translations
 

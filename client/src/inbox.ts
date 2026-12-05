@@ -19,8 +19,8 @@ export interface InboxItem {
   key: string;
   event: string;
   channel: string;
-  /** `count`, `actors`: notifications folded into this one since it was last read. */
-  detail: { fields?: string[]; status?: number; in?: string; role?: string; reason?: string; count?: number; actors?: number[] } | null;
+  /** `count`, `actors`: notifications folded into this one since it was last read; `message`: custom plugin summary. */
+  detail: { fields?: string[]; status?: number; in?: string; role?: string; reason?: string; count?: number; actors?: number[]; message?: string } | null;
   is_read: boolean;
   actor: number;
   /** "YYYY-MM-DD HH:MM:SS", in GLPI's timezone (shown as is). */
@@ -485,7 +485,8 @@ export function eventText(it: InboxItem, style: Preferences["update_message_styl
       const n = Number(it.detail?.count ?? 1);
       const plural = own(t.plural, it.event);
       if (n > 1 && plural) return plural(n);
-      return own(t.events, it.event) ?? t.events.updated;
+      const custom = typeof it.detail?.message === "string" ? it.detail.message.trim() : "";
+      return own(t.events, it.event) ?? (custom || t.events.updated);
     }
   }
 }
@@ -658,6 +659,7 @@ function parseDetail(v: unknown): InboxItem["detail"] {
   if (isString(v.in)) d.in = v.in;
   if (isString(v.role)) d.role = v.role;
   if (isString(v.reason)) d.reason = v.reason;
+  if (isString(v.message)) d.message = v.message;
   return d;
 }
 
