@@ -18,10 +18,10 @@ use Redis;
  */
 final class Api
 {
-    private const VALID_ITEMTYPE  = '/^[A-Za-z_\\\\]{1,64}$/';
-    private const VALID_EVENT     = '/^[a-z0-9_]{1,40}$/';
-    private const VALID_CHANNELS  = ['direct' => true, 'group' => true, 'other' => true];
-    private const MAX_MESSAGE_LEN = 240;
+    private const VALID_ITEMTYPE   = '/^[A-Za-z_\\\\]{1,64}$/';
+    private const VALID_EVENT      = '/^[a-z0-9_]{1,32}$/';
+    private const VALID_CHANNELS   = ['direct' => true, 'group' => true, 'other' => true];
+    private const MAX_DETAIL_BYTES = 255;
 
     /**
      * True when the bell feature is enabled and Valkey responds to PING.
@@ -39,22 +39,17 @@ final class Api
     /**
      * Queue a bell notification (database row + live WebSocket alert) for one or more users.
      *
-     * @param string    $itemtype GLPI item class (e.g. 'Ticket', 'Change', 'Problem', 'Document').
-     * @param int       $itemsId  Positive item ID.
-     * @param string    $event    Lowercase slug (built-in Inbox::* constant or custom plugin slug).
-     * @param list<int> $userIds  Recipient GLPI user IDs.
-     * @param array{
-     *   channel?: string,
-     *   message?: string,
-     *   detail?: array<string, mixed>,
-     *   system?: bool,
-     *   flush?: bool,
-     * } $options Optional settings:
-     *   - channel: 'direct' (default), 'group', or 'other'.
-     *   - message: short plain-text summary shown in the bell for custom events (<= 240 chars).
-     *   - detail: extra JSON-serializable metadata merged into the row's detail payload.
-     *   - system: true for system/cron alerts with no human author (not suppressed for current user).
-     *   - flush: true to flush rows and live pushes immediately (useful inside CLI / cron tasks).
+     * @param string               $itemtype GLPI item class (e.g. 'Ticket', 'Change', 'Problem', 'Document').
+     * @param int                  $itemsId  Positive item ID.
+     * @param string               $event    Lowercase slug (<= 32 chars; built-in Inbox::* or custom plugin slug).
+     * @param list<int>            $userIds  Recipient GLPI user IDs.
+     * @param array<string, mixed> $options  Optional settings:
+     *   - channel (string): 'direct' (default), 'group', or 'other'.
+     *   - message (string): short plain-text summary shown in the bell for custom events
+     *     (trimmed to fit the serialized detail payload within 255 bytes).
+     *   - detail (array<string, mixed>): extra JSON-serializable metadata merged into detail.
+     *   - system (bool): true for system/cron alerts with no human author (not suppressed for current user).
+     *   - flush (bool): true to flush rows and live pushes immediately (useful inside CLI / cron tasks).
      * @return int Number of distinct valid recipients queued.
      */
     public static function notify(
@@ -73,18 +68,14 @@ final class Api
             return 0;
         }
 
-        $channel = $options['channel'] ?? 'direct';
-        if (!isset(self::VALID_CHANNELS[$channel])) {
-            $channel = 'direct';
-        }
+        $rawChannel = $options['channel'] ?? 'direct';
+        $channel = is_string($rawChannel) && isset(self::VALID_CHANNELS[$rawChannel])
+            ? $rawChannel
+            : 'direct';
 
-        $detail = $options['detail'] ?? [];
-        if (isset($options['message'])) {
-            $msg = trim($options['message']);
-            if ($msg !== '') {
-                $detail['message'] = mb_substr($msg, 0, self::MAX_MESSAGE_LEN);
-            }
-        }
+        $rawDetail = isset($options['detail']) && is_array($options['detail']) ? $options['detail'] : [];
+        $rawMessage = isset($options['message']) && is_string($options['message']) ? trim($options['message']) : '';
+        $detail = self::fitDetail($rawDetail, $rawMessage);
 
         $system = !empty($options['system']);
         $queued = [];
@@ -102,5 +93,65 @@ final class Api
         }
 
         return count($queued);
+    }
+
+    /**
+     * Fit the merged detail + message payload into VARCHAR(255) after json_encode().
+     *
+     * @param array<mixed, mixed> $detail
+     * @return array<mixed, mixed>
+     */
+    private static function fitDetail(array $detail, string $message): array
+    {
+        $base = [];
+        if ($detail !== []) {
+            $encoded = json_encode($detail);
+            if ($encoded !== false && strlen($encoded) <= self::MAX_DETAIL_BYTES) {
+                $base = $detail;
+            }
+        }
+
+        if ($message === '') {
+            return $base;
+        }
+
+        $candidate = $base;
+        $candidate['message'] = self::trimMessageToFit($candidate, $message);
+        if ($candidate['message'] !== '') {
+            return $candidate;
+        }
+
+        // Extra detail left no room for the message: prioritize the user-visible message.
+        $fallback = [];
+        $trimmed = self::trimMessageToFit($fallback, $message);
+        if ($trimmed !== '') {
+            $fallback['message'] = $trimmed;
+            return $fallback;
+        }
+
+        return $base;
+    }
+
+    /**
+     * @param array<mixed, mixed> $base
+     */
+    private static function trimMessageToFit(array $base, string $message): string
+    {
+        $msg = mb_substr($message, 0, self::MAX_DETAIL_BYTES);
+        while ($msg !== '') {
+            $base['message'] = $msg;
+            $encoded = json_encode($base);
+            if ($encoded !== false && strlen($encoded) <= self::MAX_DETAIL_BYTES) {
+                return $msg;
+            }
+            $over = $encoded === false ? 1 : (strlen($encoded) - self::MAX_DETAIL_BYTES);
+            $drop = max(1, (int) ceil($over / 6));
+            $len = mb_strlen($msg);
+            if ($drop >= $len) {
+                return '';
+            }
+            $msg = mb_substr($msg, 0, $len - $drop);
+        }
+        return '';
     }
 }
