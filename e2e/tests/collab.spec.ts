@@ -209,8 +209,10 @@ test("checking a task checkbox does not block saving a ticket field edit", async
   await bob.page.reload();
   await expect(bob.page.locator(".itil-timeline")).toContainText(marker, { timeout: 20_000 });
 
-  // Wait >1s so date_mod (second-precision in MariaDB) is guaranteed to advance on task check.
-  await bob.page.waitForTimeout(1100);
+  // Wait until the wall-clock second advances so date_mod (1-second precision in MariaDB)
+  // is guaranteed to change when toggling the task checkbox.
+  const loadedSec = Math.floor(Date.now() / 1000);
+  await expect.poll(() => Math.floor(Date.now() / 1000)).toBeGreaterThan(loadedSec);
   const taskItem = bob.page.locator(".timeline-item").filter({ hasText: marker }).first();
   const toggle = taskItem.locator("input.task-state-checkbox, [onclick*='change_task_state']").first();
   await expect(toggle).toBeVisible();
