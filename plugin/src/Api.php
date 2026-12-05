@@ -73,13 +73,13 @@ final class Api
             return 0;
         }
 
-        $channel = isset($options['channel']) && is_string($options['channel']) ? $options['channel'] : 'direct';
+        $channel = $options['channel'] ?? 'direct';
         if (!isset(self::VALID_CHANNELS[$channel])) {
             $channel = 'direct';
         }
 
-        $detail = isset($options['detail']) && is_array($options['detail']) ? $options['detail'] : [];
-        if (isset($options['message']) && is_string($options['message'])) {
+        $detail = $options['detail'] ?? [];
+        if (isset($options['message'])) {
             $msg = trim($options['message']);
             if ($msg !== '') {
                 $detail['message'] = mb_substr($msg, 0, self::MAX_MESSAGE_LEN);
