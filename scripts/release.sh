@@ -52,6 +52,7 @@ install -m 755 "$BIN" "$S/bin/glpi-realtime"
 cp -r deploy/examples "$S/deploy/" && cp deploy/install.sh deploy/update.sh deploy/notes.sh "$S/deploy/"
 cp README.md CHANGELOG.md LICENSE "$S/" && cp -r docs "$S/"
 # install.sh expects the repository layout: plugin files and the bundle next to it.
+cp LICENSE "$S/plugin/"
 cp -r plugin/setup.php plugin/hook.php plugin/src plugin/ajax plugin/front plugin/locales plugin/public "$S/plugin/"
 tar -C dist/stage -czf "dist/glpi-realtime-$VERSION-linux-$ARCH.tar.gz" "glpi-realtime-$VERSION"
 
