@@ -102,6 +102,41 @@ check(str_contains(Session::$messages[0][0] ?? '', 'bob') && Session::$messages[
 
 ConcurrencyGuard::$actorReader = null;
 
+// Synthetic/virtual keys added by GLPI's Ticket::showForm() (e.g. `_olas_id`) are not
+// present on the fresh getFromDB() row during pre_item_update and must not break the
+// fingerprint when a timeline-only action (such as checking a task) bumps date_mod.
+Session::$messages = [];
+$tShowForm = new Ticket([
+    'id'                   => 6,
+    'status'               => 2,
+    'itilcategories_id'    => 0,
+    'date_mod'             => '2026-12-05 16:04:06',
+    'users_id_lastupdater' => 7,
+    '_olas_id'             => [],
+]);
+$sfHtml = ConcurrencyGuard::field($tShowForm);
+preg_match('/<input type="hidden" name="_glpi_rt_state" value="([0-9a-f]{64})" \/>/', $sfHtml, $sfm);
+$sfState = $sfm[1] ?? '';
+
+// Simulate pre_item_update after ticking a task checkbox: fresh DB row has no `_olas_id`
+// and an advanced `date_mod`.
+$tDb = new Ticket([
+    'id'                   => 6,
+    'status'               => 2,
+    'itilcategories_id'    => 0,
+    'date_mod'             => '2026-12-05 16:05:10',
+    'users_id_lastupdater' => 7,
+]);
+$tDb->input = [
+    'id'                => 6,
+    'itilcategories_id' => 12,
+    '_glpi_rt_date_mod' => '2026-12-05 16:04:06',
+    '_glpi_rt_state'    => $sfState,
+];
+ConcurrencyGuard::onPreUpdate($tDb);
+check($tDb->input === ['id' => 6, 'itilcategories_id' => 12], 'virtual _olas_id from showForm does not cause false conflict after task check');
+check(Session::$messages === [], 'no error message when only _olas_id differed');
+
 // Updates that do not come from the form (followups, API, rules) are not affected.
 $t->input = ['id' => 5, 'status' => 4];
 ConcurrencyGuard::onPreUpdate($t);

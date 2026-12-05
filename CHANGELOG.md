@@ -4,6 +4,15 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+- Fixed a false-positive conflict in `ConcurrencyGuard` ("changed this item while you were
+  editing it") when saving a ticket form after ticking a task checkbox: GLPI's
+  `Ticket::showForm()` attaches virtual `_`-prefixed keys (such as `_olas_id`) to
+  `$item->fields` that do not exist on the fresh `getFromDB()` row during `pre_item_update`.
+  `ConcurrencyGuard` now excludes `_`-prefixed virtual keys and snapshots the canonical DB
+  row when rendering the form.
+
 ## 1.0.0 (2026-12-05)
 
 First stable `1.0.0` release of **glpi-realtime** for GLPI 11 and 12.

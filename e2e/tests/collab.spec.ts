@@ -195,3 +195,39 @@ test("GLPI refuses a second solution, whatever the browser does", async ({ brows
   await bob.page.reload();
   await expect(bob.page.locator(".itil-timeline")).not.toContainText("second solution e2e");
 });
+
+test("checking a task checkbox does not block saving a ticket field edit", async ({ browser, ticket }) => {
+  const bob = await login(browser, "bob");
+  await openTicketAsAllowed(bob, ticket);
+
+  // Add a TODO task first, then reload so form#itil-form starts cleanly with the task present.
+  const marker = `task-guard-e2e-${Date.now()}`;
+  await openAnswer(bob.page, "TicketTask");
+  await typeAnswer(bob.page, "TicketTask", marker);
+  await bob.page.locator("#new-TicketTask-block button[type=submit][name=add]").click();
+  await expect(bob.page.locator(".itil-timeline")).toContainText(marker, { timeout: 20_000 });
+  await bob.page.reload();
+  await expect(bob.page.locator(".itil-timeline")).toContainText(marker, { timeout: 20_000 });
+
+  // Wait >1s so date_mod (second-precision in MariaDB) is guaranteed to advance on task check.
+  await bob.page.waitForTimeout(1100);
+  const taskItem = bob.page.locator(".timeline-item").filter({ hasText: marker }).first();
+  const toggle = taskItem.locator("input.task-state-checkbox, [onclick*='change_task_state']").first();
+  await expect(toggle).toBeVisible();
+  const stateResp = bob.page.waitForResponse((r) => r.url().includes("ajax/timeline.php") && r.request().method() === "POST");
+  await toggle.click();
+  expect((await stateResp).status()).toBe(200);
+
+  // Edit a ticket field and save: ConcurrencyGuard must accept the update (no false conflict).
+  const extId = `guard-ok-${Date.now()}`;
+  const extInput = bob.page.locator("#itil-form input[name='externalid']");
+  await expect(extInput).toBeVisible();
+  await extInput.fill(extId);
+  await Promise.all([
+    bob.page.waitForEvent("load"),
+    bob.page.locator("button[name='update'][form='itil-form']").first().click(),
+  ]);
+  await expect(bob.page.locator("body")).not.toContainText(/changed this item while you were editing it|a modifié cet élément pendant que vous l'éditiez/i);
+  await expect(bob.page.locator("#itil-form input[name='externalid']")).toHaveValue(extId);
+  await bob.context.close();
+});

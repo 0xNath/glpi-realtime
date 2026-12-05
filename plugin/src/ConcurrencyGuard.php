@@ -68,25 +68,29 @@ final class ConcurrencyGuard
         if ($item->isNewItem() || !in_array($item::class, Settings::enabledItemtypes(), true) || !array_key_exists('date_mod', $item->fields)) {
             return '';
         }
+        $fields = self::canonicalFields($item);
         return sprintf(
             '<input type="hidden" name="%s" value="%s" /><input type="hidden" name="%s" value="%s" />',
             self::FIELD,
-            htmlescape((string) ($item->fields['date_mod'] ?? '')),
+            htmlescape((string) ($fields['date_mod'] ?? '')),
             self::STATE_FIELD,
-            htmlescape(self::fingerprint($item))
+            htmlescape(self::fingerprint($item, $fields))
         );
     }
 
     /**
      * Deterministic SHA-256 fingerprint of an item's editable fields and (for ITIL objects)
-     * its actors, excluding non-editable metadata / timeline side-effect columns.
+     * its actors, excluding non-editable metadata, timeline side-effect columns, and
+     * virtual `_`-prefixed keys attached by GLPI's showForm() (such as `_olas_id`).
+     *
+     * @param array<string, mixed>|null $sourceFields Optional canonical DB row override.
      */
-    public static function fingerprint(CommonDBTM $item): string
+    public static function fingerprint(CommonDBTM $item, ?array $sourceFields = null): string
     {
         $fields = [];
-        foreach ($item->fields as $key => $value) {
+        foreach (($sourceFields ?? $item->fields) as $key => $value) {
             $k = (string) $key;
-            if (in_array($k, Events::NOISE, true)) {
+            if (str_starts_with($k, '_') || in_array($k, Events::NOISE, true)) {
                 continue;
             }
             if ($value === null) {
@@ -103,6 +107,28 @@ final class ConcurrencyGuard
             JSON_INVALID_UTF8_SUBSTITUTE
         );
         return hash('sha256', (string) $payload);
+    }
+
+    /**
+     * Read the canonical DB row during showForm() so mutations applied by GLPI's form
+     * rendering (e.g. restoreSavedValues(), `_olas_id`) never diverge from the fresh
+     * getFromDB() row seen later in pre_item_update. Falls back to `$item->fields`.
+     *
+     * @return array<string, mixed>
+     */
+    private static function canonicalFields(CommonDBTM $item): array
+    {
+        global $DB;
+        $id = $item->getID();
+        if (!$DB instanceof DBmysql || $id <= 0) {
+            return $item->fields;
+        }
+        $row = $DB->request([
+            'FROM'  => $item::getTable(),
+            'WHERE' => [$item::getIndexName() => $id],
+            'LIMIT' => 1,
+        ])->current();
+        return is_array($row) ? $row : $item->fields;
     }
 
     /**
