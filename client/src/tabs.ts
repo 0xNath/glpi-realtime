@@ -83,7 +83,10 @@ function defaultChannel(win: Window, name: string): ChannelLike | null {
   const BC = (win as unknown as { BroadcastChannel?: new (n: string) => ChannelLike }).BroadcastChannel;
   if (typeof BC !== "function") return null;
   try {
-    return new BC(name);
+    const ch = new BC(name);
+    // In Node.js test environments, an unclosed BroadcastChannel keeps the event loop alive.
+    (ch as { unref?: () => void }).unref?.();
+    return ch;
   } catch {
     return null;
   }
