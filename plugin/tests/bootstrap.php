@@ -113,6 +113,12 @@ function getUserName(int|string $id, int $link = 0, bool $disable_anon = false):
     return User::$db[(int) $id]['name'] ?? '';
 }
 
+function formatUserName(int $id, string $login, string $realname, string $firstname, int $link = 0, int $cut = 0, bool $force_config = false): string
+{
+    $full = trim($realname . ' ' . $firstname);
+    return $full !== '' ? $full : $login;
+}
+
 function htmlescape(mixed $str): string
 {
     return htmlspecialchars((string) $str, ENT_QUOTES);
@@ -256,6 +262,8 @@ abstract class CommonITILObject extends CommonDBTM
 
 final class Ticket extends CommonITILObject
 {
+    public const STEAL = 16384;
+
     /** @var array<int, array<int, list<int>>> tickets_id => type => users */
     public static array $actors = [];
 

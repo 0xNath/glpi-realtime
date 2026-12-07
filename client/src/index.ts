@@ -12,7 +12,8 @@ import { AnchorReporter, bellProblems, checkPage, listProblems, MARK, SEL, timel
 import { LiveTimeline, TIMELINE_EVENTS } from "./timeline.ts";
 import { Toasts } from "./notifications.ts";
 import { InboxPage } from "./page.ts";
-import { Chime } from "./sound.ts";
+import { Chime, type SoundKind } from "./sound.ts";
+import { TabCoordinator } from "./tabs.ts";
 import { liveStatus, render, setStatus } from "./presence.ts";
 import { markRows, markTimeline } from "./unread.ts";
 import { UpdatesBanner } from "./updates.ts";
@@ -63,13 +64,28 @@ function startInbox(client: RealtimeClient, rootDoc: string): void {
       return;
     }
     const pageRoot = document.getElementById("glpi-rt-inbox-page");
-    const ctl = new InboxController(api, !!pageRoot);
+    const tabs = new TabCoordinator({ win: window, doc: document });
+    const ctl = new InboxController(api, !!pageRoot, { tabs });
     const chime = new Chime(window);
+    const playChime = (kind?: SoundKind, opts?: { force?: boolean; volume?: number }) => {
+      if (opts?.force) {
+        chime.play(kind, opts);
+        return;
+      }
+      if (chime.canPlay()) {
+        if (tabs.claimChime()) chime.play(kind, opts);
+      } else {
+        tabs.requestRing(kind ?? "default");
+      }
+    };
+    tabs.onRingRequest((kind) => {
+      if (chime.canPlay() && tabs.claimChime()) chime.play(kind);
+    });
     if (pageRoot) {
       ctl.withRead = true;
-      new InboxPage(pageRoot, ctl, api, t, (kind, opts) => chime.play(kind, opts));
+      new InboxPage(pageRoot, ctl, api, t, playChime);
     } else {
-      const bell = new Bell({ doc: document, ctl, api, t, rootDoc, ring: (kind, opts) => chime.play(kind, opts) });
+      const bell = new Bell({ doc: document, ctl, api, t, rootDoc, tabs, ring: playChime });
       report?.report(bellProblems(document, bell.docked));
       // Lists: the rows of items with unread notifications, kept in step with the bell.
       ctl.onChange((l) => {
@@ -87,7 +103,8 @@ function startInbox(client: RealtimeClient, rootDoc: string): void {
     setInterval(() => {
       if (client.state !== "open") ctl.refresh();
     }, 60_000);
-    void ctl.load();
+    if (pageRoot) void ctl.load();
+    else ctl.seed(first);
   });
 }
 

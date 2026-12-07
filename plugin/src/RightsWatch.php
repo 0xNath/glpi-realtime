@@ -125,6 +125,9 @@ final class RightsWatch
                 }
             }
         }
+        if ($revoke !== [] || $regrant !== []) {
+            InboxCache::invalidateUsers([...$revoke, ...$regrant], $r);
+        }
         return $rooms;
     }
 

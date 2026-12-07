@@ -96,6 +96,12 @@ final class InboxStore
      */
     public static function list(int $uid, bool $withRead = false, bool $full = false): array
     {
+        $ctx = InboxCache::contextHash($withRead, $full);
+        $cached = InboxCache::get($uid, $ctx);
+        if ($cached !== null) {
+            return $cached;
+        }
+
         global $DB;
         $prefs = InboxPreferences::get($uid);
         $where = ['users_id' => $uid];
@@ -109,27 +115,45 @@ final class InboxStore
             }
         }
 
-        // Items, checked by GLPI in this session.
-        $objects = [];
+        // Collect unique (itemtype, id) candidates up to MAX_ITEMS, then batch-filter
+        // deleted/missing rows in one query per type before GLPI's per-item READ check.
+        $candidates = [];
+        $byType = [];
         foreach ($rows as $r) {
-            $key = $r['itemtype'] . ':' . $r['items_id'];
-            if (!array_key_exists($key, $objects) && count($objects) < self::MAX_ITEMS) {
-                $objects[$key] = self::describe((string) $r['itemtype'], (int) $r['items_id'], $full);
+            $type = (string) $r['itemtype'];
+            $id = (int) $r['items_id'];
+            $key = $type . ':' . $id;
+            if (!isset($candidates[$key]) && count($candidates) < self::MAX_ITEMS) {
+                $candidates[$key] = [$type, $id];
+                $byType[$type][] = $id;
             }
         }
         foreach (self::unassigned($uid) as $t) {
-            $key = 'Ticket:' . $t['id'];
-            if (array_key_exists($key, $objects) || count($objects) >= self::MAX_ITEMS) {
+            $id = $t['id'];
+            $key = 'Ticket:' . $id;
+            if (isset($candidates[$key]) || count($candidates) >= self::MAX_ITEMS) {
                 continue;
             }
-            $objects[$key] = self::describe('Ticket', (int) $t['id'], $full);
+            $candidates[$key] = ['Ticket', $id];
+            $byType['Ticket'][] = $id;
             $rows[] = [
-                'id' => 0, 'itemtype' => 'Ticket', 'items_id' => (int) $t['id'], 'event' => Inbox::CREATED,
+                'id' => 0, 'itemtype' => 'Ticket', 'items_id' => $id, 'event' => Inbox::CREATED,
                 'channel' => 'broadcast', 'detail' => '', 'is_read' => 0, 'actor_users_id' => 0,
                 'date_creation' => $t['date_creation'],
             ];
         }
-        $objects = array_filter($objects);
+        $alive = self::existingIds($byType);
+        $entityNames = [];
+        $objects = [];
+        foreach ($candidates as $key => [$type, $id]) {
+            if (!isset($alive[$type][$id])) {
+                continue;
+            }
+            $described = self::describe($type, $id, $full, $entityNames);
+            if ($described !== null) {
+                $objects[$key] = $described;
+            }
+        }
         self::addAssignments($objects);
 
         $myGroups = array_values(array_map('intval', (array) ($_SESSION['glpigroups'] ?? [])));
@@ -178,7 +202,7 @@ final class InboxStore
         }
         unset($o);
 
-        return [
+        $result = [
             'items'          => $items,
             'objects'        => $objects,
             'users'          => self::names(array_keys($actors)),
@@ -186,20 +210,51 @@ final class InboxStore
             'preferences'    => $prefs,
             'can_see_others' => Session::haveRight('ticket', \Ticket::STEAL),
         ];
+        InboxCache::set($uid, $ctx, $result);
+        return $result;
+    }
+
+    /**
+     * Batch-checks which candidate IDs exist and are not deleted, skipping entire item types
+     * the session cannot view (`canView()`). One query per itemtype instead of one per item.
+     *
+     * @param array<string, list<int>> $byType
+     * @return array<string, array<int, true>>
+     */
+    private static function existingIds(array $byType): array
+    {
+        global $DB;
+        $alive = [];
+        foreach ($byType as $type => $ids) {
+            if ($ids === [] || !is_a($type, CommonDBTM::class, true) || !$type::canView()) {
+                continue;
+            }
+            $table = $type::getTable();
+            $where = ['id' => array_values(array_unique($ids))];
+            if ($DB->fieldExists($table, 'is_deleted')) {
+                $where['is_deleted'] = 0;
+            }
+            foreach ($DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => $where]) as $row) {
+                $alive[$type][(int) $row['id']] = true;
+            }
+        }
+        return $alive;
     }
 
     /**
      * What the bell shows of an item, or null when GLPI refuses READ.
+     * Uses `can($id, READ)` directly (which loads the row once) instead of `getFromDB()` + `can()`.
      *
+     * @param array<int, string> $entityNames memoized entity dropdown labels for `$full`
      * @return array<string, mixed>|null
      */
-    private static function describe(string $type, int $id, bool $full): ?array
+    private static function describe(string $type, int $id, bool $full, array &$entityNames = []): ?array
     {
         if (!is_a($type, CommonDBTM::class, true)) {
             return null;
         }
         $item = new $type();
-        if (!$item->getFromDB($id) || !empty($item->fields['is_deleted']) || !$item->can($id, READ)) {
+        if (!$item->can($id, READ) || !empty($item->fields['is_deleted'])) {
             return null;
         }
         $f = $item->fields;
@@ -216,7 +271,9 @@ final class InboxStore
             $o['can_assign'] = $item->canAssignToMe();
             if ($full) {
                 $o['priority_label'] = CommonITILObject::getPriorityName($o['priority']);
-                $o['entity'] = \Dropdown::getDropdownName('glpi_entities', (int) $f['entities_id']);
+                $eid = (int) ($f['entities_id'] ?? 0);
+                $entityNames[$eid] ??= \Dropdown::getDropdownName('glpi_entities', $eid);
+                $o['entity'] = $entityNames[$eid];
                 $o['type_label'] = $item instanceof \Ticket ? \Ticket::getTicketTypeName((int) $f['type']) : $type::getTypeName(1);
                 $o['requesters'] = array_values(array_map(
                     static fn(array $u) => getUserName((int) $u['users_id']),
@@ -309,9 +366,37 @@ final class InboxStore
     /** @param list<int> $uids @return array<int, string> */
     private static function names(array $uids): array
     {
+        global $DB;
         $out = [];
+        $positive = [];
         foreach ($uids as $u) {
-            $out[$u] = $u > 0 ? getUserName($u) : '';
+            if ($u > 0) {
+                $positive[$u] = $u;
+            } else {
+                $out[$u] = '';
+            }
+        }
+        if ($positive === []) {
+            return $out;
+        }
+        if (isset($DB)) {
+            foreach ($DB->request([
+                'SELECT' => ['id', 'name', 'realname', 'firstname'],
+                'FROM'   => 'glpi_users',
+                'WHERE'  => ['id' => array_values($positive)],
+            ]) as $row) {
+                $id = (int) $row['id'];
+                $out[$id] = formatUserName(
+                    $id,
+                    (string) ($row['name'] ?? ''),
+                    (string) ($row['realname'] ?? ''),
+                    (string) ($row['firstname'] ?? ''),
+                );
+                unset($positive[$id]);
+            }
+        }
+        foreach ($positive as $u) {
+            $out[$u] = getUserName($u);
         }
         return $out;
     }
@@ -323,6 +408,7 @@ final class InboxStore
         global $DB;
         $res = $DB->update(Inbox::TABLE, ['is_read' => (int) $read, 'date_mod' => date('Y-m-d H:i:s')], ['id' => $id, 'users_id' => $uid, 'is_read' => (int) !$read]);
         $changed = $res && Compat::affectedRows($DB) > 0;
+        InboxCache::invalidateUsers([$uid]);
         InboxBuffer::sync($uid);
         // Shared only when it was unread: reading again (another tab, a retry) shares nothing.
         $row = $read && $changed ? $DB->request(['SELECT' => ['itemtype', 'items_id', 'event'], 'FROM' => Inbox::TABLE, 'WHERE' => ['id' => $id, 'users_id' => $uid]])->current() : null;
@@ -374,6 +460,7 @@ final class InboxStore
             $changed = $offered = true;
         }
         if ($changed) {
+            InboxCache::invalidateUsers([$uid]);
             InboxBuffer::sync($uid);
         }
         self::share($uid, $type, $id, $events, $offered);
@@ -403,6 +490,7 @@ final class InboxStore
             [$type, $id] = explode(':', $i['key']);
             self::markItemRead($uid, $type, (int) $id);
         }
+        InboxCache::invalidateUsers([$uid]);
         InboxBuffer::sync($uid);
     }
 
@@ -418,6 +506,10 @@ final class InboxStore
         $n += Compat::affectedRows($DB);
         // Unread ones of users who never come back: bounded too.
         $DB->delete(Inbox::TABLE, ['date_creation' => ['<', date('Y-m-d H:i:s', time() - 6 * $days * DAY_TIMESTAMP)]]);
-        return $n + Compat::affectedRows($DB);
+        $total = $n + Compat::affectedRows($DB);
+        if ($total > 0) {
+            InboxCache::invalidateAll();
+        }
+        return $total;
     }
 }

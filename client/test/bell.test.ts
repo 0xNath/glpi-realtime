@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { Bell, InboxController, setTabBadge, tabBadgeEnabled } from "../src/bell.ts";
 import { type InboxApi, type InboxItem, type InboxList, LABELS, type Preferences } from "../src/inbox.ts";
 import { soundDistinct, type SoundKind, soundVolume } from "../src/sound.ts";
+import { TabCoordinator } from "../src/tabs.ts";
 import { event, page, tick } from "./dom.ts";
 
 // The bell's DOM code, in a DOM without a browser (linkedom). End-to-end tests check it in
@@ -1029,4 +1030,78 @@ test("foreground room suppression skips sound for the currently open ticket only
   await new Promise((r) => setTimeout(r, 300));
   await tick();
   assert.deepEqual(ringCalls, ["mention"], "sound still plays for other tickets");
+});
+
+test("tab title stays clean while visible (URL copy) and shows count only on hidden leader tab", async () => {
+  const { document, window: win } = page(`<!doctype html><html lang="en"><head><title>GLPI - Ticket #42</title></head><body></body></html>`);
+  let vis: DocumentVisibilityState = "visible";
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => vis });
+
+  const peers = new Set<{ listeners: Set<(e: { data: unknown }) => void>; closed: boolean }>();
+  const hub = () => {
+    const peer = { listeners: new Set<(e: { data: unknown }) => void>(), closed: false };
+    peers.add(peer);
+    return {
+      postMessage(msg: unknown) {
+        if (peer.closed) return;
+        const copy = structuredClone(msg);
+        for (const other of peers) if (other !== peer && !other.closed) for (const fn of other.listeners) fn({ data: copy });
+      },
+      addEventListener(_t: "message", fn: (e: { data: unknown }) => void) { peer.listeners.add(fn); },
+      removeEventListener(_t: "message", fn: (e: { data: unknown }) => void) { peer.listeners.delete(fn); },
+      close() { peer.closed = true; peers.delete(peer); },
+    };
+  };
+  const map = new Map<string, string>();
+  const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v), removeItem: (k: string) => void map.delete(k) };
+  Object.defineProperty(win, "localStorage", { configurable: true, value: storage });
+
+  let now = 1_000;
+  const tabs1 = new TabCoordinator({ win, doc: document, now: () => now, createChannel: hub, heartbeatMs: 0 });
+  const fake = fakeApi(list([item({ id: 1, key: "Ticket:1" }), item({ id: 2, key: "Ticket:2" })]));
+  const ctl1 = new InboxController(fake.api, false, { tabs: tabs1 });
+  let rings1 = 0;
+  new Bell({ doc: document, ctl: ctl1, api: fake.api, t: en, rootDoc: "", tabs: tabs1, ring: () => rings1++, go: () => {} });
+  await ctl1.load();
+
+  // Tab is visible -> title must stay clean so copying URL from address bar never copies "(2) ".
+  assert.equal(document.title, "GLPI - Ticket #42");
+
+  // User switches to another tab -> hidden leader tab displays "(2) "
+  vis = "hidden";
+  document.dispatchEvent(event("visibilitychange"));
+  assert.equal(document.title, "(2) GLPI - Ticket #42");
+
+  // Second tab opens and takes leadership -> tab 1 strips "(2) " immediately
+  now += 500;
+  const { document: doc2, window: win2 } = page(`<!doctype html><html lang="en"><head><title>GLPI - Home</title></head><body></body></html>`);
+  let vis2: DocumentVisibilityState = "hidden";
+  Object.defineProperty(doc2, "visibilityState", { configurable: true, get: () => vis2 });
+  Object.defineProperty(win2, "localStorage", { configurable: true, value: storage });
+  const tabs2 = new TabCoordinator({ win: win2, doc: doc2, now: () => now, createChannel: hub, heartbeatMs: 0 });
+  const ctl2 = new InboxController(fake.api, false, { tabs: tabs2 });
+  let rings2 = 0;
+  new Bell({ doc: doc2, ctl: ctl2, api: fake.api, t: en, rootDoc: "", tabs: tabs2, ring: () => rings2++, go: () => {} });
+  await ctl2.load();
+
+  assert.equal(document.title, "GLPI - Ticket #42", "follower tab stripped count");
+  assert.equal(doc2.title, "(2) GLPI - Home", "new hidden leader shows count");
+
+  // New notification arrives -> only leader (tab 2) rings
+  fake.set(list([item({ id: 1, key: "Ticket:1" }), item({ id: 2, key: "Ticket:2" }), item({ id: 3, key: "Ticket:3", ts: 3000 })]));
+  ctl2.refresh(true);
+  await new Promise((r) => setTimeout(r, 300));
+  await tick();
+  assert.equal(rings2, 1, "leader rang once");
+  assert.equal(rings1, 0, "follower stayed silent");
+
+  // Leader closes -> tab 1 takes over and shows "(3) " (since it is hidden)
+  tabs2.destroy();
+  assert.equal(document.title, "(3) GLPI - Ticket #42");
+
+  // Switching back to tab 1 (visible) -> strips "(3) " cleanly for URL copy
+  vis = "visible";
+  document.dispatchEvent(event("visibilitychange"));
+  assert.equal(document.title, "GLPI - Ticket #42");
+  tabs1.destroy();
 });
