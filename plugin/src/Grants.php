@@ -111,6 +111,176 @@ final class Grants
     }
 
     /**
+     * Batch-checks and writes grants for a list page (`ajax/grants.php`, up to 200 rooms).
+     *
+     * - Checks already-granted rooms in one `EXISTS` pipeline (permitted by the `rt-glpi` ACL,
+     *   unlike `HGET` which is absent from `valkey.conf.example`).
+     * - Batch-filters missing/deleted rows per itemtype before checking `$item->can($id, READ)`
+     *   once per remaining item (no redundant `getFromDB()`).
+     * - Writes all newly granted rooms in a single Valkey pipeline with one `TTL` lookup.
+     *
+     * @param list<mixed> $rawRooms
+     * @return list<string>
+     */
+    public static function grantRooms(array $rawRooms, int $limit = 200): array
+    {
+        $enabled = Settings::enabledItemtypes();
+        /** @var array<string, array{0: class-string<CommonDBTM>, 1: int}> $parsed */
+        $parsed = [];
+        foreach ($rawRooms as $raw) {
+            if (!is_string($raw) || isset($parsed[$raw])) {
+                continue;
+            }
+            if (preg_match('/^([A-Za-z_][A-Za-z0-9_\\\\]*):([1-9][0-9]*)$/', $raw, $m) !== 1) {
+                continue;
+            }
+            $type = $m[1];
+            $id = (int) $m[2];
+            if (!in_array($type, $enabled, true) || !is_a($type, CommonDBTM::class, true)) {
+                continue;
+            }
+            $parsed[$raw] = [$type, $id];
+            if (count($parsed) >= $limit) {
+                break;
+            }
+        }
+        if ($parsed === []) {
+            return [];
+        }
+
+        $hash = SessionToken::currentHash();
+        if ($hash === null) {
+            return [];
+        }
+
+        $keys = array_keys($parsed);
+        // Already granted to this session (one EXISTS pipeline, zero SQL).
+        /** @var list<bool> $have */
+        $have = Valkey::run(static function (Redis $r) use ($hash, $keys): array {
+            $pipe = $r->multi(Redis::PIPELINE);
+            foreach ($keys as $room) {
+                $pipe->exists(Valkey::key('g:' . $hash . ':' . $room));
+            }
+            $res = $pipe->exec();
+            if (!is_array($res)) {
+                return [];
+            }
+            return array_map(static fn(mixed $v): bool => is_int($v) ? $v > 0 : (bool) $v, $res);
+        }, []);
+
+        $rooms = [];
+        /** @var array<string, array{0: class-string<CommonDBTM>, 1: int}> $missing */
+        $missing = [];
+        /** @var array<class-string<CommonDBTM>, list<int>> $byType */
+        $byType = [];
+        foreach ($keys as $i => $room) {
+            if ($have[$i] ?? false) {
+                $rooms[] = $room;
+                continue;
+            }
+            $missing[$room] = $parsed[$room];
+            $byType[$parsed[$room][0]][] = $parsed[$room][1];
+        }
+        if ($missing === []) {
+            return $rooms;
+        }
+
+        // Batch-filter missing/deleted rows and types without canView() when $DB is available.
+        $alive = self::existingIds($byType);
+
+        /** @var array<string, array<string, string>> $toWrite */
+        $toWrite = [];
+        /** @var list<string> $toDelete */
+        $toDelete = [];
+        foreach ($missing as $room => [$type, $id]) {
+            if ($alive !== null && !isset($alive[$type][$id])) {
+                $toDelete[] = $room;
+                continue;
+            }
+            $item = new $type();
+            if (!$item->can($id, READ) || !empty($item->fields['is_deleted'])) {
+                $toDelete[] = $room;
+                continue;
+            }
+            $toWrite[$room] = array_map(static fn(bool $b): string => $b ? '1' : '0', self::flags($item));
+        }
+
+        if ($toWrite === [] && $toDelete === []) {
+            return $rooms;
+        }
+
+        $sessionKey = SessionToken::sessionKey($hash);
+        $written = Valkey::run(static function (Redis $r) use ($hash, $sessionKey, $toWrite, $toDelete): bool {
+            $ttl = $toWrite !== [] ? $r->ttl($sessionKey) : 0;
+            $canWrite = $toWrite !== [] && is_int($ttl) && $ttl > 0;
+            if (!$canWrite && $toDelete === []) {
+                return false;
+            }
+            $mine = Valkey::key('gs:' . $hash);
+            $sessionTtl = Settings::sessionTtl();
+            $pipe = $r->multi(Redis::PIPELINE);
+            foreach ($toDelete as $room) {
+                $pipe->del(Valkey::key('g:' . $hash . ':' . $room))
+                    ->sRem(Valkey::key('gi:' . $room), $hash);
+            }
+            if ($canWrite) {
+                foreach ($toWrite as $room => $flags) {
+                    $key = Valkey::key('g:' . $hash . ':' . $room);
+                    $index = Valkey::key('gi:' . $room);
+                    $pipe->del($key)
+                        ->hMSet($key, $flags)
+                        ->expire($key, $ttl)
+                        ->sAdd($index, $hash)
+                        ->expire($index, $sessionTtl)
+                        ->sAdd($mine, $room);
+                }
+                $pipe->expire($mine, $ttl);
+            }
+            $pipe->exec();
+            return $canWrite;
+        }, false);
+
+        if ($written) {
+            foreach (array_keys($toWrite) as $room) {
+                $rooms[] = $room;
+            }
+        }
+        return $rooms;
+    }
+
+    /**
+     * Batch-checks which candidate IDs exist and are not deleted, skipping types without `canView()`.
+     * Returns null when `$DB` is not initialized (standalone unit tests without a DB stub).
+     *
+     * @param array<class-string<CommonDBTM>, list<int>> $byType
+     * @return array<class-string<CommonDBTM>, array<int, true>>|null
+     */
+    private static function existingIds(array $byType): ?array
+    {
+        global $DB;
+        if (!$DB instanceof \DBmysql) {
+            return null;
+        }
+        $alive = [];
+        foreach ($byType as $type => $ids) {
+            if ($ids === [] || !$type::canView()) {
+                continue;
+            }
+            $table = $type::getTable();
+            $where = ['id' => array_values(array_unique($ids))];
+            if ($DB->fieldExists($table, 'is_deleted')) {
+                $where['is_deleted'] = 0;
+            }
+            foreach ($DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => $where]) as $row) {
+                if (is_numeric($row['id'] ?? null)) {
+                    $alive[$type][(int) $row['id']] = true;
+                }
+            }
+        }
+        return $alive;
+    }
+
+    /**
      * Deletes every grant of one session (its user's rights changed). Returns the rooms.
      *
      * @return list<string>

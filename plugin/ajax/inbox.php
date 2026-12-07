@@ -14,6 +14,7 @@
  */
 
 use GlpiPlugin\Realtime\Access;
+use GlpiPlugin\Realtime\InboxCache;
 use GlpiPlugin\Realtime\InboxStore;
 use GlpiPlugin\Realtime\InboxView;
 
@@ -52,8 +53,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 // Self-service users get the bell too, with a single "All" tab (queues are technicians').
-echo json_encode(['enabled' => true, 'interface' => Session::getCurrentInterface()] + InboxStore::list(
+$list = InboxStore::list(
     $uid,
     withRead: ($_GET['read'] ?? '0') === '1',
     full: ($_GET['full'] ?? '0') === '1',
-));
+);
+header('X-GLPI-Realtime-Cache: ' . InboxCache::$lastOutcome);
+echo json_encode(['enabled' => true, 'interface' => Session::getCurrentInterface()] + $list);
