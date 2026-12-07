@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 
 import { LiveTimeline, syncTimeline, type TimelineClient } from "../src/timeline.ts";
+import { TabCoordinator } from "../src/tabs.ts";
 import { event, page } from "./dom.ts";
 
 // The live timeline in a DOM without a browser: items merged from GLPI's tab, who is
@@ -344,4 +345,82 @@ test("live sync jump pill: shows when newly inserted item is off-screen, accumul
   pill.click();
   assert.equal(scrolled, true, "scrolls to first unseen live item");
   assert.equal(document.querySelector(".glpi-rt-jump-live"), null, "removed after click");
+});
+
+test("sibling tab on the same ticket merges shared timeline HTML from BroadcastChannel without HTTP refetch", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const peers = new Set<{ listeners: Set<(e: { data: unknown }) => void>; closed: boolean }>();
+  const hub = () => {
+    const peer = { listeners: new Set<(e: { data: unknown }) => void>(), closed: false };
+    peers.add(peer);
+    return {
+      postMessage(msg: unknown) {
+        if (peer.closed) return;
+        const copy = structuredClone(msg);
+        for (const other of peers) if (other !== peer && !other.closed) for (const fn of other.listeners) fn({ data: copy });
+      },
+      addEventListener(_type: "message", fn: (e: { data: unknown }) => void) { peer.listeners.add(fn); },
+      removeEventListener(_type: "message", fn: (e: { data: unknown }) => void) { peer.listeners.delete(fn); },
+      close() { peer.closed = true; peers.delete(peer); },
+    };
+  };
+  const makeDoc = () => page(`<!doctype html><html lang="en"><body>
+    <a data-bs-target="#tab-main" data-glpi-ajax-content="/ajax/timeline.php?id=5">Ticket</a>
+    <div class="tab-pane" id="tab-main"><div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}</div></div></body></html>`);
+
+  const p1 = makeDoc();
+  const p2 = makeDoc();
+  const tabs1 = new TabCoordinator({ win: p1.window, doc: p1.document, createChannel: hub, heartbeatMs: 0 });
+  const tabs2 = new TabCoordinator({ win: p2.window, doc: p2.document, createChannel: hub, heartbeatMs: 0 });
+
+  const makeClient = () => {
+    const handlers = new Map<string, ((m: any) => void)[]>();
+    const client: TimelineClient & { send: (m: unknown) => number } = {
+      send: () => 0,
+      conn: ME.conn,
+      user: { id: ME.id, name: ME.name },
+      lockTtl: 30,
+      lock() {},
+      unlock() {},
+      compose() {},
+      on(type: string, h: (m: any) => void) {
+        let l = handlers.get(type);
+        if (!l) handlers.set(type, (l = []));
+        l.push(h);
+        return () => {};
+      },
+    };
+    return { client, emit: (type: string, m: Record<string, unknown>) => handlers.get(type)?.forEach((h) => h({ v: 1, t: type, ...m })) };
+  };
+
+  let fetches = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    fetches++;
+    return {
+      ok: true,
+      text: async () => `<div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}${item("ITILFollowup", 2, "from sibling")}</div>`,
+    } as Response;
+  }) as typeof fetch;
+  t.after(() => (globalThis.fetch = origFetch));
+
+  const c1 = makeClient();
+  const c2 = makeClient();
+  let sharedCount = 0;
+  const tl1 = new LiveTimeline(p1.document, c1.client, ROOM, "en", { tabs: tabs1, drafts: false, locks: false });
+  new LiveTimeline(p2.document, c2.client, ROOM, "en", { tabs: tabs2, drafts: false, locks: false, onSharedTimeline: () => sharedCount++ });
+
+  // Both tabs receive the event; tab 2 schedules its timer, tab 1 refreshes immediately and broadcasts.
+  c2.emit("event", { room: ROOM, kind: "followup.add", by: { id: BOB.id, name: BOB.name }, item: { type: "ITILFollowup", id: 2 } });
+  await tl1.refresh();
+  // Advance past any remaining timer: tab 2's timer must have been cancelled!
+  t.mock.timers.tick(2_000);
+  await settle();
+
+  assert.equal(fetches, 1, "only tab 1 fetched timeline HTML from GLPI");
+  assert.equal(sharedCount, 1, "tab 2 recorded shared timeline broadcast");
+  assert.deepEqual(keys(p2.document.querySelector(".itil-timeline")!), ["Ticket:5", "ITILFollowup:1", "ITILFollowup:2"]);
+
+  tabs1.destroy();
+  tabs2.destroy();
 });

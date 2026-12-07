@@ -38,6 +38,8 @@ export interface InboxControllerOptions {
   followerFallbackMs?: number;
   /** Cross-tab coordinator: deduplicates inbox fetches across tabs of the same browser. */
   tabs?: TabCoordinator;
+  /** Called whenever a sibling tab's broadcast updated this controller without HTTP. */
+  onBroadcastReceived?: () => void;
   /** Injected in tests. */
   random?: () => number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
@@ -76,6 +78,7 @@ export class InboxController {
     this.tabs?.onInbox((msg) => {
       if (msg.withRead === this.withRead && msg.full === this.full) {
         this.receive(msg.list);
+        opts.onBroadcastReceived?.();
       }
     });
   }

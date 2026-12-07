@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { RealtimeClient } from "../src/client.ts";
 import { DiagnosticsTracker, RTT_WINDOW_SIZE, stripSensitiveFields } from "../src/diagnostics.ts";
+import { InboxApi } from "../src/inbox.ts";
 
 class FakeWs {
   static all: FakeWs[] = [];
@@ -65,10 +66,16 @@ test("initial snapshot has safe defaults and is plain JSON-serializable", () => 
   const snap = tracker.snapshot();
   assert.deepEqual(snap, {
     state: "closed",
+    transport: "direct",
+    tabRole: "single",
     connectAttempts: 0,
     reconnectCount: 0,
     messagesIn: 0,
     messagesOut: 0,
+    inboxBroadcasts: 0,
+    timelineBroadcasts: 0,
+    inboxCacheHits: 0,
+    inboxCacheMisses: 0,
     lastErrorCode: null,
     activeRooms: [],
     lastPingRttMs: null,
@@ -334,4 +341,43 @@ test("revoked session transitions diagnostics state to closed", async () => {
   assert.equal(diagnostics.snapshot().state, "reconnecting");
   client.stop();
   assert.equal(diagnostics.snapshot().state, "closed");
+});
+
+test("tracks transport, tabRole, broadcast counters, and InboxApi cache hit/miss header", async () => {
+  const tracker = new DiagnosticsTracker();
+  tracker.setTransport("shared-worker");
+  tracker.setTabRole("follower");
+  tracker.recordInboxBroadcast();
+  tracker.recordInboxBroadcast();
+  tracker.recordTimelineBroadcast();
+
+  const headersSeq = ["miss", "hit", "bypass"];
+  let idx = 0;
+  const fakeFetch = (async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: (k: string) => (k.toLowerCase() === "x-glpi-realtime-cache" ? headersSeq[idx++] ?? null : null) },
+    json: async () => ({
+      enabled: true,
+      items: [],
+      objects: {},
+      users: {},
+      counts: { all: 0 },
+      preferences: { update_message_style: "priority", resolved_closed_style: "separate" },
+      can_see_others: false,
+    }),
+  })) as unknown as typeof fetch;
+
+  const api = new InboxApi("", fakeFetch, (outcome) => tracker.recordInboxCache(outcome));
+  await api.list();
+  await api.list();
+  await api.list();
+
+  const snap = tracker.snapshot();
+  assert.equal(snap.transport, "shared-worker");
+  assert.equal(snap.tabRole, "follower");
+  assert.equal(snap.inboxBroadcasts, 2);
+  assert.equal(snap.timelineBroadcasts, 1);
+  assert.equal(snap.inboxCacheMisses, 1);
+  assert.equal(snap.inboxCacheHits, 1);
 });

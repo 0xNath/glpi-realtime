@@ -24,6 +24,12 @@ export interface InboxBroadcast {
   full: boolean;
 }
 
+export interface TimelineBroadcast {
+  room: string;
+  url: string;
+  html: string;
+}
+
 interface LeaderRecord {
   id: string;
   openedAt: number;
@@ -35,6 +41,7 @@ type ChannelMessage =
   | { type: "claim"; id: string; openedAt: number; focusedAt: number; ts: number; explicit: boolean }
   | { type: "bye"; id: string }
   | { type: "inbox"; from: string; list: InboxList; withRead: boolean; full: boolean }
+  | { type: "timeline"; from: string; room: string; url: string; html: string }
   | { type: "ring"; from: string; kind: SoundKind };
 
 interface ChannelLike {
@@ -105,6 +112,7 @@ export class TabCoordinator {
   private destroyed = false;
   private readonly leaderListeners = new Set<(leader: boolean) => void>();
   private readonly inboxListeners = new Set<(msg: InboxBroadcast) => void>();
+  private readonly timelineListeners = new Set<(msg: TimelineBroadcast) => void>();
   private readonly ringListeners = new Set<(kind: SoundKind) => void>();
   private readonly heartbeatTimer: ReturnType<typeof setInterval> | null;
   private readonly onMessageBound: (e: { data: unknown }) => void;
@@ -165,6 +173,11 @@ export class TabCoordinator {
     return this.leader;
   }
 
+  /** Whether cross-tab BroadcastChannel messaging is available in this browser. */
+  hasChannel(): boolean {
+    return this.channel !== null;
+  }
+
   onLeaderChange(cb: (leader: boolean) => void): () => void {
     this.leaderListeners.add(cb);
     return () => this.leaderListeners.delete(cb);
@@ -173,6 +186,11 @@ export class TabCoordinator {
   onInbox(cb: (msg: InboxBroadcast) => void): () => void {
     this.inboxListeners.add(cb);
     return () => this.inboxListeners.delete(cb);
+  }
+
+  onTimeline(cb: (msg: TimelineBroadcast) => void): () => void {
+    this.timelineListeners.add(cb);
+    return () => this.timelineListeners.delete(cb);
   }
 
   onRingRequest(cb: (kind: SoundKind) => void): () => void {
@@ -185,6 +203,16 @@ export class TabCoordinator {
     if (this.destroyed || !this.channel) return;
     try {
       this.channel.postMessage({ type: "inbox", from: this.id, list, withRead: meta.withRead, full: meta.full } satisfies ChannelMessage);
+    } catch {
+      /* channel closed or data uncloneable */
+    }
+  }
+
+  /** Shares a freshly fetched GLPI timeline HTML fragment with sibling tabs on the same room. */
+  broadcastTimeline(room: string, url: string, html: string): void {
+    if (this.destroyed || !this.channel) return;
+    try {
+      this.channel.postMessage({ type: "timeline", from: this.id, room, url, html } satisfies ChannelMessage);
     } catch {
       /* channel closed or data uncloneable */
     }
@@ -301,6 +329,10 @@ export class TabCoordinator {
     }
     if (msg.type === "inbox" && msg.from !== this.id && msg.list && typeof msg.withRead === "boolean" && typeof msg.full === "boolean") {
       for (const cb of this.inboxListeners) cb({ list: msg.list, withRead: msg.withRead, full: msg.full });
+      return;
+    }
+    if (msg.type === "timeline" && msg.from !== this.id && typeof msg.room === "string" && typeof msg.url === "string" && typeof msg.html === "string") {
+      for (const cb of this.timelineListeners) cb({ room: msg.room, url: msg.url, html: msg.html });
       return;
     }
     if (msg.type === "ring" && msg.from !== this.id && (msg.kind === "default" || msg.kind === "mention" || msg.kind === "urgent")) {

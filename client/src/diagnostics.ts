@@ -1,16 +1,24 @@
 import type { ErrorCode } from "./protocol.ts";
 
 export type DiagnosticsState = "connecting" | "open" | "reconnecting" | "closed" | "degraded";
+export type DiagnosticsTransport = "direct" | "shared-worker";
+export type DiagnosticsTabRole = "single" | "leader" | "follower";
 
 /** Default bounded ring-buffer capacity for rolling RTT samples. */
 export const RTT_WINDOW_SIZE = 20;
 
 export interface DiagnosticsSnapshot {
   readonly state: DiagnosticsState;
+  readonly transport: DiagnosticsTransport;
+  readonly tabRole: DiagnosticsTabRole;
   readonly connectAttempts: number;
   readonly reconnectCount: number;
   readonly messagesIn: number;
   readonly messagesOut: number;
+  readonly inboxBroadcasts: number;
+  readonly timelineBroadcasts: number;
+  readonly inboxCacheHits: number;
+  readonly inboxCacheMisses: number;
   readonly lastErrorCode: ErrorCode | null;
   readonly activeRooms: readonly string[];
   readonly lastPingRttMs: number | null;
@@ -49,10 +57,16 @@ function compareStrings(a: string, b: string): number {
  */
 export class DiagnosticsTracker {
   private state: DiagnosticsState = "closed";
+  private transport: DiagnosticsTransport = "direct";
+  private tabRole: DiagnosticsTabRole = "single";
   private connectAttempts = 0;
   private reconnectCount = 0;
   private messagesIn = 0;
   private messagesOut = 0;
+  private inboxBroadcasts = 0;
+  private timelineBroadcasts = 0;
+  private inboxCacheHits = 0;
+  private inboxCacheMisses = 0;
   private lastErrorCode: ErrorCode | null = null;
   private readonly rooms = new Set<string>();
   private features: readonly string[] = [];
@@ -71,6 +85,27 @@ export class DiagnosticsTracker {
 
   setState(state: DiagnosticsState): void {
     this.state = state;
+  }
+
+  setTransport(transport: DiagnosticsTransport): void {
+    this.transport = transport;
+  }
+
+  setTabRole(role: DiagnosticsTabRole): void {
+    this.tabRole = role;
+  }
+
+  recordInboxBroadcast(): void {
+    this.inboxBroadcasts += 1;
+  }
+
+  recordTimelineBroadcast(): void {
+    this.timelineBroadcasts += 1;
+  }
+
+  recordInboxCache(outcome: string): void {
+    if (outcome === "hit") this.inboxCacheHits += 1;
+    else if (outcome === "miss") this.inboxCacheMisses += 1;
   }
 
   recordConnectAttempt(isReconnect = false): void {
@@ -146,10 +181,16 @@ export class DiagnosticsTracker {
     const features = Object.freeze([...this.features]);
     const raw: DiagnosticsSnapshot = {
       state: this.state,
+      transport: this.transport,
+      tabRole: this.tabRole,
       connectAttempts: this.connectAttempts,
       reconnectCount: this.reconnectCount,
       messagesIn: this.messagesIn,
       messagesOut: this.messagesOut,
+      inboxBroadcasts: this.inboxBroadcasts,
+      timelineBroadcasts: this.timelineBroadcasts,
+      inboxCacheHits: this.inboxCacheHits,
+      inboxCacheMisses: this.inboxCacheMisses,
       lastErrorCode: this.lastErrorCode,
       activeRooms,
       lastPingRttMs: this.lastPingRttMs,

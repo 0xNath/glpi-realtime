@@ -79,7 +79,7 @@ jobs:
       - name: Bundle up to date
         run: |
           (cd client && npm run -s build)
-          git diff --exit-code -- plugin/public/realtime.js plugin/public/realtime.css || { echo "run 'npm run build' in client/ and commit"; exit 1; }
+          git diff --exit-code -- plugin/public/realtime.js plugin/public/realtime-worker.js plugin/public/realtime.css || { echo "run 'npm run build' in client/ and commit"; exit 1; }
 
   # What the unit and integration tests exercise, in the run's summary. Informational: no
   # threshold, and not a required check (the browser code is mostly covered by e2e).
