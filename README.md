@@ -58,7 +58,8 @@ flowchart LR
 
 GLPI decides who sees what. The plugin writes each session's rights into Valkey, and the
 server only reads them. The WebSocket carries no ticket content except shared drafts.
-Browsers reload everything else from GLPI. See [docs/security.md](docs/security.md).
+Browsers reload everything else from GLPI. See [docs/architecture.md](docs/architecture.md)
+for detailed technical and functional diagrams, and [docs/security.md](docs/security.md).
 
 ## Install
 
@@ -78,6 +79,7 @@ RHEL (.deb, .rpm), a container setup, and how to upgrade.
 ## Documentation
 
 - [Features](docs/features.md): complete inventory of all implemented features
+- [Architecture](docs/architecture.md): technical and functional diagrams (Mermaid.js)
 - [Install and upgrade](docs/install.md)
 - [Configuration](docs/configuration.md): settings, who has the plugin, item types, [feature matrix](docs/configuration.md#feature-matrix)
 - [Troubleshooting](docs/troubleshooting.md)
