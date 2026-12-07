@@ -132,10 +132,13 @@ test("SharedHub isolates fields locks, intra-browser draft handoffs, watch union
   p1.send({ id: 5, t: "draft_handoff", room: "Ticket:9", kind: "followup", draft_id: "d1", to_conn: "srv-2:p2" });
   assert.equal((p2.messages.at(-1) as { writer: { conn: string } }).writer.conn, "srv-2:p2", "handoff transferred virtual ownership to tab 2");
 
-  // Watch union across tabs
+  // Watch union across tabs + per-tab filtered watching acknowledgement
   p1.send({ id: 6, t: "watch", rooms: ["Ticket:1", "Ticket:2"] });
   p2.send({ id: 7, t: "watch", rooms: ["Ticket:2", "Ticket:3"] });
   assert.deepEqual(ws.sent.filter((m) => m.t === "watch").at(-1)?.rooms, ["Ticket:1", "Ticket:2", "Ticket:3"]);
+  ws.serverSays({ t: "watching", rooms: ["Ticket:1", "Ticket:2", "Ticket:3"] });
+  assert.deepEqual(p1.messages.at(-1), { v: 1, t: "watching", rooms: ["Ticket:1", "Ticket:2"] });
+  assert.deepEqual(p2.messages.at(-1), { v: 1, t: "watching", rooms: ["Ticket:2", "Ticket:3"] });
 
   // Activity OR across tabs
   p1.send({ id: 8, t: "activity", active: false });

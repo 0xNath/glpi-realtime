@@ -489,7 +489,12 @@ export class SharedHub {
         return;
       }
       case "watching": {
-        // Server acknowledges the aggregated union; no individual tab needs the raw union.
+        const active = new Set(msg.rooms);
+        for (const p of this.ports.values()) {
+          if (p.watched.length === 0) continue;
+          const rooms = p.watched.filter((r) => active.has(r));
+          this.sendMsgToPort(p.id, { v: VERSION, t: "watching", rooms });
+        }
         return;
       }
       case "notification":

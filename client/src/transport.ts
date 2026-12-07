@@ -59,7 +59,7 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
       }
       try {
         const SW = (win as unknown as { SharedWorker: new (u: string, o?: { name?: string }) => SharedWorkerLike }).SharedWorker;
-        const worker = new SW(opts.workerUrl, { name: "glpi-realtime" });
+        const worker = new SW(opts.workerUrl, { name: `glpi-realtime:${this.url}` });
         this.worker = worker;
         worker.onerror = () => {
           if (!this.ready && !this.closed) this.fallbackToDirect();
