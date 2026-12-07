@@ -868,3 +868,92 @@ async fn pasted_images_security_limits_and_cleanup() {
 
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn draft_patch_applies_incrementally_and_rejects_stale_rev() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 95, "Alice").await;
+    let bob = session(&vk, 96, "Bob").await;
+    grant(&vk, &alice, "Ticket:5", TECH).await;
+    grant(&vk, &bob, "Ticket:5", TECH).await;
+    let mut a = member(addr, &alice, "Ticket:5").await;
+    let mut b = member(addr, &bob, "Ticket:5").await;
+
+    // Alice writes initial draft (rev 1) with multibyte UTF-8 characters.
+    let initial = "<p>Équipe 🚀 intervention sur le commutateur principal</p>";
+    send(
+        &mut a,
+        json!({"v":1,"id":2,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"p1","html":initial,"private":false}),
+    )
+    .await;
+    let info1 = next_t(&mut a, "draft_info").await.unwrap();
+    assert_eq!(info1["rev"], 1);
+    next_t(&mut b, "draft_info").await.unwrap();
+
+    // Bob watches Alice's draft.
+    send(
+        &mut b,
+        json!({"v":1,"id":3,"t":"draft_watch","room":"Ticket:5","kind":"followup","draft_id":"p1","on":true}),
+    )
+    .await;
+    let snap1 = next_t(&mut b, "draft").await.unwrap();
+    assert_eq!(snap1["draft"]["html"], initial);
+
+    // Alice sends a tiny UTF-8 incremental patch against rev 1.
+    let prefix = "<p>Équipe 🚀 intervention sur le ".len();
+    let suffix = "</p>".len();
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 4, "t": "draft_patch",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "p1",
+            "base_rev": 1, "prefix": prefix, "suffix": suffix,
+            "insert": "pare-feu secondaire", "private": true
+        }),
+    )
+    .await;
+    let info2 = next_t(&mut a, "draft_info").await.unwrap();
+    assert_eq!(info2["rev"], 2);
+    assert_eq!(info2["private"], true);
+    let snap2 = next_t(&mut b, "draft").await.unwrap();
+    assert_eq!(
+        snap2["draft"]["html"],
+        "<p>Équipe 🚀 intervention sur le pare-feu secondaire</p>"
+    );
+    assert_eq!(snap2["draft"]["rev"], 2);
+
+    // Stale base_rev (still 1) is rejected with bad_request so client can fall back to full draft.
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 5, "t": "draft_patch",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "p1",
+            "base_rev": 1, "prefix": 0, "suffix": 0, "insert": "x", "private": true
+        }),
+    )
+    .await;
+    let stale = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 5)
+        .await
+        .unwrap();
+    assert_eq!(stale["t"], "error");
+    assert_eq!(stale["code"], "bad_request");
+
+    // Bob trying to patch Alice's draft is rejected as locked.
+    send(
+        &mut b,
+        json!({
+            "v": 1, "id": 6, "t": "draft_patch",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "p1",
+            "base_rev": 2, "prefix": 0, "suffix": 0, "insert": "hijack", "private": false
+        }),
+    )
+    .await;
+    let locked = recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 6)
+        .await
+        .unwrap();
+    assert_eq!(locked["t"], "error");
+    assert_eq!(locked["code"], "locked");
+
+    srv.stop().await.unwrap();
+}

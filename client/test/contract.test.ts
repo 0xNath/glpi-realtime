@@ -108,6 +108,7 @@ const CLIENT_SAMPLES: ClientMsg[] = [
   { t: "compose", room: "Ticket:1", kind: "followup" },
   { t: "watch", rooms: ["Ticket:1"] },
   { t: "draft", room: "Ticket:1", kind: "followup", draft_id: "d-1", html: "<p>hi</p>", private: false },
+  { t: "draft_patch", room: "Ticket:1", kind: "followup", draft_id: "d-1", base_rev: 1, prefix: 3, suffix: 4, insert: "hello", private: false },
   { t: "draft_end", room: "Ticket:1", kind: "followup", draft_id: "d-1" },
   { t: "draft_watch", room: "Ticket:1", kind: "followup", draft_id: "d-1", on: true },
   { t: "draft_take", room: "Ticket:1", kind: "followup", draft_id: "d-1" },
@@ -167,6 +168,7 @@ function tagOfClient(m: ClientMsg): ClientMsg["t"] {
     case "compose":
     case "watch":
     case "draft":
+    case "draft_patch":
     case "draft_end":
     case "draft_watch":
     case "draft_take":

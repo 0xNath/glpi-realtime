@@ -29,6 +29,7 @@ Every message carries `"v": 1`. A client may add an integer `"id"`, echoed in th
 | `lock` | `room`, `force?`, `scope?` (`fields`, `solution`), `reason?` (`solution`, `pending`) | `lock` (see [Single editor](#single-editor)) |
 | `unlock` | `room`, `scope?` | `lock` |
 | `draft` | `room`, `kind` (`followup`, `task`, `solution`), `draft_id?` (default `"default"`), `html`, `private?`, `meta?` | none, or `error` `locked` / `too_large` / `too_many_drafts` / `bad_request` / `forbidden` |
+| `draft_patch` | `room`, `kind`, `draft_id?`, `base_rev`, `prefix`, `suffix`, `insert`, `private?`, `meta?` | none, or `error` `bad_request` (stale `base_rev` or invalid UTF-8 offsets) / `locked` / `too_large` / `too_many_drafts` / `forbidden` |
 | `draft_end` | `room`, `kind`, `draft_id?` | none |
 | `draft_watch` | `room`, `kind`, `draft_id?`, `on` | `draft` (current content) when `on` |
 | `draft_take` | `room`, `kind`, `draft_id?` | `draft` (now ours) or `error` `locked` |
@@ -224,7 +225,11 @@ Multiple shared drafts per item, keyed by `kind` (`followup`, `task`, `solution`
 GLPI's own editor (TinyMCE): the writer's client sends `draft` as they type (pasted
 images removed), with optional `meta` (at most 16 string pairs, keys ≤ 64 bytes, values
 ≤ 256 bytes); the first write makes it the writer and increments `rev`, others get
-`locked` and keep a personal draft.
+`locked` and keep a personal draft. Once `draft_info` confirms `rev`, subsequent edits
+that keep a significant prefix/suffix unchanged may send an incremental `draft_patch`
+(`base_rev`, UTF-8 byte `prefix` / `suffix` lengths, and `insert` replacement); the server
+checks `base_rev` atomically in Lua and rejects stale or misaligned patches with
+`bad_request`, upon which the client falls back seamlessly to a full `draft`.
 
 - Sharing, following, requesting and taking over need the grant flag `add_followup`,
   `add_task` or `solve`, plus `see_private_followup` / `see_private_task` for followups

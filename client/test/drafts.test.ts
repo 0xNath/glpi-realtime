@@ -361,3 +361,39 @@ test("script stripping handles malformed end tags, nested tags, and unclosed tag
   assert.equal(draftPreview("<p>&amp;lt;b&amp;gt;text&amp;lt;/b&amp;gt;</p>"), "&lt;b&gt;text&lt;/b&gt;");
   assert.equal(draftPreview("<script>x()</script\t\n bar><p>visible</p>"), "visible");
 });
+
+test("computeDraftPatch computes UTF-8 safe prefix/suffix diffs and draftDebounceMs scales with size", async () => {
+  const { computeDraftPatch, draftDebounceMs, DRAFT_DEBOUNCE_MIN_MS, DRAFT_DEBOUNCE_MAX_MS } = await import("../src/drafts.ts");
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  const apply = (prev: string, p: { prefix: number; suffix: number; insert: string }) => {
+    const a = enc.encode(prev);
+    const ins = enc.encode(p.insert);
+    const out = new Uint8Array(p.prefix + ins.length + p.suffix);
+    out.set(a.subarray(0, p.prefix), 0);
+    out.set(ins, p.prefix);
+    out.set(a.subarray(a.length - p.suffix), p.prefix + ins.length);
+    return dec.decode(out);
+  };
+
+  // Identical -> null
+  const base = `<p>Équipe 🚀 intervention détaillée sur le commutateur principal du bâtiment Nord : ${"logs vérifiés ".repeat(10)}</p>`;
+  assert.equal(computeDraftPatch(base, base), null);
+
+  // Small append in the middle of multibyte UTF-8 text -> tiny patch reconstructing exact HTML
+  const next = base.replace("</p>", " — commutateur redémarré ✅</p>");
+  const patch = computeDraftPatch(base, next);
+  assert.ok(patch !== null, "large draft with small edit produces incremental patch");
+  assert.equal(apply(base, patch!), next, "applying UTF-8 byte patch reproduces exact target");
+  assert.ok(patch!.insert.length < next.length / 4, "patch is much smaller than full draft");
+
+  // Tiny draft (< 64 unchanged bytes) or full rewrite -> null (falls back to full draft)
+  assert.equal(computeDraftPatch("<p>hi</p>", "<p>hello</p>"), null);
+  assert.equal(computeDraftPatch("<p>".padEnd(100, "a") + "</p>", "<p>".padEnd(100, "b") + "</p>"), null);
+
+  // Adaptive debounce
+  assert.equal(draftDebounceMs(0), DRAFT_DEBOUNCE_MIN_MS);
+  assert.equal(draftDebounceMs(4096), DRAFT_DEBOUNCE_MIN_MS);
+  assert.ok(draftDebounceMs(10_240) > DRAFT_DEBOUNCE_MIN_MS && draftDebounceMs(10_240) < DRAFT_DEBOUNCE_MAX_MS);
+  assert.equal(draftDebounceMs(20_000), DRAFT_DEBOUNCE_MAX_MS);
+});

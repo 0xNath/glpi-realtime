@@ -118,6 +118,23 @@ pub enum ClientMsg {
         #[serde(default)]
         meta: BTreeMap<String, String>,
     },
+    /// Incremental UTF-8 prefix/suffix patch against `base_rev` of an active shared draft.
+    /// Avoids re-sending full rich-text HTML on every typing pause; falls back to full `draft`
+    /// when `base_rev` is stale.
+    DraftPatch {
+        room: String,
+        kind: Kind,
+        #[serde(default)]
+        draft_id: Option<String>,
+        base_rev: u64,
+        prefix: usize,
+        suffix: usize,
+        insert: String,
+        #[serde(default)]
+        private: bool,
+        #[serde(default)]
+        meta: BTreeMap<String, String>,
+    },
     /// The writer sent or discarded the draft.
     DraftEnd {
         room: String,

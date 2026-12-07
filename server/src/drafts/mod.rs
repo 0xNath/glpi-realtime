@@ -207,6 +207,32 @@ pub struct Drafts {
     watchers: Mutex<HashMap<WatchKey, HashMap<Uuid, Watcher>>>,
 }
 
+/// Applies an incremental UTF-8 prefix/suffix patch to `old`, enforcing UTF-8 character
+/// boundaries and [`MAX_HTML`] before allocating.
+pub fn apply_utf8_patch(
+    old: &str,
+    prefix: usize,
+    suffix: usize,
+    insert: &str,
+) -> Result<String, DraftError> {
+    if prefix > old.len() || suffix > old.len() || prefix.saturating_add(suffix) > old.len() {
+        return Err(DraftError::InvalidPatch);
+    }
+    let suffix_start = old.len() - suffix;
+    if !old.is_char_boundary(prefix) || !old.is_char_boundary(suffix_start) {
+        return Err(DraftError::InvalidPatch);
+    }
+    let new_len = prefix.saturating_add(insert.len()).saturating_add(suffix);
+    if new_len > MAX_HTML {
+        return Err(DraftError::TooLarge);
+    }
+    let mut out = String::with_capacity(new_len);
+    out.push_str(&old[..prefix]);
+    out.push_str(insert);
+    out.push_str(&old[suffix_start..]);
+    Ok(out)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum DraftError {
     /// Someone else writes it.
@@ -217,6 +243,8 @@ pub enum DraftError {
     TooManyDrafts,
     TooManyImages,
     InvalidMeta,
+    InvalidPatch,
+    StaleRev,
     InvalidImage,
     InvalidTarget,
     Forbidden,
@@ -324,7 +352,7 @@ impl Drafts {
             handoff_open: false,
         };
         match self
-            .store_draft(room, kind, draft_id, &draft, &expected_conn, "write")
+            .store_draft(room, kind, draft_id, &draft, &expected_conn, "write", None)
             .await
         {
             Ok(_) => {
@@ -340,6 +368,74 @@ impl Drafts {
         }
     }
 
+    /// Applies an incremental UTF-8 patch against `base_rev` of an active draft owned by `writer`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn patch(
+        &self,
+        room: &Room,
+        kind: Kind,
+        draft_id: &str,
+        writer: Holder,
+        base_rev: u64,
+        prefix: usize,
+        suffix: usize,
+        insert: &str,
+        private: bool,
+        meta: BTreeMap<String, String>,
+    ) -> Result<(), DraftError> {
+        if !valid_meta(&meta) {
+            return Err(DraftError::InvalidMeta);
+        }
+        if insert.len() > MAX_HTML {
+            return Err(DraftError::TooLarge);
+        }
+        let Some(cur) = self.get(room, kind, draft_id).await? else {
+            return Err(DraftError::StaleRev);
+        };
+        if cur.writer.conn != writer.conn {
+            metrics::counter!("rt_drafts_total", "op" => "locked").increment(1);
+            return Err(DraftError::Locked(Box::new(cur)));
+        }
+        if cur.rev != base_rev {
+            return Err(DraftError::StaleRev);
+        }
+        let html = apply_utf8_patch(&cur.html, prefix, suffix, insert)?;
+        let expected_conn = writer.conn.clone();
+        let draft = Draft {
+            writer,
+            html,
+            private,
+            meta,
+            updated: now(),
+            rev: 0,
+            handoff_open: false,
+        };
+        match self
+            .store_draft(
+                room,
+                kind,
+                draft_id,
+                &draft,
+                &expected_conn,
+                "owner",
+                Some(base_rev),
+            )
+            .await
+        {
+            Ok(_) => {
+                metrics::counter!("rt_drafts_total", "op" => "patch").increment(1);
+                self.changed(room, kind, draft_id).await;
+                Ok(())
+            }
+            Err(DraftError::Locked(cur)) => {
+                metrics::counter!("rt_drafts_total", "op" => "locked").increment(1);
+                Err(DraftError::Locked(cur))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn store_draft(
         &self,
         room: &Room,
@@ -348,6 +444,7 @@ impl Drafts {
         draft: &Draft,
         expected_conn: &str,
         mode: &str,
+        expected_rev: Option<u64>,
     ) -> Result<Draft, DraftError> {
         let json = serde_json::to_string(draft).expect("draft serializes");
         let keys = vec![self.key(room, kind, draft_id), self.index_key(room)];
@@ -358,6 +455,7 @@ impl Drafts {
             self.ttl_secs.to_string(),
             Self::index_field(kind, draft_id),
             MAX_DRAFTS_PER_ROOM.to_string(),
+            expected_rev.map_or_else(String::new, |r| r.to_string()),
         ];
         let res: Vec<String> = self
             .store
@@ -379,6 +477,7 @@ impl Drafts {
             }
             Some("too_many_drafts") => Err(DraftError::TooManyDrafts),
             Some("not_found") => Err(DraftError::NotFound),
+            Some("stale") => Err(DraftError::StaleRev),
             _ => Err(DraftError::Unavailable),
         }
     }
@@ -443,7 +542,7 @@ impl Drafts {
         d.handoff_open = false;
         d.updated = now();
         let stored = match self
-            .store_draft(room, kind, draft_id, &d, &prev_conn, "owner")
+            .store_draft(room, kind, draft_id, &d, &prev_conn, "owner", None)
             .await
         {
             Ok(s) => s,
@@ -523,7 +622,7 @@ impl Drafts {
             None => {
                 d.handoff_open = true;
                 d.updated = now();
-                self.store_draft(room, kind, draft_id, &d, caller_conn, "owner")
+                self.store_draft(room, kind, draft_id, &d, caller_conn, "owner", None)
                     .await?;
                 metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
                 self.changed(room, kind, draft_id).await;
@@ -561,7 +660,7 @@ impl Drafts {
                 d.handoff_open = false;
                 d.updated = now();
                 let stored = self
-                    .store_draft(room, kind, draft_id, &d, caller_conn, "owner")
+                    .store_draft(room, kind, draft_id, &d, caller_conn, "owner", None)
                     .await?;
                 metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
                 self.unwatch(room, kind, draft_id, target_uuid);
@@ -922,5 +1021,37 @@ mod tests {
         let mut long_val = BTreeMap::new();
         long_val.insert("k".into(), "v".repeat(MAX_META_VAL_BYTES + 1));
         assert!(!valid_meta(&long_val), "value > 256 bytes");
+    }
+
+    #[test]
+    fn utf8_patch_applies_and_validates_boundaries() {
+        assert_eq!(
+            apply_utf8_patch("<p>Hello world</p>", 9, 4, "GLPI!").unwrap(),
+            "<p>Hello GLPI!</p>"
+        );
+        // French accented characters & 4-byte emoji UTF-8 boundaries.
+        let orig = "<p>Équipe 🚀 réseau</p>";
+        let prefix = "<p>Équipe 🚀 ".len();
+        let suffix = "</p>".len();
+        assert_eq!(
+            apply_utf8_patch(orig, prefix, suffix, "système").unwrap(),
+            "<p>Équipe 🚀 système</p>"
+        );
+        // Split inside a multibyte UTF-8 character -> InvalidPatch (never panics).
+        assert_eq!(
+            apply_utf8_patch(orig, 4, 0, "x"),
+            Err(DraftError::InvalidPatch)
+        );
+        // Overlapping prefix + suffix -> InvalidPatch.
+        assert_eq!(
+            apply_utf8_patch("abcd", 3, 2, ""),
+            Err(DraftError::InvalidPatch)
+        );
+        // Overflowing MAX_HTML -> TooLarge before allocation.
+        let huge = "a".repeat(MAX_HTML);
+        assert_eq!(
+            apply_utf8_patch(&huge, MAX_HTML, 0, "b"),
+            Err(DraftError::TooLarge)
+        );
     }
 }

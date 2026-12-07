@@ -281,8 +281,10 @@ impl Presence {
             },
             None,
         );
+        // Share the underlying UTF-8 Bytes buffer across all local room members and watchers.
+        let frame = Message::Text(text.into());
         for (id, tx) in targets {
-            match tx.try_send(Message::Text(text.clone().into())) {
+            match tx.try_send(frame.clone()) {
                 Ok(()) => metrics::counter!("rt_messages_out_total").increment(1),
                 Err(mpsc::error::TrySendError::Full(_)) => {
                     self.registry.close_conn(id, ByeReason::Slow);

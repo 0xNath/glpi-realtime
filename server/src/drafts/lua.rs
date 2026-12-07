@@ -2,8 +2,8 @@
 
 /// Writes a draft atomically, incrementing `rev` and maintaining the room index hash.
 /// KEYS: `[draft_key, index_key]`
-/// ARGV: `[expected_conn, draft_json, mode ("write" | "owner"), ttl_secs, index_field, max_drafts]`
-/// Returns `[status, json]` where `status` is `"ok"`, `"locked"`, `"too_many_drafts"`, or `"not_found"`.
+/// ARGV: `[expected_conn, draft_json, mode ("write" | "owner"), ttl_secs, index_field, max_drafts, expected_rev ("" or u64)]`
+/// Returns `[status, json]` where `status` is `"ok"`, `"locked"`, `"too_many_drafts"`, `"not_found"`, or `"stale"`.
 pub(super) const WRITE: &str = r#"
 local cur = redis.call('GET', KEYS[1])
 local next_rev = 1
@@ -12,8 +12,14 @@ if cur then
   if decoded.writer.conn ~= ARGV[1] then
     return {'locked', cur}
   end
+  if ARGV[7] and ARGV[7] ~= '' and (decoded.rev or 0) ~= tonumber(ARGV[7]) then
+    return {'stale', ''}
+  end
   next_rev = (decoded.rev or 0) + 1
 else
+  if ARGV[7] and ARGV[7] ~= '' then
+    return {'stale', ''}
+  end
   if ARGV[3] == 'owner' then
     return {'not_found', ''}
   end
