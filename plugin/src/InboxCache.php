@@ -36,16 +36,25 @@ final class InboxCache
      */
     public static function contextHash(bool $withRead, bool $full): string
     {
-        $entities = array_values(array_map('intval', (array) ($_SESSION['glpiactiveentities'] ?? [])));
+        $rawEntities = $_SESSION['glpiactiveentities'] ?? [];
+        $entities = is_array($rawEntities)
+            ? array_values(array_map(static fn(mixed $v): int => is_numeric($v) ? (int) $v : 0, $rawEntities))
+            : [];
         sort($entities);
-        $groups = array_values(array_map('intval', (array) ($_SESSION['glpigroups'] ?? [])));
+        $rawGroups = $_SESSION['glpigroups'] ?? [];
+        $groups = is_array($rawGroups)
+            ? array_values(array_map(static fn(mixed $v): int => is_numeric($v) ? (int) $v : 0, $rawGroups))
+            : [];
         sort($groups);
+        $profile = $_SESSION['glpiactiveprofile'] ?? null;
+        $profileId = is_array($profile) && is_numeric($profile['id'] ?? null) ? (int) $profile['id'] : 0;
+        $lang = is_string($_SESSION['glpilanguage'] ?? null) ? $_SESSION['glpilanguage'] : '';
         $parts = [
             (string) Session::getCurrentInterface(),
-            (string) (int) ($_SESSION['glpiactiveprofile']['id'] ?? 0),
+            (string) $profileId,
             implode(',', $entities),
             implode(',', $groups),
-            (string) ($_SESSION['glpilanguage'] ?? ''),
+            $lang,
             Session::haveRight('ticket', \Ticket::STEAL) ? '1' : '0',
             $withRead ? '1' : '0',
             $full ? '1' : '0',
@@ -73,7 +82,7 @@ final class InboxCache
             }
             $genMap = is_array($res[0]) ? $res[0] : [];
             $userMap = $res[1];
-            $expectedGen = (string) ($genMap['v'] ?? '0');
+            $expectedGen = is_string($genMap['v'] ?? null) ? $genMap['v'] : '0';
             if (($userMap['gen'] ?? '') !== $expectedGen) {
                 return null;
             }
@@ -84,7 +93,16 @@ final class InboxCache
             return null;
         }
         $decoded = json_decode($raw, true);
-        return is_array($decoded) ? $decoded : null;
+        if (!is_array($decoded)) {
+            return null;
+        }
+        $out = [];
+        foreach ($decoded as $k => $v) {
+            if (is_string($k)) {
+                $out[$k] = $v;
+            }
+        }
+        return $out;
     }
 
     /**
@@ -103,7 +121,7 @@ final class InboxCache
         }
         Valkey::run(static function (Redis $r) use ($uid, $ctx, $json): void {
             $genMap = $r->hGetAll(Valkey::key(self::GEN_SUFFIX));
-            $gen = is_array($genMap) && isset($genMap['v']) ? (string) $genMap['v'] : '0';
+            $gen = is_array($genMap) && is_string($genMap['v'] ?? null) ? $genMap['v'] : '0';
             $key = Valkey::key(self::USER_PREFIX . $uid);
             $r->multi(Redis::PIPELINE)
                 ->hMSet($key, ['gen' => $gen, $ctx => $json])
@@ -119,7 +137,7 @@ final class InboxCache
      */
     public static function invalidateUsers(array $uids, ?Redis $client = null): void
     {
-        $clean = array_values(array_unique(array_filter(array_map('intval', $uids), static fn(int $u) => $u > 0)));
+        $clean = array_values(array_unique(array_filter($uids, static fn(int $u): bool => $u > 0)));
         if ($clean === []) {
             return;
         }
