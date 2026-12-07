@@ -186,6 +186,22 @@ impl Connection {
                 self.draft_write(&room, kind, draft_id, html, private, meta, id)
                     .await
             }
+            ClientMsg::DraftPatch {
+                room,
+                kind,
+                draft_id,
+                base_rev,
+                prefix,
+                suffix,
+                insert,
+                private,
+                meta,
+            } => {
+                self.draft_patch(
+                    &room, kind, draft_id, base_rev, prefix, suffix, insert, private, meta, id,
+                )
+                .await
+            }
             ClientMsg::DraftEnd {
                 room,
                 kind,

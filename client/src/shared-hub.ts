@@ -252,6 +252,7 @@ export class SharedHub {
         return;
       }
       case "draft":
+      case "draft_patch":
       case "draft_take": {
         const key = draftKey(wire.room, wire.kind, wire.draft_id);
         this.localDraftOwner.set(key, p.id);

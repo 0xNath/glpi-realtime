@@ -119,6 +119,7 @@ export type ClientMsg =
   | { t: "compose"; room: string; kind: string | null }
   | { t: "watch"; rooms: string[] }
   | { t: "draft"; room: string; kind: string; draft_id: string; html: string; private: boolean; meta?: Record<string, string> }
+  | { t: "draft_patch"; room: string; kind: string; draft_id: string; base_rev: number; prefix: number; suffix: number; insert: string; private: boolean; meta?: Record<string, string> }
   | { t: "draft_end"; room: string; kind: string; draft_id: string }
   | { t: "draft_watch"; room: string; kind: string; draft_id: string; on: boolean }
   | { t: "draft_take"; room: string; kind: string; draft_id: string }

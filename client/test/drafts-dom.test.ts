@@ -649,3 +649,47 @@ test("resume banner and own-draft card display relative age and plain-text previ
   );
   drafts.destroy();
 });
+
+test("SharedDrafts skips unchanged resends, sends incremental draft_patch after rev confirmation, and recovers on stale error", async () => {
+  const { document, drafts, sent, emit } = setup("en");
+  const { block, editor } = answerBlock(document);
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+
+  const initial = `<p>Detailed diagnostic log for router R1: ${"interface Gi0/1 up ".repeat(8)}</p>`;
+  editor.type(initial);
+  await debounce();
+  const first = sent.find((m) => m.t === "draft");
+  assert.ok(first, "initial send uses full draft");
+  const draftId = String(first!.draft_id);
+
+  // Confirm rev 1 from server
+  emit("draft_info", { room: ROOM, kind: "followup", draft_id: draftId, writer: ME, private: false, updated: 100, away: false, rev: 1 });
+
+  // Re-triggering editor event with identical content sends ZERO WS frames
+  const beforeUnchanged = sent.length;
+  editor.type(initial);
+  await debounce();
+  assert.equal(sent.length, beforeUnchanged, "unchanged draft content skipped");
+
+  // Small edit after rev 1 -> sends compact draft_patch referencing base_rev: 1
+  const edited = initial.replace("</p>", " — resolved!</p>");
+  editor.type(edited);
+  await debounce();
+  const patchIdx = sent.findIndex((m) => m.t === "draft_patch");
+  assert.ok(patchIdx >= 0, "small edit on confirmed rev sends draft_patch");
+  const patchMsg = sent[patchIdx]!;
+  assert.equal(patchMsg.base_rev, 1);
+  assert.equal(patchMsg.draft_id, draftId);
+  assert.ok(String(patchMsg.insert).includes("resolved!"));
+
+  // Simulated stale-revision error on that patch -> automatically falls back to full draft resend
+  const countBeforeFallback = sent.length;
+  emit("error", { id: patchIdx + 1, code: "bad_request", message: "stale draft revision" });
+  await tick();
+  await tick();
+  const fallback = sent.slice(countBeforeFallback).find((m) => m.t === "draft");
+  assert.ok(fallback, "stale patch error triggers automatic full draft resend");
+  assert.equal(fallback!.html, edited);
+  drafts.destroy();
+});

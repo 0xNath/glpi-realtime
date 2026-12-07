@@ -291,6 +291,10 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
             r#"{"v":1,"t":"draft_end","room":"Ticket:1","kind":"followup"}"#,
         ),
         (
+            "draft_patch",
+            r#"{"v":1,"t":"draft_patch","room":"Ticket:1","kind":"followup","draft_id":"d-1","base_rev":1,"prefix":3,"suffix":4,"insert":"hello","private":false}"#,
+        ),
+        (
             "draft_watch",
             r#"{"v":1,"t":"draft_watch","room":"Ticket:1","kind":"followup","on":true}"#,
         ),
@@ -329,6 +333,7 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
         | ClientMsg::Lock { .. }
         | ClientMsg::Unlock { .. }
         | ClientMsg::Draft { .. }
+        | ClientMsg::DraftPatch { .. }
         | ClientMsg::DraftEnd { .. }
         | ClientMsg::DraftWatch { .. }
         | ClientMsg::DraftTake { .. }
@@ -501,7 +506,7 @@ fn wire_format_roundtrip_rust_and_ts() {
 
     // Every ClientMsg sample decodes cleanly in Rust.
     let client_frames = all_client_frames();
-    assert_eq!(client_frames.len(), 16);
+    assert_eq!(client_frames.len(), 17);
 
     // Pipe Rust-serialized ServerMsg frames through the real TypeScript `parse()` in Node.
     let node_ok = Command::new("node")

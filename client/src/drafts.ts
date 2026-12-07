@@ -790,6 +790,75 @@ export async function findEditor(block: Element, timeoutMs: number, tm: TinyMceG
   }
 }
 
+const UTF8_ENC = new TextEncoder();
+const UTF8_DEC = new TextDecoder();
+
+/** Base debounce for small drafts (ms). */
+export const DRAFT_DEBOUNCE_MIN_MS = 700;
+/** Upper debounce cap for very large rich-text drafts (ms) to save WAN/VPN bandwidth. */
+export const DRAFT_DEBOUNCE_MAX_MS = 2_000;
+const DRAFT_ADAPTIVE_LOW_BYTES = 4 * 1024;
+const DRAFT_ADAPTIVE_HIGH_BYTES = 16 * 1024;
+
+/** Adaptive debounce: 700 ms up to 4 KiB, scaling linearly up to 2 000 ms at >= 16 KiB. */
+export function draftDebounceMs(htmlBytes: number): number {
+  if (!Number.isFinite(htmlBytes) || htmlBytes <= DRAFT_ADAPTIVE_LOW_BYTES) return DRAFT_DEBOUNCE_MIN_MS;
+  if (htmlBytes >= DRAFT_ADAPTIVE_HIGH_BYTES) return DRAFT_DEBOUNCE_MAX_MS;
+  const ratio = (htmlBytes - DRAFT_ADAPTIVE_LOW_BYTES) / (DRAFT_ADAPTIVE_HIGH_BYTES - DRAFT_ADAPTIVE_LOW_BYTES);
+  return Math.round(DRAFT_DEBOUNCE_MIN_MS + ratio * (DRAFT_DEBOUNCE_MAX_MS - DRAFT_DEBOUNCE_MIN_MS));
+}
+
+export interface DraftPatch {
+  prefix: number;
+  suffix: number;
+  insert: string;
+}
+
+/**
+ * Computes a UTF-8 byte-offset prefix/suffix patch transforming `prev` into `next`.
+ * Always aligns offsets to UTF-8 code-point boundaries (matching Rust's `is_char_boundary`).
+ * Returns null when `prev === next` or when sending a full `draft` is smaller/simpler.
+ */
+export function computeDraftPatch(prev: string, next: string): DraftPatch | null {
+  if (prev === next) return null;
+  const a = UTF8_ENC.encode(prev);
+  const b = UTF8_ENC.encode(next);
+  const minLen = Math.min(a.length, b.length);
+
+  let prefix = 0;
+  while (prefix < minLen && a[prefix] === b[prefix]) prefix++;
+  // Back up if we stopped inside a multibyte UTF-8 sequence (continuation bytes 10xxxxxx).
+  while (prefix > 0 && ((a[prefix]! & 0xc0) === 0x80 || (b[prefix]! & 0xc0) === 0x80)) prefix--;
+
+  let suffix = 0;
+  const maxSuffix = minLen - prefix;
+  while (suffix < maxSuffix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  // Trim suffix back to a UTF-8 code-point start byte in both buffers.
+  while (
+    suffix > 0 &&
+    ((a[a.length - suffix]! & 0xc0) === 0x80 || (b[b.length - suffix]! & 0xc0) === 0x80)
+  ) {
+    suffix--;
+  }
+
+  const unchanged = prefix + suffix;
+  const insertBytes = b.subarray(prefix, b.length - suffix);
+  // Only patch when it meaningfully saves wire bytes (at least 64 unchanged bytes & >= 25% savings).
+  if (unchanged < 64 || insertBytes.length * 4 >= b.length * 3) return null;
+  return { prefix, suffix, insert: UTF8_DEC.decode(insertBytes) };
+}
+
+interface LastSentDraft {
+  conn: string;
+  html: string;
+  priv: boolean;
+  metaKey: string;
+  /** Server-confirmed revision from `draft_info` (0 while awaiting confirmation). */
+  rev: number;
+  /** Highest known revision before this send was dispatched (guards against stale replays). */
+  afterRev: number;
+}
+
 export class SharedDrafts {
   private readonly doc: Document;
   private readonly client: DraftClient;
@@ -800,10 +869,23 @@ export class SharedDrafts {
   /** Active drafts keyed by `${kind}:${draft_id}`. */
   private readonly infos = new Map<string, DraftInfo>();
   /** Draft we write: kind, draftId, block, whether shared with server, and whether saved locally. */
-  private writing: { kind: DraftKind; draftId: string; block: Element; shared: boolean; localSaved: boolean; timer?: ReturnType<typeof setTimeout> | undefined } | null = null;
+  private writing: {
+    kind: DraftKind;
+    draftId: string;
+    block: Element;
+    shared: boolean;
+    localSaved: boolean;
+    lastSent?: LastSentDraft | null;
+    inFlight?: number;
+    timer?: ReturnType<typeof setTimeout> | undefined;
+  } | null = null;
   private watching: { kind: DraftKind; draftId: string; key: string } | null = null;
   private readonly frames = new Map<string, HTMLIFrameElement>();
   private readonly pending = new Map<number, string>();
+  /** In-flight `draft_patch` request IDs: a stale-rev `bad_request` triggers a full resend. */
+  private readonly pendingPatches = new Map<number, string>();
+  /** Connection ID whose server rejected `draft_patch` as an unknown variant (rolling upgrade fallback). */
+  private patchUnsupportedConn: string | null = null;
   private readonly images = new Map<string, Promise<string | null>>();
   /** Pasted images already uploaded for the current draft (`${kind}:${draftId}:${imageId}`). */
   private readonly uploadedImages = new Set<string>();
@@ -872,13 +954,26 @@ export class SharedDrafts {
         }
       }
       if (was?.writer?.conn !== m.writer?.conn) this.requested.delete(key);
-      // Someone took over the draft we were writing.
+      // Someone took over the draft we were writing, OR our own write/patch rev was confirmed.
       const w = this.writing;
-      if (w && w.kind === m.kind && w.draftId === m.draft_id && w.shared && m.writer && m.writer.conn !== client.conn) {
-        w.shared = false;
-        this.incomingRequests.clear();
-        this.clearWriterUi(w.block);
-        this.note(w.block, TEXT[this.lang].taken(m.writer.name));
+      if (w && w.kind === m.kind && w.draftId === m.draft_id && w.shared && m.writer) {
+        if (m.writer.conn !== client.conn) {
+          w.shared = false;
+          w.lastSent = null;
+          w.inFlight = 0;
+          this.incomingRequests.clear();
+          this.clearWriterUi(w.block);
+          this.note(w.block, TEXT[this.lang].taken(m.writer.name));
+        } else if (typeof m.rev === "number" && m.rev > 0) {
+          const prevRev = was?.rev ?? 0;
+          if (m.rev > prevRev && (w.inFlight ?? 0) > 0) {
+            w.inFlight = (w.inFlight ?? 1) - 1;
+            if (w.inFlight === 0 && w.lastSent && w.lastSent.conn === client.conn && m.rev > w.lastSent.afterRev) {
+              w.lastSent.rev = m.rev;
+              this.pendingPatches.clear();
+            }
+          }
+        }
       }
       const changed =
         was?.writer?.conn !== m.writer?.conn ||
@@ -947,9 +1042,25 @@ export class SharedDrafts {
         }
       }
       const key = m.id !== undefined ? this.pending.get(m.id) : undefined;
+      const patchKey = m.id !== undefined ? this.pendingPatches.get(m.id) : undefined;
       const w = this.writing;
+      if (m.id !== undefined) {
+        this.pending.delete(m.id);
+        this.pendingPatches.delete(m.id);
+      }
+      if (patchKey && w && draftKey(w.kind, w.draftId) === patchKey && m.code === "bad_request") {
+        // Stale base_rev or older server without `draft_patch`: fall back seamlessly to full `draft`.
+        if (w.inFlight && w.inFlight > 0) w.inFlight--;
+        if (typeof m.message === "string" && m.message.includes("unknown variant")) {
+          this.patchUnsupportedConn = this.client.conn;
+        }
+        w.lastSent = null;
+        if (w.shared) void this.share();
+        return;
+      }
       if (!key || !w || draftKey(w.kind, w.draftId) !== key) return;
-      if (m.id !== undefined) this.pending.delete(m.id);
+      if (w.inFlight && w.inFlight > 0) w.inFlight--;
+      w.lastSent = null;
       if (m.code === "locked") {
         w.shared = false;
         this.incomingRequests.clear();
@@ -973,6 +1084,8 @@ export class SharedDrafts {
     client.on("subscribed", (m) => {
       // Reconnected: our draft is ours again only if nobody took it meanwhile.
       if (m.room === room && this.writing) {
+        this.writing.lastSent = null;
+        this.writing.inFlight = 0;
         this.renderWriterBar(this.writing.block);
         if (this.writing.shared) void this.share();
       }
@@ -1190,8 +1303,12 @@ export class SharedDrafts {
       : { t: "draft_handoff", room: this.room, kind: w.kind, draft_id: w.draftId };
     this.client.send(msg);
     w.shared = false;
+    w.lastSent = null;
+    w.inFlight = 0;
     this.incomingRequests.clear();
     this.uploadedImages.clear();
+    this.pending.clear();
+    this.pendingPatches.clear();
     this.clearWriterUi(w.block);
     const t = TEXT[this.lang];
     this.note(w.block, toName ? t.handedOffTo(toName) : t.handedOff);
@@ -1240,7 +1357,8 @@ export class SharedDrafts {
       this.pendingSync = true;
       this.renderWriterBar(w.block);
     }
-    w.timer = setTimeout(() => void this.share(), 700);
+    const approxBytes = w.lastSent ? w.lastSent.html.length : 0;
+    w.timer = setTimeout(() => void this.share(), draftDebounceMs(approxBytes));
   }
 
   private async opened(block: Element): Promise<void> {
@@ -1344,16 +1462,56 @@ export class SharedDrafts {
           });
         }
       }
-      const id = this.client.send({
-        t: "draft",
-        room: this.room,
-        kind: w.kind,
-        draft_id: w.draftId,
-        html,
-        private: priv,
-        meta,
-      });
-      this.pending.set(id, key);
+      const metaKey = JSON.stringify(meta);
+      const prev = w.lastSent;
+      if (prev && prev.conn === this.client.conn && prev.html === html && prev.priv === priv && prev.metaKey === metaKey) {
+        // Nothing changed since the last send on this connection: skip redundant WS frame.
+      } else {
+        const canPatch =
+          prev !== null &&
+          prev !== undefined &&
+          prev.conn === this.client.conn &&
+          prev.rev > 0 &&
+          (w.inFlight ?? 0) === 0 &&
+          this.patchUnsupportedConn !== this.client.conn;
+        const patch = canPatch ? computeDraftPatch(prev.html, html) : null;
+        if (patch && prev) {
+          const id = this.client.send({
+            t: "draft_patch",
+            room: this.room,
+            kind: w.kind,
+            draft_id: w.draftId,
+            base_rev: prev.rev,
+            prefix: patch.prefix,
+            suffix: patch.suffix,
+            insert: patch.insert,
+            private: priv,
+            meta,
+          });
+          this.pending.set(id, key);
+          this.pendingPatches.set(id, key);
+        } else {
+          const id = this.client.send({
+            t: "draft",
+            room: this.room,
+            kind: w.kind,
+            draft_id: w.draftId,
+            html,
+            private: priv,
+            meta,
+          });
+          this.pending.set(id, key);
+        }
+        w.inFlight = (w.inFlight ?? 0) + 1;
+        w.lastSent = {
+          conn: this.client.conn,
+          html,
+          priv,
+          metaKey,
+          rev: 0,
+          afterRev: this.infos.get(key)?.rev ?? 0,
+        };
+      }
     }
     if (!w.timer) this.pendingSync = false;
     this.renderWriterBar(w.block);
@@ -1368,6 +1526,8 @@ export class SharedDrafts {
     if (w.shared) this.client.send({ t: "draft_end", room: this.room, kind: w.kind, draft_id: w.draftId });
     this.incomingRequests.clear();
     this.uploadedImages.clear();
+    this.pending.clear();
+    this.pendingPatches.clear();
     this.clearWriterUi(w.block);
     this.writing = null;
   }

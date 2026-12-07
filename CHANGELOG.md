@@ -4,6 +4,17 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+- Bandwidth and WebSocket fan-out optimizations (backward-compatible Protocol v1 addition):
+  - Added the optional `draft_patch` client message for incremental UTF-8 prefix/suffix
+    shared-draft updates checked atomically against `base_rev` in Valkey Lua, skipping
+    unchanged payloads and adapting the editor debounce from 700 ms (≤ 4 KiB) up to
+    2 000 ms (≥ 16 KiB). Falls back seamlessly to full `draft` frames on stale revisions or
+    during rolling upgrades against older servers; no configuration change is required.
+  - Hoisted `Message::Text` allocation out of the server's presence fan-out loop so all
+    subscribers in a room share one refcounted frame buffer.
+
 ## 1.0.1 (2026-12-05)
 
 - Fixed a false-positive conflict in `ConcurrencyGuard` ("changed this item while you were

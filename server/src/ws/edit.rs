@@ -140,6 +140,65 @@ impl Connection {
         }
     }
 
+    /// `draft_patch`: applies a UTF-8 prefix/suffix patch against `base_rev` of our active draft.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn draft_patch(
+        &mut self,
+        room: &str,
+        kind: Kind,
+        draft_id: Option<String>,
+        base_rev: u64,
+        prefix: usize,
+        suffix: usize,
+        insert: String,
+        private: bool,
+        meta: BTreeMap<String, String>,
+        id: Option<u32>,
+    ) -> Flow {
+        let Some(draft_id) = drafts::normalize_draft_id(draft_id.as_deref()) else {
+            return self.error(ErrorCode::BadRequest, "invalid draft_id", id);
+        };
+        let Some((r, grant)) = self.usable(room) else {
+            return self.not_subscribed(id);
+        };
+        if !kind.allows(&grant) {
+            return self.error(ErrorCode::Forbidden, "cannot share this answer", id);
+        }
+        match self
+            .app
+            .drafts
+            .patch(
+                &r,
+                kind,
+                draft_id,
+                self.holder(),
+                base_rev,
+                prefix,
+                suffix,
+                &insert,
+                private,
+                meta,
+            )
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(DraftError::Locked(_)) => {
+                self.error(ErrorCode::Locked, "someone else writes it", id)
+            }
+            Err(DraftError::TooLarge) => self.error(ErrorCode::TooLarge, "draft too large", id),
+            Err(DraftError::StaleRev) => {
+                self.error(ErrorCode::BadRequest, "stale draft revision", id)
+            }
+            Err(DraftError::InvalidPatch) => {
+                self.error(ErrorCode::BadRequest, "invalid draft patch", id)
+            }
+            Err(DraftError::InvalidMeta) => {
+                self.error(ErrorCode::BadRequest, "invalid draft metadata", id)
+            }
+            Err(_) => self.unavailable(id),
+        }
+    }
+
     /// `draft_end`: the writer sent or discarded its draft (or the same user discards an
     /// abandoned one).
     pub(super) async fn draft_end(
