@@ -197,3 +197,25 @@ test("cross-tab chime cooldown allows only one tab to chime per burst, and ring 
   t1.tabs.destroy();
   t2.tabs.destroy();
 });
+
+test("timeline BroadcastChannel shares fetched HTML with sibling tabs on the same room", () => {
+  let now = 80_000;
+  const storage = sharedStorage();
+  const hub = channelHub();
+
+  const t1 = makeTab(storage, hub, () => now);
+  now += 100;
+  const t2 = makeTab(storage, hub, () => now);
+
+  const got1: Array<{ room: string; url: string; html: string }> = [];
+  const got2: Array<{ room: string; url: string; html: string }> = [];
+  t1.tabs.onTimeline((m) => got1.push(m));
+  t2.tabs.onTimeline((m) => got2.push(m));
+
+  t2.tabs.broadcastTimeline("Ticket:42", "/ajax/common.tabs.php?id=42", "<div class='itil-timeline'></div>");
+  assert.equal(got2.length, 0, "sender does not receive its own broadcast");
+  assert.deepEqual(got1, [{ room: "Ticket:42", url: "/ajax/common.tabs.php?id=42", html: "<div class='itil-timeline'></div>" }]);
+
+  t1.tabs.destroy();
+  t2.tabs.destroy();
+});

@@ -729,10 +729,12 @@ export function parseList(data: unknown): InboxList | null {
 export class InboxApi {
   private readonly root: string;
   private readonly fetchFn: typeof fetch;
+  private readonly onCacheHeader: ((outcome: string) => void) | undefined;
 
-  constructor(root: string, fetchFn: typeof fetch = (...a) => fetch(...a)) {
+  constructor(root: string, fetchFn: typeof fetch = (...a) => fetch(...a), onCacheHeader?: (outcome: string) => void) {
     this.root = `${root}/plugins/realtime/ajax`;
     this.fetchFn = fetchFn;
+    this.onCacheHeader = onCacheHeader;
   }
 
   async list(opts: { read?: boolean; full?: boolean } = {}): Promise<InboxList | null> {
@@ -760,6 +762,8 @@ export class InboxApi {
     const init: RequestInit = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: glpiHeaders(globalThis.document, body !== undefined) };
     if (body !== undefined) init.body = JSON.stringify(body);
     const resp = await this.fetchFn(url, init);
+    const cacheHeader = resp.headers?.get?.("X-GLPI-Realtime-Cache");
+    if (cacheHeader) this.onCacheHeader?.(cacheHeader);
     if (!resp.ok && resp.status !== 403) return null;
     try {
       return await resp.json();

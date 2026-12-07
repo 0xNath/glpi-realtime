@@ -265,6 +265,8 @@ export interface Session {
   frames: Array<Record<string, any>>;
   /** JSON frames sent on /ws, in order. */
   sent: Array<Record<string, any>>;
+  /** WebSocket URLs opened by this page (direct or via SharedWorker). */
+  wsUrls: string[];
 }
 
 function password(who: Who): string {
@@ -329,10 +331,55 @@ export async function login(browser: Browser, who: Who, options: BrowserContextO
       console.error(`CSP violation: ${e.effectiveDirective}, blocked ${e.blockedURI || "(inline)"} in ${e.sourceFile}:${e.lineNumber} ${e.sample}`),
     ),
   );
-  const page = await focusedPage(context);
   const frames: Session["frames"] = [];
   const sent: Session["sent"] = [];
+  const wsUrls: string[] = [];
+  let mainPage: Page | null = null;
+  await context.exposeBinding("__glpiRtTap", ({ page: src }, kind: "in" | "out" | "open", payload: string) => {
+    if (src !== mainPage) return;
+    if (kind === "open") {
+      wsUrls.push(payload);
+      return;
+    }
+    try {
+      (kind === "in" ? frames : sent).push(JSON.parse(payload));
+    } catch {
+      /* not JSON */
+    }
+  });
+  await context.addInitScript(() => {
+    const OrigSW = (window as any).SharedWorker;
+    if (typeof OrigSW !== "function") return;
+    (window as any).SharedWorker = function WrappedSharedWorker(url: string, opts?: unknown) {
+      const worker = new OrigSW(url, opts);
+      const port = worker.port;
+      const origPost = port.postMessage.bind(port);
+      port.postMessage = (msg: any, ...rest: unknown[]) => {
+        try {
+          if (msg?.type === "open" && typeof msg.url === "string") (window as any).__glpiRtTap?.("open", msg.url);
+          else if (msg?.type === "send" && typeof msg.text === "string") (window as any).__glpiRtTap?.("out", msg.text);
+        } catch {
+          /* ignore */
+        }
+        return origPost(msg, ...rest);
+      };
+      port.addEventListener("message", (ev: MessageEvent<any>) => {
+        if (ev.data?.type === "message" && typeof ev.data.text === "string") {
+          try {
+            (window as any).__glpiRtTap?.("in", ev.data.text);
+          } catch {
+            /* ignore */
+          }
+        }
+      });
+      return worker;
+    };
+    (window as any).SharedWorker.prototype = OrigSW.prototype;
+  });
+  const page = await focusedPage(context);
+  mainPage = page;
   page.on("websocket", (ws) => {
+    wsUrls.push(ws.url());
     if (!ws.url().endsWith("/ws")) return;
     const keep = (into: Session["frames"]) => (f: { payload: string | Buffer }) => {
       if (typeof f.payload === "string") {
@@ -351,7 +398,7 @@ export async function login(browser: Browser, who: Who, options: BrowserContextO
     await page.waitForLoadState();
     // Still valid: GLPI's user menu is there. Else (expired, ended): log in again.
     if ((await page.locator("#login_name").count()) === 0 && (await page.locator("header .avatar").count()) > 0) {
-      return { who, context, page, frames, sent };
+      return { who, context, page, frames, sent, wsUrls };
     }
     saved.delete(who);
     reusing.delete(context);
@@ -383,7 +430,7 @@ export async function login(browser: Browser, who: Who, options: BrowserContextO
     saved.set(who, { cookies: (await context.storageState()).cookies, origins: [] });
     reusing.set(context, who);
   }
-  return { who, context, page, frames, sent };
+  return { who, context, page, frames, sent, wsUrls };
 }
 
 /**

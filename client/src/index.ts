@@ -14,6 +14,7 @@ import { Toasts } from "./notifications.ts";
 import { InboxPage } from "./page.ts";
 import { Chime, type SoundKind } from "./sound.ts";
 import { TabCoordinator } from "./tabs.ts";
+import { createWebSocketFactory } from "./transport.ts";
 import { liveStatus, render, setStatus } from "./presence.ts";
 import { markRows, markTimeline } from "./unread.ts";
 import { UpdatesBanner } from "./updates.ts";
@@ -50,9 +51,21 @@ function roomsIn(root: ParentNode): string[] {
  * search results after the page) or it changes. */
 let inbox: InboxList | null = null;
 
-function startInbox(client: RealtimeClient, rootDoc: string): void {
+/** Captured when the bundle executes so we can locate sibling `realtime-worker.js` with GLPI's exact URL & cache-bust query. */
+const BUNDLE_SRC = typeof document !== "undefined" ? (document.currentScript as HTMLScriptElement | null)?.src ?? "" : "";
+
+export function workerUrlFor(doc: Document, rootDoc: string): string {
+  const src = BUNDLE_SRC || doc.querySelector<HTMLScriptElement>('script[src*="realtime.js"]')?.src || "";
+  if (src) {
+    const replaced = src.replace(/realtime\.js(?=[?#]|$)/, "realtime-worker.js");
+    if (replaced !== src) return replaced;
+  }
+  return `${rootDoc}/plugins/realtime/realtime-worker.js`;
+}
+
+function startInbox(client: RealtimeClient, rootDoc: string, tabs: TabCoordinator, diagnostics: DiagnosticsTracker): void {
   const report = anchors;
-  const api = new InboxApi(rootDoc);
+  const api = new InboxApi(rootDoc, undefined, (outcome) => diagnostics.recordInboxCache(outcome));
   const t = labelsFor(document.documentElement.lang || navigator.language || "en");
   void api.list().then((first) => {
     if (!first) {
@@ -64,8 +77,10 @@ function startInbox(client: RealtimeClient, rootDoc: string): void {
       return;
     }
     const pageRoot = document.getElementById("glpi-rt-inbox-page");
-    const tabs = new TabCoordinator({ win: window, doc: document });
-    const ctl = new InboxController(api, !!pageRoot, { tabs });
+    const ctl = new InboxController(api, !!pageRoot, {
+      tabs,
+      onBroadcastReceived: () => diagnostics.recordInboxBroadcast(),
+    });
     const chime = new Chime(window);
     const playChime = (kind?: SoundKind, opts?: { force?: boolean; volume?: number }) => {
       if (opts?.force) {
@@ -144,11 +159,19 @@ function boot(): void {
   const features = enabledFeatures(document);
   const diagnostics = new DiagnosticsTracker();
   diagnostics.setFeatures(features);
+  const tabs = new TabCoordinator({ win: window, doc: document });
+  diagnostics.setTabRole(tabs.hasChannel() ? (tabs.isLeader() ? "leader" : "follower") : "single");
+  tabs.onLeaderChange((leader) => diagnostics.setTabRole(leader ? "leader" : "follower"));
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   const debug = localStorage?.getItem?.("glpi-realtime-debug") === "1" ? console.debug.bind(console) : undefined;
   const rootDoc: string = window.CFG_GLPI?.root_doc ?? "";
   const client = new RealtimeClient({
     url: `${scheme}//${location.host}${wsPath(document)}`,
+    WebSocket: createWebSocketFactory({
+      workerUrl: workerUrlFor(document, rootDoc),
+      win: window,
+      onTransport: (kind) => diagnostics.setTransport(kind),
+    }),
     diagnostics,
     heartbeat: true,
     ...(debug ? { debug } : {}),
@@ -265,7 +288,7 @@ function boot(): void {
     }
     banner.lost(msg.room);
   });
-  if (features.has("bell")) startInbox(client, rootDoc);
+  if (features.has("bell")) startInbox(client, rootDoc, tabs, diagnostics);
 
   // Single editor of the item's fields. The form arrives with its tab, after the page (and
   // again when the tab reloads): created when it appears, then follows it. GLPI's own lock,
@@ -283,6 +306,8 @@ function boot(): void {
           timeline = new LiveTimeline(document, client, room, document.documentElement.lang || navigator.language || "en", {
             drafts: features.has("drafts"),
             locks: features.has("locks"),
+            tabs,
+            onSharedTimeline: () => diagnostics.recordTimelineBroadcast(),
           });
         }
       }

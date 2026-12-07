@@ -36,10 +36,9 @@ test("the WebSocket goes to the plugin setting ws_path, where the session cookie
   try {
     // A new session: its token's cookie is issued with the setting as its Path.
     const alice = await login(browser, "alice", { fresh: true });
-    const opened = alice.page.waitForEvent("websocket");
     await alice.page.goto("/front/central.php");
     await expect(alice.page.locator('meta[name="glpi-realtime-ws-path"]')).toHaveAttribute("content", "/rt-elsewhere");
-    expect(new URL((await opened).url()).pathname).toBe("/rt-elsewhere");
+    await expect.poll(() => alice.wsUrls.some((u) => new URL(u).pathname === "/rt-elsewhere")).toBe(true);
     const cookie = (await alice.context.cookies()).find((c) => c.name === "glpi_rt");
     expect(cookie?.path).toBe("/rt-elsewhere");
   } finally {

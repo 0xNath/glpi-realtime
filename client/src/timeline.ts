@@ -6,6 +6,7 @@ import { look } from "./presence.ts";
 import type { Holder, PresenceUser } from "./protocol.ts";
 import { itemtypeOf } from "./room.ts";
 import { SEL, tabUrl } from "./glpi.ts";
+import type { TabCoordinator } from "./tabs.ts";
 
 /**
  * The ticket timeline, live:
@@ -212,6 +213,10 @@ export interface LiveTimelineOptions {
   drafts?: boolean;
   /** Enable solution and pending-status field locks (default: true). */
   locks?: boolean;
+  /** Cross-tab coordinator: shares fetched timeline HTML across sibling tabs on the same room. */
+  tabs?: TabCoordinator;
+  /** Called whenever a sibling tab's broadcast HTML satisfied a timeline refresh without HTTP. */
+  onSharedTimeline?: () => void;
 }
 
 export class LiveTimeline {
@@ -220,6 +225,8 @@ export class LiveTimeline {
   private readonly room: string;
   private readonly t: (typeof TEXT)["en"];
   private readonly locksEnabled: boolean;
+  private readonly tabs: TabCoordinator | null;
+  private readonly onSharedTimeline: (() => void) | null;
   private composing: string | null = null;
   private solutionHolder: Holder | null = null;
   /** Who holds the item's fields (step 4 lock). */
@@ -246,6 +253,25 @@ export class LiveTimeline {
     this.t = TEXT[langOf(lang)];
     this.it = noun(itemtypeOf(room), langOf(lang)).this;
     this.locksEnabled = options.locks !== false;
+    this.tabs = options.tabs ?? null;
+    this.onSharedTimeline = options.onSharedTimeline ?? null;
+    this.tabs?.onTimeline((msg) => {
+      if (msg.room !== room) return;
+      const timeline = this.timeline();
+      if (!timeline) return;
+      // Only adopt sibling HTML when the URL matches our tab and we need/benefit from an update.
+      const myUrl = tabUrl(this.doc, timeline);
+      if (myUrl !== msg.url) return;
+      if (this.timer !== null) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+      this.dirty = false;
+      const changed = this.pending;
+      this.pending = new Set();
+      this.applyHtml(timeline, msg.html, changed);
+      this.onSharedTimeline?.();
+    });
     if (options.drafts !== false) {
       this.drafts = new SharedDrafts(doc, client, room, lang);
       this.drafts.onChange = () => this.renderComposing();
@@ -564,20 +590,27 @@ export class LiveTimeline {
     this.pending = new Set();
     const resp = await fetch(url, { credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" } }).catch(() => null);
     if (!resp?.ok) return null;
-    const remote = new DOMParser().parseFromString(await resp.text(), "text/html").querySelector(SEL.timeline);
+    const html = await resp.text();
+    const res = this.applyHtml(timeline, html, changed);
+    if (res) this.tabs?.broadcastTimeline(this.room, url, html);
+    return res;
+  }
+
+  private applyHtml(timeline: Element, html: string, changed: Set<string>): SyncResult | null {
+    const remote = new DOMParser().parseFromString(html, "text/html").querySelector(SEL.timeline);
     if (!remote) return null;
     const $ = globalThis.jQuery;
-    const res = syncTimeline(timeline, remote, changed, (html, where) => {
+    const res = syncTimeline(timeline, remote, changed, (itemHtml, where) => {
       // jQuery runs the inline scripts GLPI puts in timeline items (rich text, tooltips).
       if ($) {
-        const nodes = $($.parseHTML(html, this.doc, true));
+        const nodes = $($.parseHTML(itemHtml, this.doc, true));
         if (where.after) $(where.after).after(nodes);
         else if (where.before) $(where.before).before(nodes);
         else $(where.parent).prepend(nodes);
         return nodes.filter(".timeline-item")[0] ?? null;
       }
       const tpl = this.doc.createElement("template");
-      tpl.innerHTML = html;
+      tpl.innerHTML = itemHtml;
       const el = tpl.content.firstElementChild;
       if (!el) return null;
       if (where.after) where.after.after(el);
