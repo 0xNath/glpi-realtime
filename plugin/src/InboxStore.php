@@ -337,26 +337,46 @@ final class InboxStore
         if (Session::getCurrentInterface() !== 'central' || !\Ticket::canView()) {
             return [];
         }
-        $assigned = static fn(string $table) => new \Glpi\DBAL\QuerySubQuery([
-            'SELECT' => 'tickets_id', 'FROM' => $table, 'WHERE' => ['type' => CommonITILActor::ASSIGN],
-        ]);
-        $mine = new \Glpi\DBAL\QuerySubQuery([
-            'SELECT' => 'items_id', 'FROM' => Inbox::TABLE, 'WHERE' => ['users_id' => $uid, 'itemtype' => 'Ticket'],
-        ]);
         $out = [];
+        // LEFT JOIN anti-joins leverage covering indexes on glpi_tickets_users,
+        // glpi_groups_tickets, and Inbox::TABLE (`item` = itemtype, items_id, users_id)
+        // instead of materializing three NOT IN subqueries on large GLPI databases.
         foreach ($DB->request([
-            'SELECT' => ['id', 'date_creation'],
-            'FROM'   => 'glpi_tickets',
-            'WHERE'  => [
-                'is_deleted' => 0,
-                'status'     => ['<', CommonITILObject::SOLVED],
-                'date_creation' => ['>', date('Y-m-d H:i:s', time() - self::NEW_DAYS * DAY_TIMESTAMP)],
-                ['NOT' => ['id' => $assigned('glpi_tickets_users')]],
-                ['NOT' => ['id' => $assigned('glpi_groups_tickets')]],
-                ['NOT' => ['id' => $mine]],
+            'SELECT'    => ['glpi_tickets.id', 'glpi_tickets.date_creation'],
+            'FROM'      => 'glpi_tickets',
+            'LEFT JOIN' => [
+                'glpi_tickets_users AS tu' => [
+                    'ON' => [
+                        'tu'           => 'tickets_id',
+                        'glpi_tickets' => 'id',
+                        ['AND' => ['tu.type' => CommonITILActor::ASSIGN]],
+                    ],
+                ],
+                'glpi_groups_tickets AS gt' => [
+                    'ON' => [
+                        'gt'           => 'tickets_id',
+                        'glpi_tickets' => 'id',
+                        ['AND' => ['gt.type' => CommonITILActor::ASSIGN]],
+                    ],
+                ],
+                Inbox::TABLE . ' AS rti' => [
+                    'ON' => [
+                        'rti'          => 'items_id',
+                        'glpi_tickets' => 'id',
+                        ['AND' => ['rti.itemtype' => 'Ticket', 'rti.users_id' => $uid]],
+                    ],
+                ],
+            ],
+            'WHERE'     => [
+                'glpi_tickets.is_deleted'    => 0,
+                'glpi_tickets.status'        => ['<', CommonITILObject::SOLVED],
+                'glpi_tickets.date_creation' => ['>', date('Y-m-d H:i:s', time() - self::NEW_DAYS * DAY_TIMESTAMP)],
+                'tu.id'                      => null,
+                'gt.id'                      => null,
+                'rti.id'                     => null,
             ] + getEntitiesRestrictCriteria('glpi_tickets'),
-            'ORDER'  => 'date_creation DESC',
-            'LIMIT'  => 50,
+            'ORDER'     => 'glpi_tickets.date_creation DESC',
+            'LIMIT'     => 50,
         ]) as $row) {
             $out[] = ['id' => (int) $row['id'], 'date_creation' => (string) $row['date_creation']];
         }

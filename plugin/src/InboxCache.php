@@ -30,6 +30,9 @@ final class InboxCache
     /** Per-user cache hash key prefix (`rt:ic:{uid}`). */
     private const USER_PREFIX = 'ic:';
 
+    /** Outcome of the most recent `get()` call in this request: `hit`, `miss`, or `bypass`. */
+    public static string $lastOutcome = 'bypass';
+
     /**
      * Context fingerprint scoping the cached payload to the caller's active GLPI session
      * (interface, profile, active entities, groups, language, STEAL right, query flags).
@@ -69,10 +72,13 @@ final class InboxCache
      */
     public static function get(int $uid, string $ctx): ?array
     {
+        self::$lastOutcome = 'bypass';
         if ($uid <= 0) {
             return null;
         }
-        $raw = Valkey::run(static function (Redis $r) use ($uid, $ctx): ?string {
+        $checked = false;
+        $raw = Valkey::run(static function (Redis $r) use ($uid, $ctx, &$checked): ?string {
+            $checked = true;
             $res = $r->multi(Redis::PIPELINE)
                 ->hGetAll(Valkey::key(self::GEN_SUFFIX))
                 ->hGetAll(Valkey::key(self::USER_PREFIX . $uid))
@@ -89,11 +95,16 @@ final class InboxCache
             $payload = $userMap[$ctx] ?? null;
             return is_string($payload) ? $payload : null;
         });
+        if (!$checked) {
+            return null;
+        }
         if (!is_string($raw) || $raw === '') {
+            self::$lastOutcome = 'miss';
             return null;
         }
         $decoded = json_decode($raw, true);
         if (!is_array($decoded)) {
+            self::$lastOutcome = 'miss';
             return null;
         }
         $out = [];
@@ -102,6 +113,7 @@ final class InboxCache
                 $out[$k] = $v;
             }
         }
+        self::$lastOutcome = 'hit';
         return $out;
     }
 
@@ -161,5 +173,11 @@ final class InboxCache
         Valkey::run(static function (Redis $r) use ($token): void {
             $r->hSet(Valkey::key(self::GEN_SUFFIX), 'v', $token);
         });
+    }
+
+    /** Resets per-request cache outcome tracking. */
+    public static function reset(): void
+    {
+        self::$lastOutcome = 'bypass';
     }
 }

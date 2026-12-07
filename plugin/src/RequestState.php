@@ -22,6 +22,7 @@ final class RequestState
     {
         Events::reset();
         InboxBuffer::reset();
+        InboxCache::reset();
         InboxPreferences::reset();
         SharedRead::reset();
         RightsWatch::reset();
