@@ -151,7 +151,21 @@ final class GlpiDirectory implements Directory
         ]) as $row) {
             $out[] = (int) $row['users_id'];
         }
-        return $out;
+        $allowedGroups = Settings::allowedGroups();
+        if ($out === [] || $allowedGroups === []) {
+            return $out;
+        }
+        $expanded = $this->withSubgroups($allowedGroups);
+        $grouped = [];
+        foreach ($DB->request([
+            'SELECT'   => ['users_id'],
+            'DISTINCT' => true,
+            'FROM'     => 'glpi_groups_users',
+            'WHERE'    => ['users_id' => $out, 'groups_id' => $expanded],
+        ]) as $row) {
+            $grouped[] = (int) $row['users_id'];
+        }
+        return $grouped;
     }
 
     public function technicians(int $entities_id): array

@@ -15,6 +15,7 @@ use GlpiPlugin\Realtime\Grants;
 use GlpiPlugin\Realtime\Inbox;
 use GlpiPlugin\Realtime\InboxBuffer;
 use GlpiPlugin\Realtime\SessionToken;
+use GlpiPlugin\Realtime\Settings;
 use GlpiPlugin\Realtime\SolutionGuard;
 use GlpiPlugin\Realtime\Valkey;
 
@@ -112,5 +113,41 @@ InboxBuffer::broadcast('Ticket', 6, Inbox::CREATED, [33], []);
 $pushes = InboxBuffer::flush();
 check(array_column($written, 'users_id') === [11], 'rows written only for users with the right');
 check($pushes === [['Ticket:5', Inbox::COMMENTED, [11], false], ['Ticket:5', Inbox::CREATED, [31], false]], 'live pushes too (an item nobody may hear of: none)');
+
+// --- Optional allowed_groups filter: further restricts activation by user group --------
+$setRight(Access::USE);
+$userGroups = [7 => [10, 20]];
+Access::$userGroupsLookup = static function (int $u) use (&$userGroups): array {
+    return $userGroups[$u] ?? [];
+};
+
+Config::$values = ['allowed_groups' => '[10,30]'];
+Settings::reset();
+Access::reset();
+check(Access::allowed() === true, 'allowed_groups: user in an allowed group is allowed');
+SessionToken::ensure(7);
+$gh = SessionToken::currentHash();
+check($gh !== null && $r->exists(SessionToken::sessionKey($gh)) === 1, 'allowed_groups: token issued for member');
+
+// User removed from allowed group -> denied on next request and WS token revoked.
+$userGroups[7] = [99];
+Access::reset();
+check(Access::allowed() === false, 'allowed_groups: user outside allowed groups is denied');
+$groupDenied = false;
+try {
+    Access::check();
+} catch (\Glpi\Exception\Http\AccessDeniedHttpException) {
+    $groupDenied = true;
+}
+check($groupDenied, 'allowed_groups: Access::check throws 403 outside allowed groups');
+SessionToken::ensure(7);
+check(SessionToken::currentHash() === null && $r->exists(SessionToken::sessionKey((string) $gh)) === 0, 'allowed_groups: token revoked when user leaves allowed group');
+
+// Empty allowed_groups restores profile-only behavior.
+Config::$values = ['allowed_groups' => '[]'];
+Settings::reset();
+Access::reset();
+check(Access::allowed() === true, 'allowed_groups empty: falls back to profile right alone');
+Access::$userGroupsLookup = null;
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

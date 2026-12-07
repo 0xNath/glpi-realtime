@@ -146,4 +146,31 @@ plugin_init_realtime();
 check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime']['Ticket']), 'ConcurrencyGuard stays registered when only timeline is disabled');
 check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']), 'SolutionGuard not registered when feature_timeline=0');
 
+// --- allowed_groups setting and form validation ---------------------------------------
+Config::$values = [];
+Settings::reset();
+check(Settings::allowedGroups() === [], 'allowed_groups defaults to empty list (no group filter)');
+
+Config::$values = ['allowed_groups' => '[12, "5", 12, 0, -3, "bad"]'];
+Settings::reset();
+check(Settings::allowedGroups() === [12, 5], 'allowedGroups keeps unique positive integers only');
+
+$basePost = [
+    'itemtypes'         => ['Ticket'],
+    'valkey_socket'     => '/run/valkey/valkey.sock',
+    'valkey_db'         => '6',
+    'valkey_username'   => '',
+    'valkey_password'   => '',
+    'key_prefix'        => 'rt:',
+    'cookie_name'       => 'glpi_rt',
+    'ws_path'           => '/ws',
+    'draft_ttl_minutes' => '1440',
+    'allowed_groups'    => ['5', '12', '5'],
+];
+$okGroups = SettingsForm::validate($basePost, ['Ticket'], [5, 12, 20]);
+check($okGroups['errors'] === [] && $okGroups['values']['allowed_groups'] === '[5,12]', 'valid allowed_groups accepted and deduplicated');
+
+$badGroups = SettingsForm::validate(['allowed_groups' => ['5', '999']] + $basePost, ['Ticket'], [5, 12]);
+check($badGroups['errors'] !== [], 'unknown group ID rejected when candidates are supplied');
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

@@ -72,14 +72,49 @@ final class SettingsForm
     }
 
     /**
+     * GLPI groups offered in the "Allowed groups" access filter: id => completename.
+     *
+     * @return array<int, string>
+     */
+    public static function groupCandidates(): array
+    {
+        global $DB;
+        if (!isset($DB)) {
+            return [];
+        }
+        $out = [];
+        try {
+            foreach ($DB->request([
+                'SELECT' => ['id', 'completename', 'name'],
+                'FROM'   => 'glpi_groups',
+                'ORDER'  => 'completename ASC',
+            ]) as $row) {
+                $id = (int) ($row['id'] ?? 0);
+                if ($id <= 0) {
+                    continue;
+                }
+                $label = (string) ($row['completename'] ?? '');
+                if ($label === '') {
+                    $label = (string) ($row['name'] ?? ('#' . $id));
+                }
+                $out[$id] = $label;
+            }
+        } catch (\Throwable) {
+            return [];
+        }
+        return $out;
+    }
+
+    /**
      * Checks the posted form. Returns the values to store (the password only when a new one
      * is typed or its removal asked), or the errors.
      *
      * @param array<string, mixed> $post
      * @param list<string> $candidates
+     * @param list<int>|null $groupCandidates
      * @return array{values: array<string, string>, errors: list<string>}
      */
-    public static function validate(array $post, array $candidates): array
+    public static function validate(array $post, array $candidates, ?array $groupCandidates = null): array
     {
         $errors = [];
         $values = [];
@@ -143,6 +178,32 @@ final class SettingsForm
         foreach (Settings::FEATURES as $key) {
             $values[$key] = !empty($post[$key]) ? '1' : '0';
         }
+
+        $rawGroups = (array) ($post['allowed_groups'] ?? []);
+        $groups = [];
+        $badGroups = [];
+        foreach ($rawGroups as $g) {
+            if (is_int($g) || (is_string($g) && ctype_digit($g))) {
+                $gid = (int) $g;
+                if ($gid > 0) {
+                    $groups[$gid] = $gid;
+                    continue;
+                }
+            }
+            $badGroups[] = (string) $g;
+        }
+        $groupIds = array_values($groups);
+        if ($groupCandidates !== null) {
+            $unknownGroups = array_diff($groupIds, $groupCandidates);
+            foreach ($unknownGroups as $ug) {
+                $badGroups[] = (string) $ug;
+            }
+            $groupIds = array_values(array_intersect($groupCandidates, $groupIds));
+        }
+        if ($badGroups !== []) {
+            $errors[] = sprintf(__('Unknown groups: %s.', 'realtime'), implode(', ', $badGroups));
+        }
+        $values['allowed_groups'] = json_encode($groupIds, JSON_THROW_ON_ERROR);
 
         return ['values' => $errors === [] ? $values : [], 'errors' => $errors];
     }
