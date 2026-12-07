@@ -185,16 +185,30 @@ final class InboxBuffer
         foreach ($broadcasts as [$item, $event, $uids]) {
             $pushes[] = [$item, $event, $uids, false];
         }
+        $globalCleanup = false;
         foreach ($cleanups as $item => $uids) {
             // Someone's bell may show an item that left it.
             if (is_array($uids)) {
                 foreach ($uids as $u) {
                     $syncs[$u] = true;
                 }
+            } else {
+                $globalCleanup = true;
             }
         }
         if ($syncs !== []) {
             $pushes[] = ['', 'inbox', array_keys($syncs), true];
+        }
+        if ($globalCleanup) {
+            InboxCache::invalidateAll();
+        } elseif ($pushes !== []) {
+            $affected = [];
+            foreach ($pushes as [, , $uids]) {
+                foreach ($uids as $u) {
+                    $affected[] = (int) $u;
+                }
+            }
+            InboxCache::invalidateUsers($affected);
         }
         return $pushes;
     }

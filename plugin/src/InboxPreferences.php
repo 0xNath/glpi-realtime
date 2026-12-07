@@ -122,6 +122,7 @@ final class InboxPreferences
             ['users_id' => $users_id]
         );
         self::$cache[$users_id] = $prefs;
+        InboxCache::invalidateUsers([$users_id]);
         InboxBuffer::sync($users_id);
         return $prefs;
     }

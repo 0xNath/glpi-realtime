@@ -1,0 +1,112 @@
+<?php
+
+/**
+ * Valkey inbox cache: scoping, TTL, per-user & global invalidation, RightsWatch &
+ * InboxBuffer integration, and fail-open when Valkey is down.
+ * php -d extension=igbinary -d extension=redis plugin/tests/inbox_cache_test.php <valkey-port>
+ */
+
+declare(strict_types=1);
+
+require __DIR__ . '/bootstrap.php';
+
+use GlpiPlugin\Realtime\Events;
+use GlpiPlugin\Realtime\Inbox;
+use GlpiPlugin\Realtime\InboxBuffer;
+use GlpiPlugin\Realtime\InboxCache;
+use GlpiPlugin\Realtime\RightsWatch;
+use GlpiPlugin\Realtime\Settings;
+use GlpiPlugin\Realtime\Valkey;
+
+$r = test_valkey((string) ($argv[1] ?? '6379'));
+$r->flushDB();
+Events::$autoFlush = false;
+Inbox::$directory = new FakeDirectory();
+InboxBuffer::$writer = static function (): array {
+    return [];
+};
+
+// 1. Context hash changes whenever session scope or query flags change.
+Session::$interface = 'central';
+Session::$rights = ['ticket' => Ticket::STEAL];
+$_SESSION['glpiactiveprofile'] = ['id' => 4];
+$_SESSION['glpiactiveentities'] = [0, 2];
+$_SESSION['glpigroups'] = [10, 20];
+$_SESSION['glpilanguage'] = 'fr_FR';
+
+$ctxBase = InboxCache::contextHash(false, false);
+$ctxWithRead = InboxCache::contextHash(true, false);
+$ctxFull = InboxCache::contextHash(false, true);
+check($ctxBase !== $ctxWithRead && $ctxBase !== $ctxFull, 'query flags produce distinct cache contexts');
+
+// Entity/group order is normalized.
+$_SESSION['glpiactiveentities'] = [2, 0];
+$_SESSION['glpigroups'] = [20, 10];
+check(InboxCache::contextHash(false, false) === $ctxBase, 'entity/group order is normalized');
+
+$_SESSION['glpiactiveentities'] = [0];
+check(InboxCache::contextHash(false, false) !== $ctxBase, 'active entity switch changes context');
+$_SESSION['glpiactiveentities'] = [0, 2];
+
+$_SESSION['glpilanguage'] = 'en_GB';
+check(InboxCache::contextHash(false, false) !== $ctxBase, 'language switch changes context');
+$_SESSION['glpilanguage'] = 'fr_FR';
+
+Session::$interface = 'helpdesk';
+check(InboxCache::contextHash(false, false) !== $ctxBase, 'interface switch changes context');
+Session::$interface = 'central';
+
+// 2. Cache miss -> set -> hit with TTL, isolated per user and context.
+$payload = ['items' => [['id' => 1, 'key' => 'Ticket:5']], 'objects' => [], 'users' => [], 'counts' => ['all' => 1], 'preferences' => [], 'can_see_others' => true];
+check(InboxCache::get(7, $ctxBase) === null, 'initial cache miss');
+InboxCache::set(7, $ctxBase, $payload);
+InboxCache::set(8, $ctxBase, $payload);
+check(InboxCache::get(7, $ctxBase) === $payload, 'cache hit returns stored payload');
+check(InboxCache::get(7, $ctxFull) === null, 'different context is a miss');
+$ttl = $r->ttl(Valkey::key('ic:7'));
+check($ttl > 0 && $ttl <= InboxCache::TTL, 'cached hash has bounded TTL');
+
+// 3. Per-user invalidation clears only that user.
+InboxCache::invalidateUsers([7]);
+check(InboxCache::get(7, $ctxBase) === null, 'invalidated user misses');
+check(InboxCache::get(8, $ctxBase) === $payload, 'other user remains cached');
+
+// 4. Global invalidation (O(1) generation bump) invalidates everyone.
+InboxCache::set(7, $ctxBase, $payload);
+InboxCache::invalidateAll();
+check(InboxCache::get(7, $ctxBase) === null && InboxCache::get(8, $ctxBase) === null, 'global invalidation clears all users');
+
+// 5. RightsWatch::flush invalidates regranted and revoked users.
+InboxCache::set(7, $ctxBase, $payload);
+InboxCache::set(8, $ctxBase, $payload);
+Events::onAdd(new Group_User(['id' => 1, 'users_id' => 7, 'groups_id' => 3]));
+RightsWatch::flush($r);
+check(InboxCache::get(7, $ctxBase) === null, 'RightsWatch regrant invalidates user inbox cache');
+check(InboxCache::get(8, $ctxBase) === $payload, 'unrelated user stays cached after RightsWatch');
+
+// 6. InboxBuffer::flush invalidates synced / notified users and handles global cleanup.
+InboxCache::set(7, $ctxBase, $payload);
+InboxCache::set(8, $ctxBase, $payload);
+InboxBuffer::sync(7);
+InboxBuffer::flush();
+check(InboxCache::get(7, $ctxBase) === null, 'InboxBuffer sync invalidates user cache');
+check(InboxCache::get(8, $ctxBase) === $payload, 'other user unaffected by single sync');
+
+InboxCache::set(7, $ctxBase, $payload);
+InboxBuffer::cleanup('Ticket:5', null);
+InboxBuffer::flush();
+check(InboxCache::get(7, $ctxBase) === null && InboxCache::get(8, $ctxBase) === null, 'global cleanup invalidates all user caches');
+
+// 7. Fail-open when Valkey is down.
+$saved = Valkey::$override;
+Valkey::$override = null;
+Valkey::reset();
+Config::$values['plugin:realtime']['valkey_socket'] = '127.0.0.1:1';
+Settings::reset();
+check(InboxCache::get(7, $ctxBase) === null, 'fail-open get returns null when Valkey is unreachable');
+InboxCache::set(7, $ctxBase, $payload);
+InboxCache::invalidateUsers([7]);
+InboxCache::invalidateAll();
+Valkey::$override = $saved;
+
+exit($GLOBALS['failures'] === 0 ? 0 : 1);

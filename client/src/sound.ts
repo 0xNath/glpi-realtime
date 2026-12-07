@@ -83,7 +83,12 @@ export class Chime {
     }
   }
 
-  play(kind: SoundKind = "default", opts?: { force?: boolean; volume?: number }): void {
+  /** True when the browser has unlocked audio playback in this tab (after a user gesture). */
+  canPlay(): boolean {
+    return Boolean(this.ctx && this.ctx.state === "running");
+  }
+
+  play(kind: SoundKind = "default", opts?: { force?: boolean; volume?: number }): boolean {
     const force = opts?.force === true;
     if (force) {
       if (!this.ctx) this.ensureContext();
@@ -97,7 +102,7 @@ export class Chime {
     }
     const ctx = this.ctx;
     // At most one chime every 2 s, however many notifications arrive (unless forced).
-    if (!ctx || (!force && ctx.state !== "running") || (!force && Date.now() - this.last < 2000)) return;
+    if (!ctx || (!force && ctx.state !== "running") || (!force && Date.now() - this.last < 2000)) return false;
     this.last = Date.now();
     const vol = opts?.volume !== undefined ? clampVolume(opts.volume) : soundVolume(this.win);
     const peak = Math.min(0.35, Math.max(0.03, (vol / 50) * 0.15));
@@ -115,5 +120,6 @@ export class Chime {
       osc.start(t0 + at);
       osc.stop(t0 + at + 0.4);
     }
+    return true;
   }
 }

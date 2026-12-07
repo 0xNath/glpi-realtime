@@ -22,15 +22,22 @@ import {
   timeAgo,
 } from "./inbox.ts";
 import { setSoundDistinct, setSoundVolume, soundDistinct, type SoundKind, soundVolume } from "./sound.ts";
+import type { TabCoordinator } from "./tabs.ts";
 
 /** Debounce for live notification pushes (ms). */
 export const INBOX_DEBOUNCE_MS = 250;
 /** Extra random spread (ms) for recovery refreshes (`resync`, reconnection `hello`). */
 export const INBOX_RESYNC_JITTER_MS = 5_000;
+/** Safety delay (ms) before a follower tab refetches on its own if no leader broadcast arrives. */
+export const INBOX_FOLLOWER_FALLBACK_MS = 1_500;
 
 export interface InboxControllerOptions {
   /** Upper bound (ms) of the random spread added when `refresh(..., true)` is called. */
   resyncJitterMs?: number;
+  /** Safety fallback delay (ms) for follower tabs awaiting a leader broadcast. */
+  followerFallbackMs?: number;
+  /** Cross-tab coordinator: deduplicates inbox fetches across tabs of the same browser. */
+  tabs?: TabCoordinator;
   /** Injected in tests. */
   random?: () => number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
@@ -51,6 +58,8 @@ export class InboxController {
   private pendingRing = false;
   private inflight: Promise<void> | null = null;
   private readonly resyncJitterMs: number;
+  private readonly followerFallbackMs: number;
+  private readonly tabs: TabCoordinator | null;
   private readonly random: () => number;
   private readonly setTimeoutFn: (fn: () => void, ms: number) => unknown;
   private readonly clearTimeoutFn: (h: unknown) => void;
@@ -59,13 +68,35 @@ export class InboxController {
     this.api = api;
     this.full = full;
     this.resyncJitterMs = opts.resyncJitterMs ?? INBOX_RESYNC_JITTER_MS;
+    this.followerFallbackMs = opts.followerFallbackMs ?? INBOX_FOLLOWER_FALLBACK_MS;
+    this.tabs = opts.tabs ?? null;
     this.random = opts.random ?? Math.random;
     this.setTimeoutFn = opts.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
     this.clearTimeoutFn = opts.clearTimeout ?? ((h) => globalThis.clearTimeout(h as number));
+    this.tabs?.onInbox((msg) => {
+      if (msg.withRead === this.withRead && msg.full === this.full) {
+        this.receive(msg.list);
+      }
+    });
   }
 
   onChange(cb: (l: InboxList, ring: boolean, fresh: InboxItem[]) => void): void {
     this.listeners.add(cb);
+  }
+
+  /** Seeds the controller with an already-fetched initial list (avoids a duplicate load). */
+  seed(initial: InboxList): void {
+    this.apply(initial, false);
+  }
+
+  /** Applies a list broadcast by a sibling tab and cancels any pending follower fallback fetch. */
+  receive(next: InboxList): void {
+    if (this.timer !== null) {
+      this.clearTimeoutFn(this.timer);
+      this.timer = null;
+    }
+    this.pendingRing = false;
+    this.apply(next, false);
   }
 
   /**
@@ -73,12 +104,15 @@ export class InboxController {
    * `resync` or reconnection), adds bounded random jitter so thousands of tabs do not hit
    * `ajax/inbox.php` at once; a live notification (`spread = false`) overrides a pending
    * spread timer, while a spread request never delays an already-scheduled refresh.
+   * Follower tabs wait for the leader's broadcast and only fall back to HTTP if none arrives.
    */
   refresh(ring = false, spread = false): void {
     this.pendingRing ||= ring;
     if (spread && this.timer !== null) return;
     if (this.timer !== null) this.clearTimeoutFn(this.timer);
-    const delay = INBOX_DEBOUNCE_MS + (spread ? jitter(this.resyncJitterMs, this.random) : 0);
+    const follower = this.tabs !== null && !this.tabs.isLeader() && !this.full && !this.withRead;
+    const base = follower ? this.followerFallbackMs : INBOX_DEBOUNCE_MS;
+    const delay = base + (spread ? jitter(this.resyncJitterMs, this.random) : 0);
     this.timer = this.setTimeoutFn(() => {
       this.timer = null;
       void this.load();
@@ -91,7 +125,10 @@ export class InboxController {
       const ring = this.pendingRing;
       this.pendingRing = false;
       const next = await this.api.list({ read: this.withRead, full: this.full }).catch(() => null);
-      if (next) this.apply(next, ring);
+      if (next) {
+        this.apply(next, ring);
+        this.tabs?.broadcastInbox(next, { withRead: this.withRead, full: this.full });
+      }
     })();
     await this.inflight;
     this.inflight = null;
@@ -99,7 +136,10 @@ export class InboxController {
 
   async act(body: Record<string, unknown>): Promise<void> {
     const next = await this.api.act(body, { read: this.withRead, full: this.full }).catch(() => null);
-    if (next) this.apply(next, false);
+    if (next) {
+      this.apply(next, false);
+      this.tabs?.broadcastInbox(next, { withRead: this.withRead, full: this.full });
+    }
   }
 
   private apply(next: InboxList, ring: boolean): void {
@@ -253,6 +293,8 @@ export interface BellOptions {
   t: Labels;
   rootDoc: string;
   ring: RingFn;
+  /** Cross-tab coordinator: only the leader tab rings, shows desktop alerts, and sets tab badge/title. */
+  tabs?: TabCoordinator;
   /** Navigation (tests). */
   go?: (url: string) => void;
 }
@@ -262,7 +304,7 @@ export class Bell {
   readonly root: HTMLElement;
   /** In GLPI's header (false: floating, bottom right). */
   readonly docked: boolean;
-  private readonly o: Required<BellOptions>;
+  private readonly o: Required<Omit<BellOptions, "tabs">> & { tabs?: TabCoordinator };
   private tab: Tab;
   private query = "";
   private readonly badge: HTMLElement;
@@ -280,6 +322,7 @@ export class Bell {
   private faviconOrig: string | null = null;
   private faviconApplied = false;
   private wantFaviconDot = false;
+  private lastTotal = 0;
   private restoreFocusIdx: number | null = null;
 
   constructor(opts: BellOptions) {
@@ -480,12 +523,18 @@ export class Bell {
     });
     this.o.ctl.onChange((list, ring, fresh) => {
       this.render(list);
+      const isLeader = !this.o.tabs || this.o.tabs.isLeader();
+      if (!isLeader) return;
       const alertable = filterByAlertLevel(filterAlertable(this.o.doc, fresh), list.objects, list.preferences);
       if (ring && alertable.length > 0 && shouldRing(alertable, list.preferences)) {
         this.ringing(soundKind(alertable, list.objects));
       }
       if (alertable.length) notifyDesktop(this.o.doc, list, alertable, this.o.t);
     });
+    // Keep document.title clean while the tab is visible (so copying the URL from the
+    // address bar never includes "(N) ") and transfer the badge on leader handoff.
+    doc.addEventListener("visibilitychange", () => this.syncTabBadge(this.lastTotal));
+    this.o.tabs?.onLeaderChange(() => this.syncTabBadge(this.lastTotal));
   }
 
   toggle(open = this.panel.hidden): void {
@@ -524,15 +573,21 @@ export class Bell {
   }
 
   private syncTabBadge(total: number): void {
+    this.lastTotal = total;
     const { doc } = this.o;
     const win = doc.defaultView ?? window;
     const on = tabBadgeEnabled(win);
+    const isLeader = !this.o.tabs || this.o.tabs.isLeader();
     const baseTitle = (doc.title ?? "").replace(TITLE_BADGE_RE, "");
-    const nextTitle = on && total > 0 ? `(${total > 99 ? "99+" : total}) ${baseTitle}` : baseTitle;
+    // Only prefix document.title when this is the leader tab AND it is in the background:
+    // keeping the active visible tab's title clean ensures copying the URL from the address
+    // bar (or bookmarking) never copies the "(N) " notification counter.
+    const showTitleCount = isLeader && on && total > 0 && doc.visibilityState !== "visible";
+    const nextTitle = showTitleCount ? `(${total > 99 ? "99+" : total}) ${baseTitle}` : baseTitle;
     if (doc.title !== nextTitle) doc.title = nextTitle;
 
     const link = doc.querySelector<HTMLLinkElement>('link[rel="icon"], link[rel="shortcut icon"]');
-    this.wantFaviconDot = on && total > 0;
+    this.wantFaviconDot = isLeader && on && total > 0;
     if (!this.wantFaviconDot) {
       if (this.faviconApplied && link && this.faviconOrig !== null) {
         link.setAttribute("href", this.faviconOrig);
