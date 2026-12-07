@@ -11,6 +11,18 @@
 A real-time layer for GLPI 11 and 12. Technicians see who else is on a ticket and what
 changes, without reloading the page.
 
+> [!NOTE]
+> **Project status**: This project was developed entirely with AI assistance and is still
+> in active development. It has been running in production on a small group of very active
+> GLPI users for several days.
+>
+> To evaluate it safely with minimal blast radius, activation can be restricted to specific
+> **profiles** and/or **user groups** ([Who has the plugin](docs/configuration.md#who-has-the-plugin)).
+> Thanks to its **fail-open architecture** ([docs/architecture.md](docs/architecture.md)),
+> stopping the `glpi-realtime` server or Valkey does not disrupt GLPI: Valkey calls time
+> out after 50 ms and disable real-time for the rest of the request, and real-time hooks
+> are isolated so GLPI continues to work normally.
+
 - **Presence**: who is on an item or a search list row, with GLPI's avatars, active/idle
   rings, composing/editing mini-badges, and live connection RTT.
 - **One editor at a time**: exclusive fields lock and single-solution guard, backed by

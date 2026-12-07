@@ -47,6 +47,10 @@ final class Settings
         'feature_timeline'   => '1',
         'feature_drafts'     => '1',
         'feature_bell'       => '1',
+        // Optional allowlist of GLPI group IDs (JSON list of positive integers). Empty '[]'
+        // allows all users whose profile has the plugin right; non-empty restricts the
+        // plugin to members of those groups (including recursive subgroups).
+        'allowed_groups'     => '[]',
     ];
 
     /** Modules that can be toggled independently: short name => setting key. */
@@ -137,6 +141,30 @@ final class Settings
             }
         }
         return $out;
+    }
+
+    /**
+     * GLPI group IDs allowed to use the plugin. Empty list means no group restriction
+     * (all users whose active profile has the `plugin_realtime` right may use it).
+     *
+     * @return list<int>
+     */
+    public static function allowedGroups(): array
+    {
+        $list = json_decode(self::get('allowed_groups'), true);
+        if (!is_array($list)) {
+            return [];
+        }
+        $out = [];
+        foreach ($list as $v) {
+            if (is_int($v) || (is_string($v) && ctype_digit($v))) {
+                $id = (int) $v;
+                if ($id > 0) {
+                    $out[$id] = $id;
+                }
+            }
+        }
+        return array_values($out);
     }
 
     /** Lifetime of the token: the PHP session lifetime, slid on each GLPI request. */

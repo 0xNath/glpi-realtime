@@ -28,6 +28,7 @@ Two places, which must agree where they overlap (Valkey, key prefix, cookie name
 | `feature_timeline` | `1` (enabled) | live timeline updates, typing indicators, one-solution guard, and unread markers (`0` disables) |
 | `feature_drafts` | `1` (enabled) | shared answer drafts (`0` disables; requires `feature_timeline`) |
 | `feature_bell` | `1` (enabled) | notification bell, inbox page, desktop alerts, and self-service toasts (`0` disables) |
+| `allowed_groups` | `[]` (all users with profile right) | optional JSON list of GLPI group IDs restricting plugin activation to their members (including recursive subgroups) |
 | `valkey_timeout` | `0.05` | how long GLPI waits for Valkey on each call, in seconds; command line only |
 
 From the command line (scripts, `valkey_timeout`), as the user running GLPI:
@@ -50,9 +51,14 @@ sessions at their next GLPI request, without logging in again.
 The right follows the user's active profile. Notifications are recorded for a user when
 any of their profiles has it.
 
-To try the plugin on a few people first: remove the right from the profiles everyone
-uses, and give those people a copy of their profile (Administration > Profiles > a
-profile > Clone) that keeps it.
+To try the plugin on a few people first, you have two complementary options (combinable):
+
+- **By user group** (simplest for a pilot): in **Setup > Plugins > Realtime** ("Allowed
+  groups", `allowed_groups`), select one or more GLPI groups. Only members of those groups
+  (including subgroups when *Recursive membership* is enabled on the group) who also have
+  the profile right get the plugin. Leave all unchecked to disable group filtering.
+- **By profile**: remove the right from the profiles everyone uses, and give pilot users a
+  copy of their profile (Administration > Profiles > a profile > Clone) that keeps it.
 
 ## Item types
 

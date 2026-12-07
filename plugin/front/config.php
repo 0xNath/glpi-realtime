@@ -19,10 +19,11 @@ Session::checkRight('config', UPDATE);
 // Settings form (below the checks): saved through GLPI, then the checks run again.
 $self = $CFG_GLPI['root_doc'] . '/plugins/realtime/front/config.php';
 if (isset($_POST['save_settings'])) {
-    $result = SettingsForm::validate($_POST, array_keys(SettingsForm::candidates()));
+    $result = SettingsForm::validate($_POST, array_keys(SettingsForm::candidates()), array_keys(SettingsForm::groupCandidates()));
     if ($result['errors'] === []) {
         Config::setConfigurationValues(Settings::CONTEXT, $result['values']);
         Settings::reset();
+        GlpiPlugin\Realtime\Access::reset();
         Session::addMessageAfterRedirect(htmlescape(__('Settings saved. The checks below use them.', 'realtime')));
     } else {
         foreach ($result['errors'] as $error) {
@@ -164,6 +165,25 @@ foreach ($featureMeta as $key => [$label, $desc]) {
         . '</label></div>';
 }
 echo '</div></fieldset>';
+
+$allowedGroups = Settings::allowedGroups();
+$groupCandidates = SettingsForm::groupCandidates();
+echo '<fieldset class="mb-4"><legend class="h4">' . htmlescape(__('Allowed groups', 'realtime')) . '</legend>';
+echo '<p class="form-hint">' . htmlescape(__('Optional: restrict the plugin to members of selected GLPI groups (in addition to the profile right). Leave all unchecked to allow every user whose profile has the Realtime right. Useful for progressive rollouts and pilots.', 'realtime')) . '</p>';
+if ($groupCandidates === []) {
+    echo '<p class="text-secondary small mb-0">' . htmlescape(__('No GLPI groups found.', 'realtime')) . '</p>';
+} else {
+    echo '<input type="search" class="form-control form-control-sm mb-2" id="glpi-rt-group-filter" style="max-width: 22rem" placeholder="' . htmlescape(__('Filter groups…', 'realtime')) . '" aria-label="' . htmlescape(__('Filter groups…', 'realtime')) . '">';
+    echo '<div class="row" id="glpi-rt-group-list">';
+    foreach ($groupCandidates as $gid => $glabel) {
+        $id = 'glpi-rt-group-' . $gid;
+        echo '<div class="col-12 col-sm-6 col-lg-4"><label class="form-check" for="' . $id . '">'
+            . '<input class="form-check-input" type="checkbox" id="' . $id . '" name="allowed_groups[]" value="' . $gid . '"' . (in_array($gid, $allowedGroups, true) ? ' checked' : '') . '>'
+            . '<span class="form-check-label">' . htmlescape($glabel) . '</span></label></div>';
+    }
+    echo '</div>';
+}
+echo '</fieldset>';
 
 echo '<fieldset><legend class="h4">' . htmlescape(__('Valkey and server', 'realtime')) . '</legend>';
 echo '<p class="form-hint">' . htmlescape(__('These must match the server\'s config.toml: Valkey (url, db), key prefix, cookie name; the WebSocket path is the web server\'s location.', 'realtime')) . '</p>';
@@ -346,21 +366,24 @@ echo Html::scriptBlock('(function () {
     });
   }
 
-  const typeFilter = document.getElementById("glpi-rt-type-filter");
-  const typeList = document.getElementById("glpi-rt-type-list");
-  if (typeFilter && typeList) {
-    const cols = Array.from(typeList.querySelectorAll(".col-12.col-sm-6.col-lg-4"));
-    typeFilter.addEventListener("input", () => {
-      const q = typeFilter.value.trim().toLowerCase();
+  const bindFilter = (inputId, listId) => {
+    const inp = document.getElementById(inputId);
+    const list = document.getElementById(listId);
+    if (!inp || !list) return;
+    const cols = Array.from(list.querySelectorAll(".col-12.col-sm-6.col-lg-4"));
+    inp.addEventListener("input", () => {
+      const q = inp.value.trim().toLowerCase();
       cols.forEach((col) => {
         if (!q) { col.hidden = false; return; }
         const lbl = (col.querySelector(".form-check-label") || col).textContent || "";
-        const inp = col.querySelector("input[type=\"checkbox\"]");
-        const cls = inp ? inp.value : "";
-        col.hidden = !lbl.toLowerCase().includes(q) && !cls.toLowerCase().includes(q);
+        const cb = col.querySelector("input[type=\"checkbox\"]");
+        const val = cb ? cb.value : "";
+        col.hidden = !lbl.toLowerCase().includes(q) && !val.toLowerCase().includes(q);
       });
     });
-  }
+  };
+  bindFilter("glpi-rt-type-filter", "glpi-rt-type-list");
+  bindFilter("glpi-rt-group-filter", "glpi-rt-group-list");
 })();');
 
 Html::footer();
