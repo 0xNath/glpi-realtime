@@ -272,7 +272,7 @@ final class Grants
                 $where['is_deleted'] = 0;
             }
             foreach ($DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => $where]) as $row) {
-                if (is_numeric($row['id'] ?? null)) {
+                if (is_array($row) && is_numeric($row['id'] ?? null)) {
                     $alive[$type][(int) $row['id']] = true;
                 }
             }
