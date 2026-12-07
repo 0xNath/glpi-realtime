@@ -1,3 +1,4 @@
+import { CLOSE_REVOKED } from "./protocol.ts";
 import type { PortToWorker, WorkerToPort } from "./shared-hub.ts";
 
 /**
@@ -35,6 +36,7 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
   const NativeWs = ((win as unknown as { WebSocket?: typeof WebSocket } | undefined)?.WebSocket ?? globalThis.WebSocket);
   const readyTimeoutMs = opts.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   let sharedDisabled = !win || typeof (win as unknown as { SharedWorker?: unknown }).SharedWorker !== "function";
+  let sharedVerified = false;
   if (sharedDisabled) opts.onTransport?.("direct");
 
   class MultiplexedWebSocket {
@@ -120,13 +122,27 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
         for (const text of this.queued.splice(0)) {
           this.post({ type: "send", text });
         }
+        // If the SharedWorker's first WebSocket handshake hangs without delivering hello
+        // (e.g. strict worker network context or self-signed cert), fall back to direct WS.
+        if (!sharedVerified) {
+          this.readyTimer = setTimeout(() => {
+            if (!sharedVerified && !this.closed) this.fallbackToDirect();
+          }, readyTimeoutMs);
+          (this.readyTimer as { unref?: () => void }).unref?.();
+        }
         return;
       }
       if (msg.type === "message" && typeof msg.text === "string") {
+        sharedVerified = true;
+        this.clearReadyTimer();
         this.onmessage?.({ data: msg.text });
         return;
       }
       if (msg.type === "close" && typeof msg.code === "number") {
+        if (!sharedVerified && msg.code !== 1000 && msg.code !== CLOSE_REVOKED) {
+          this.fallbackToDirect();
+          return;
+        }
         this.closed = true;
         this.clearReadyTimer();
         win?.removeEventListener("pagehide", this.onPageHideBound);

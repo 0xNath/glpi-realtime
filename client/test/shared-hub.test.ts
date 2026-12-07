@@ -184,3 +184,47 @@ test("createWebSocketFactory falls back transparently to direct WebSocket when S
   assert.deepEqual(transports, ["direct"]);
   sock.close();
 });
+
+test("createWebSocketFactory falls back to direct WebSocket if SharedWorker WS closes (1006) before first server message", () => {
+  FakeUpstream.all = [];
+  const transports: TransportKind[] = [];
+  let started = false;
+  const fakeWin = {
+    WebSocket: FakeUpstream,
+    SharedWorker: class FailingWsSharedWorker {
+      onerror: ((ev: unknown) => void) | null = null;
+      readonly port = {
+        onmessage: null as ((ev: { data: unknown }) => void) | null,
+        start() {
+          started = true;
+          this.onmessage?.({ data: { type: "ready" } });
+        },
+        postMessage(msg: { type?: string }) {
+          if (msg.type === "open") {
+            // Simulate worker WebSocket failing with 1006 (e.g. self-signed cert in worker context)
+            this.onmessage?.({ data: { type: "close", code: 1006 } });
+          }
+        },
+        close() {},
+      };
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  } as unknown as Window;
+
+  const Ws = createWebSocketFactory({
+    workerUrl: "/plugins/realtime/realtime-worker.js",
+    win: fakeWin,
+    onTransport: (k) => transports.push(k),
+  });
+  let closed = false;
+  const sock = new Ws("wss://glpi.test/ws");
+  sock.onclose = () => {
+    closed = true;
+  };
+  assert.equal(started, true, "worker port started");
+  assert.equal(closed, false, "fallback happened transparently without surfacing worker 1006 close");
+  assert.equal(FakeUpstream.all.length, 1, "direct WebSocket opened after worker pre-hello failure");
+  assert.deepEqual(transports, ["shared-worker", "direct"]);
+  sock.close();
+});
