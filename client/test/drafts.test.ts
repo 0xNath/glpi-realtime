@@ -334,32 +334,46 @@ test("draftPreview extracts safe plain-text snippet and draftAge formats relativ
 
 test("sanitizeDraftHtml strips scripts, inline event handlers, and javascript: URLs while preserving safe markup and pasted images", async () => {
   const { sanitizeDraftHtml } = await import("../src/drafts.ts");
-  const dirty =
-    `<p>Hello <b>world</b></p>` +
-    `<img src="x" onerror="window.top.__rtPwned='img'">` +
-    `<script>window.top.__rtPwned='script'</script>` +
-    `<a href="javascript:alert(1)" onclick="alert(2)">link</a>` +
-    `<a href="https://example.com/ok">ok</a>` +
-    `<img src="data:image/png;base64,iVBORw0KGgoA" alt="image">` +
-    `<img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" alt="bad">`;
-  const clean = sanitizeDraftHtml(dirty);
-  assert.ok(clean.includes("Hello"), "safe text kept");
-  assert.ok(clean.includes("<b>world</b>"), "safe formatting kept");
-  assert.ok(clean.includes('href="https://example.com/ok"'), "safe link kept");
-  assert.ok(clean.includes("data:image/png;base64,iVBORw0KGgoA"), "safe pasted PNG kept");
-  assert.ok(!/onerror|onclick|<script|javascript:|svg\+xml/i.test(clean), `unsafe markup stripped: ${clean}`);
+  const { window } = page("<!doctype html><html><body></body></html>");
+  const prevDP = globalThis.DOMParser;
+  globalThis.DOMParser = window.DOMParser;
+  try {
+    const dirty =
+      `<p>Hello <b>world</b></p>` +
+      `<img src="x" onerror="window.top.__rtPwned='img'">` +
+      `<script>window.top.__rtPwned='script'</script>` +
+      `<a href="javascript:alert(1)" onclick="alert(2)">link</a>` +
+      `<a href="https://example.com/ok">ok</a>` +
+      `<img src="data:image/png;base64,iVBORw0KGgoA" alt="image">` +
+      `<img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" alt="bad">`;
+    const clean = sanitizeDraftHtml(dirty);
+    assert.ok(clean.includes("Hello"), "safe text kept");
+    assert.ok(clean.includes("<b>world</b>"), "safe formatting kept");
+    assert.ok(clean.includes('href="https://example.com/ok"'), "safe link kept");
+    assert.ok(clean.includes("data:image/png;base64,iVBORw0KGgoA"), "safe pasted PNG kept");
+    assert.ok(!/onerror|onclick|<script|javascript:|svg\+xml/i.test(clean), `unsafe markup stripped: ${clean}`);
+  } finally {
+    globalThis.DOMParser = prevDP;
+  }
 });
 
 test("script stripping handles malformed end tags, nested tags, and unclosed tags; draftPreview avoids double-unescaping", async () => {
   const { cleanHtml, draftPreview, extractPastedImages, sanitizeDraftHtml } = await import("../src/drafts.ts");
-  const malformed = `<p>ok</p><script>bad()</script\t\n bar><scr<script></script>ipt>nested()</script><script>unclosed`;
-  for (const out of [cleanHtml(malformed), sanitizeDraftHtml(malformed), (await extractPastedImages(malformed)).html]) {
-    assert.ok(!/<script/i.test(out), `no <script left in: ${out}`);
-    assert.ok(!out.includes("bad()") && !out.includes("nested()") && !out.includes("unclosed"), `script payload stripped: ${out}`);
-    assert.ok(out.includes("ok"), `safe content preserved: ${out}`);
+  const { window } = page("<!doctype html><html><body></body></html>");
+  const prevDP = globalThis.DOMParser;
+  globalThis.DOMParser = window.DOMParser;
+  try {
+    const malformed = `<p>ok</p><script>bad()</script\t\n bar><scr<script></script>ipt>nested()</script><script>unclosed`;
+    for (const out of [cleanHtml(malformed), sanitizeDraftHtml(malformed), (await extractPastedImages(malformed)).html]) {
+      assert.ok(!/<script/i.test(out), `no <script left in: ${out}`);
+      assert.ok(!out.includes("bad()") && !out.includes("nested()") && !out.includes("unclosed"), `script payload stripped: ${out}`);
+      assert.ok(out.includes("ok"), `safe content preserved: ${out}`);
+    }
+    assert.equal(draftPreview("<p>&amp;lt;b&amp;gt;text&amp;lt;/b&amp;gt;</p>"), "&lt;b&gt;text&lt;/b&gt;");
+    assert.equal(draftPreview("<script>x()</script\t\n bar><p>visible</p>"), "visible");
+  } finally {
+    globalThis.DOMParser = prevDP;
   }
-  assert.equal(draftPreview("<p>&amp;lt;b&amp;gt;text&amp;lt;/b&amp;gt;</p>"), "&lt;b&gt;text&lt;/b&gt;");
-  assert.equal(draftPreview("<script>x()</script\t\n bar><p>visible</p>"), "visible");
 });
 
 test("computeDraftPatch computes UTF-8 safe prefix/suffix diffs and draftDebounceMs scales with size", async () => {
@@ -396,4 +410,71 @@ test("computeDraftPatch computes UTF-8 safe prefix/suffix diffs and draftDebounc
   assert.equal(draftDebounceMs(4096), DRAFT_DEBOUNCE_MIN_MS);
   assert.ok(draftDebounceMs(10_240) > DRAFT_DEBOUNCE_MIN_MS && draftDebounceMs(10_240) < DRAFT_DEBOUNCE_MAX_MS);
   assert.equal(draftDebounceMs(20_000), DRAFT_DEBOUNCE_MAX_MS);
+});
+
+test("sanitizeDraftHtml blocks noscript mXSS, slash/quoted on* bypasses, GET CSRF img src, and CSS url()", async () => {
+  const { sanitizeDraftHtml } = await import("../src/drafts.ts");
+  const { window } = page("<!doctype html><html><body></body></html>");
+  const prevDP = globalThis.DOMParser;
+  globalThis.DOMParser = window.DOMParser;
+  try {
+    const mxss1 = `<noscript><p title="</noscript>&#x3c;script&#x3e;alert(1)&#x3c;/script&#x3e;"></noscript>`;
+    const mxss2 = `<noscript><p title="</noscript><img/src=x/onerror=alert(1)>"></noscript>`;
+    const slashOn = `<img/src=x/onerror=alert(1)>`;
+    const quotedGt = `<img title=">" onerror="alert(1)">`;
+    const bareLt = `< <img src=x onerror=alert(1)>`;
+    const commentDesync = `<!-- ><img title=" --><img onerror=alert(1)>">`;
+    const tightAttr = `<img src="x"onerror=alert(1)>`;
+    const leadingEq = `<img =" onerror=alert(1) ">`;
+    const unclosedEof = `<img src=x onerror=alert(1)`;
+    const crossTag = `<scr<style></style>ipt>alert(1)</scr<style></style>ipt>`;
+    const textareaTrick = `<textarea><a title="</textarea><img onerror=alert(1)>">`;
+    const mceOverride = `<a href="https://example.com" data-mce-href="javascript:alert(1)" data-mce-style="color:red">hi</a><img data-glpi-rt-img="0123456789abcdef" data-mce-src="/front/logout.php">`;
+    const csrfImg = `<img src="/front/logout.php" alt="bye"><img src="https://evil.example/track.gif"><img src="/front/document.send.php?docid=42" alt="doc">`;
+    const cssUrl = `<p style="color: red; background: url(https://evil.example/x); text-align: center">ok</p>`;
+    const cssHexEscape = `<p style="background-image:\\75\\72\\6c(/front/logout.php)">hex</p>`;
+    const cssImageSet = `<p style='background-image:image-set("/front/logout.php" 1x)'>imgset</p>`;
+
+    for (const payload of [mxss1, mxss2, slashOn, quotedGt, bareLt, commentDesync, tightAttr, leadingEq, unclosedEof, crossTag, textareaTrick]) {
+      const out = sanitizeDraftHtml(payload);
+      assert.ok(!/<script|<noscript|\bon[a-z]+\s*=/i.test(out), `mXSS/event handler escaped sanitizer: ${out}`);
+      const reparsed = new window.DOMParser().parseFromString(`<!doctype html><html><body>${out}</body></html>`, "text/html");
+      assert.equal(
+        reparsed.body.querySelector("script, noscript, iframe, svg, math, style, object, embed, textarea"),
+        null,
+        `reparse produced dangerous element from: ${out}`,
+      );
+      for (const el of Array.from(reparsed.body.querySelectorAll("*"))) {
+        for (const attr of Array.from(el.attributes)) {
+          assert.ok(!/^on/i.test(attr.name), `reparse produced event attribute ${attr.name} in: ${out}`);
+        }
+      }
+    }
+    const cleanMce = sanitizeDraftHtml(mceOverride);
+    assert.ok(!cleanMce.includes("data-mce-"), `TinyMCE data-mce-* overrides must be stripped: ${cleanMce}`);
+    assert.ok(cleanMce.includes('data-glpi-rt-img="0123456789abcdef"'), `valid pasted-image placeholder preserved: ${cleanMce}`);
+
+    const cleanImg = sanitizeDraftHtml(csrfImg);
+    assert.ok(!cleanImg.includes("/front/logout.php"), `GET CSRF img src must be stripped: ${cleanImg}`);
+    assert.ok(!cleanImg.includes("evil.example"), `external tracking pixel src must be stripped: ${cleanImg}`);
+    assert.ok(cleanImg.includes("/front/document.send.php?docid=42"), `GLPI document img kept: ${cleanImg}`);
+
+    const cleanCss = sanitizeDraftHtml(cssUrl);
+    assert.ok(!/url\s*\(/i.test(cleanCss), `CSS url() must be stripped: ${cleanCss}`);
+    assert.ok(cleanCss.includes("color: red") && cleanCss.includes("text-align: center"), `safe CSS properties kept: ${cleanCss}`);
+    assert.ok(!/style=/i.test(sanitizeDraftHtml(cssHexEscape)), "CSS backslash hex-escape rejected");
+    assert.ok(!/style=/i.test(sanitizeDraftHtml(cssImageSet)), "CSS image-set() rejected");
+  } finally {
+    globalThis.DOMParser = prevDP;
+  }
+
+  // Non-DOM fallback must fail closed (never emit raw tags or event handlers).
+  const prevNoDom = globalThis.DOMParser;
+  delete (globalThis as Record<string, unknown>).DOMParser;
+  try {
+    const fallback = sanitizeDraftHtml(`<p>Safe</p><object data="x"><img src=x onerror=alert(1)>`);
+    assert.ok(!/<|onerror|alert/i.test(fallback) && fallback.includes("Safe"), `non-DOM fallback must fail closed: ${fallback}`);
+  } finally {
+    globalThis.DOMParser = prevNoDom;
+  }
 });

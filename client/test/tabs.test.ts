@@ -219,3 +219,107 @@ test("timeline BroadcastChannel shares fetched HTML with sibling tabs on the sam
   t1.tabs.destroy();
   t2.tabs.destroy();
 });
+
+test("BroadcastChannel isolates inbox and timeline messages across user/interface scopes", () => {
+  let now = 90_000;
+  const storage = sharedStorage();
+  const hub = channelHub();
+
+  const alice = makeTab(storage, hub, () => now);
+  alice.tabs.setScope("u1:central");
+  now += 50;
+  const bob = makeTab(storage, hub, () => now);
+  bob.tabs.setScope("u2:helpdesk");
+  now += 50;
+  const alice2 = makeTab(storage, hub, () => now);
+  alice2.tabs.setScope("u1:central");
+
+  const gotBob: unknown[] = [];
+  const gotAlice2: unknown[] = [];
+  bob.tabs.onTimeline((m) => gotBob.push(m));
+  bob.tabs.onInbox((m) => gotBob.push(m));
+  alice2.tabs.onTimeline((m) => gotAlice2.push(m));
+  alice2.tabs.onInbox((m) => gotAlice2.push(m));
+
+  alice.tabs.broadcastTimeline("Ticket:42", "/ajax/common.tabs.php?id=42", "<p>private followup</p>", 12345);
+  alice.tabs.broadcastInbox(
+    {
+      enabled: true,
+      items: [],
+      objects: {},
+      users: {},
+      counts: { all: 1 },
+      preferences: { update_message_style: "priority", resolved_closed_style: "separate" },
+      can_see_others: true,
+      interface: "central",
+    },
+    { withRead: false, full: false },
+  );
+
+  assert.equal(gotBob.length, 0, "different user/interface never receives Alice's broadcasts");
+  assert.equal(gotAlice2.length, 2, "same user/interface receives both timeline and inbox broadcasts");
+
+  alice.tabs.destroy();
+  bob.tabs.destroy();
+  alice2.tabs.destroy();
+});
+
+test("InboxController.load snapshots withRead before await and serializes concurrent calls", async () => {
+  let now = 100_000;
+  const storage = sharedStorage();
+  const hub = channelHub();
+  const t1 = makeTab(storage, hub, () => now);
+  now += 50;
+  const t2 = makeTab(storage, hub, () => now);
+
+  let resolveFirst!: (list: InboxList) => void;
+  let calls = 0;
+  const api = {
+    list: async (opts?: { read?: boolean; full?: boolean }) => {
+      calls++;
+      if (calls === 1) {
+        return await new Promise<InboxList>((r) => {
+          resolveFirst = r;
+        });
+      }
+      return {
+        enabled: true as const,
+        items: [],
+        objects: {},
+        users: {},
+        counts: { all: opts?.read ? 2 : 1 },
+        preferences: { update_message_style: "priority" as const, resolved_closed_style: "separate" as const },
+        can_see_others: true,
+        interface: "central" as const,
+      };
+    },
+    act: async () => null,
+  } as unknown as InboxApi;
+
+  const received: Array<{ withRead: boolean; full: boolean }> = [];
+  t2.tabs.onInbox((m) => received.push({ withRead: m.withRead, full: m.full }));
+
+  const ctl = new InboxController(api, false, { tabs: t1.tabs });
+  const p1 = ctl.load();
+  // Toggle withRead while first load (read=false) is still in flight.
+  ctl.withRead = true;
+  const p2 = ctl.load();
+  const p3 = ctl.load();
+  resolveFirst({
+    enabled: true,
+    items: [],
+    objects: {},
+    users: {},
+    counts: { all: 1 },
+    preferences: { update_message_style: "priority", resolved_closed_style: "separate" },
+    can_see_others: true,
+    interface: "central",
+  });
+  await Promise.all([p1, p2, p3]);
+  assert.equal(calls, 3);
+  assert.deepEqual(received[0], { withRead: false, full: false }, "first broadcast carries snapshotted withRead=false");
+  assert.deepEqual(received[1], { withRead: true, full: false });
+
+  t1.tabs.destroy();
+  t2.tabs.destroy();
+});

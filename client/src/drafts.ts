@@ -151,7 +151,7 @@ const DATA_URL_B64 = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s
  * unclosed opening tags, and nested obfuscations like `<scr<script></script>ipt>`) in a
  * fixed-point loop without tag-filtering regular expressions.
  */
-function stripTagBlocks(html: string, tag: "script" | "style", replacement = ""): string {
+function stripTagBlocks(html: string, tag: string, replacement = ""): string {
   const open = `<${tag}`;
   const close = `</${tag}`;
   let cur = html;
@@ -176,13 +176,22 @@ function stripTagBlocks(html: string, tag: "script" | "style", replacement = "")
       }
       out += cur.slice(pos, idx) + replacement;
       changed = true;
-      const closeIdx = lower.indexOf(close, idx + open.length);
-      if (closeIdx === -1) {
-        pos = cur.length;
-        break;
+      let searchFrom = idx + open.length;
+      let closedAt = -1;
+      while (searchFrom < cur.length) {
+        const closeIdx = lower.indexOf(close, searchFrom);
+        if (closeIdx === -1) break;
+        const closeAfter = lower.charCodeAt(closeIdx + close.length);
+        const closeBoundary =
+          Number.isNaN(closeAfter) || closeAfter <= 0x20 || closeAfter === 0x2f /* / */ || closeAfter === 0x3e /* > */;
+        if (closeBoundary) {
+          const endGt = lower.indexOf(">", closeIdx + close.length);
+          closedAt = endGt === -1 ? cur.length : endGt + 1;
+          break;
+        }
+        searchFrom = closeIdx + close.length;
       }
-      const endGt = lower.indexOf(">", closeIdx + close.length);
-      pos = endGt === -1 ? cur.length : endGt + 1;
+      pos = closedAt === -1 ? cur.length : closedAt;
     }
     if (!changed) return out;
     cur = out;
@@ -389,7 +398,10 @@ export function restoreMeta(block: Element, meta?: Record<string, string>): void
   }
 }
 
-export function localDraftKey(room: string, kind: DraftKind): string {
+export function localDraftKey(room: string, kind: DraftKind, userId?: number): string {
+  if (typeof userId === "number" && Number.isInteger(userId) && userId > 0) {
+    return `glpi-rt-draft:u${userId}:${room}:${kind}`;
+  }
   return `glpi-rt-draft:${room}:${kind}`;
 }
 
@@ -407,9 +419,10 @@ export function saveLocalDraft(
   draft: Omit<LocalDraft, "savedAt">,
   storage: Storage | null = defaultStorage(),
   now = Date.now(),
+  userId?: number,
 ): boolean {
   if (!storage) return false;
-  const key = localDraftKey(room, kind);
+  const key = localDraftKey(room, kind, userId);
   if (!draft.html.trim()) {
     try {
       storage.removeItem(key);
@@ -438,9 +451,10 @@ export function loadLocalDraft(
   kind: DraftKind,
   storage: Storage | null = defaultStorage(),
   now = Date.now(),
+  userId?: number,
 ): LocalDraft | null {
   if (!storage) return null;
-  const key = localDraftKey(room, kind);
+  const key = localDraftKey(room, kind, userId);
   let raw: string | null = null;
   try {
     raw = storage.getItem(key);
@@ -488,10 +502,10 @@ export function loadLocalDraft(
   }
 }
 
-export function clearLocalDraft(room: string, kind: DraftKind, storage: Storage | null = defaultStorage()): void {
+export function clearLocalDraft(room: string, kind: DraftKind, storage: Storage | null = defaultStorage(), userId?: number): void {
   if (!storage) return;
   try {
-    storage.removeItem(localDraftKey(room, kind));
+    storage.removeItem(localDraftKey(room, kind, userId));
   } catch {
     /* ignore */
   }
@@ -499,6 +513,7 @@ export function clearLocalDraft(room: string, kind: DraftKind, storage: Storage 
 
 const DANGEROUS_TAGS = new Set([
   "script",
+  "noscript",
   "style",
   "iframe",
   "object",
@@ -510,51 +525,413 @@ const DANGEROUS_TAGS = new Set([
   "template",
   "svg",
   "math",
+  "noembed",
+  "noframes",
+  "xmp",
+  "plaintext",
+  "title",
+  "textarea",
+  "frame",
+  "frameset",
+  "applet",
+  "audio",
+  "video",
+  "source",
+  "track",
+  "input",
+  "button",
+  "select",
+  "option",
+  "optgroup",
 ]);
-const URL_ATTRS = new Set(["href", "src", "xlink:href", "action", "formaction", "poster"]);
+const PRE_STRIP_BLOCKS = [
+  "script",
+  "noscript",
+  "style",
+  "noembed",
+  "noframes",
+  "xmp",
+  "plaintext",
+  "textarea",
+  "title",
+  "template",
+  "iframe",
+  "svg",
+  "math",
+] as const;
+const SAFE_DRAFT_TAGS = new Set([
+  "p",
+  "br",
+  "div",
+  "span",
+  "strong",
+  "b",
+  "em",
+  "i",
+  "u",
+  "s",
+  "strike",
+  "del",
+  "ins",
+  "sub",
+  "sup",
+  "a",
+  "img",
+  "ul",
+  "ol",
+  "li",
+  "blockquote",
+  "pre",
+  "code",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "table",
+  "thead",
+  "tbody",
+  "tfoot",
+  "tr",
+  "th",
+  "td",
+  "colgroup",
+  "col",
+  "caption",
+  "dl",
+  "dt",
+  "dd",
+  "mark",
+  "small",
+  "abbr",
+  "cite",
+  "q",
+  "figure",
+  "figcaption",
+  "font",
+  "center",
+]);
+const VOID_TAGS = new Set(["br", "hr", "img", "col"]);
+const SAFE_DRAFT_ATTRS = new Set([
+  "class",
+  "style",
+  "title",
+  "alt",
+  "width",
+  "height",
+  "dir",
+  "lang",
+  "target",
+  "rel",
+  "colspan",
+  "rowspan",
+  "scope",
+  "align",
+  "valign",
+  "border",
+  "cellpadding",
+  "cellspacing",
+  "start",
+  "reversed",
+  "type",
+  "color",
+  "face",
+  "size",
+]);
+const SAFE_CSS_PROPS = new Set([
+  "color",
+  "background-color",
+  "text-align",
+  "font-family",
+  "font-size",
+  "font-style",
+  "font-weight",
+  "text-decoration",
+  "text-decoration-line",
+  "text-decoration-color",
+  "text-decoration-style",
+  "text-indent",
+  "line-height",
+  "letter-spacing",
+  "white-space",
+  "vertical-align",
+  "list-style-type",
+  "padding",
+  "padding-left",
+  "padding-right",
+  "padding-top",
+  "padding-bottom",
+  "margin",
+  "margin-left",
+  "margin-right",
+  "margin-top",
+  "margin-bottom",
+  "width",
+  "max-width",
+  "min-width",
+  "height",
+  "max-height",
+  "min-height",
+  "border",
+  "border-collapse",
+  "border-spacing",
+  "border-color",
+  "border-style",
+  "border-width",
+  "border-top",
+  "border-right",
+  "border-bottom",
+  "border-left",
+  "float",
+  "display",
+]);
 const SAFE_DATA_IMG = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const DANGEROUS_CSS_VALUE = /[\\@]|\/\*|url\s*\(|image-set\s*\(|-webkit-image-set\s*\(|cross-fade\s*\(|src\s*\(|element\s*\(|expression\s*\(|-moz-binding|behavior\s*:/i;
+
+function compactUrl(raw: string): string {
+  return Array.from(raw)
+    .filter((c) => c.charCodeAt(0) > 0x20)
+    .join("")
+    .toLowerCase();
+}
+
+function isSafeHref(raw: string): boolean {
+  const compact = compactUrl(raw);
+  if (!compact) return false;
+  if (compact.startsWith("#")) return true;
+  if (compact.startsWith("/") && !compact.startsWith("//")) return true;
+  return compact.startsWith("http:") || compact.startsWith("https:") || compact.startsWith("mailto:");
+}
+
+function isSafeImgSrc(raw: string): boolean {
+  const trimmed = raw.trim();
+  return SAFE_DATA_IMG.test(trimmed) || DOCUMENT_SRC.test(trimmed);
+}
+
+/** Keeps only allowlisted inline rich-text CSS declarations with no escapes, URLs, or CSS image functions. */
+function sanitizeInlineStyle(raw: string): string {
+  if (!raw || raw.includes("\\") || raw.includes("/*")) return "";
+  const kept: string[] = [];
+  for (const decl of raw.split(";")) {
+    const colon = decl.indexOf(":");
+    if (colon <= 0) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    const val = decl.slice(colon + 1).trim();
+    if (!val || !SAFE_CSS_PROPS.has(prop)) continue;
+    if (DANGEROUS_CSS_VALUE.test(val)) continue;
+    kept.push(`${prop}: ${val}`);
+  }
+  return kept.join("; ");
+}
+
+function escapeHtmlText(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function escapeHtmlAttr(s: string): string {
+  return escapeHtmlText(s).replace(/"/g, "&quot;");
+}
+
+/** Strips HTML comments (`<!--...-->`, `<!--...--!>`, `<!-->`, `<!--->`, unclosed `<!--`). */
+function stripHtmlComments(html: string): string {
+  let cur = html;
+  for (;;) {
+    let out = "";
+    let pos = 0;
+    let changed = false;
+    while (pos < cur.length) {
+      const idx = cur.indexOf("<!--", pos);
+      if (idx === -1) {
+        out += cur.slice(pos);
+        break;
+      }
+      out += cur.slice(pos, idx);
+      changed = true;
+      // HTML5 abrupt-closing comments `<!-->` and `<!--->`.
+      if (cur.startsWith("<!-->", idx)) {
+        pos = idx + 5;
+        continue;
+      }
+      if (cur.startsWith("<!--->", idx)) {
+        pos = idx + 6;
+        continue;
+      }
+      const after = idx + 4;
+      const endStd = cur.indexOf("-->", after);
+      const endBang = cur.indexOf("--!>", after);
+      if (endStd === -1 && endBang === -1) {
+        pos = cur.length;
+        break;
+      }
+      if (endStd !== -1 && (endBang === -1 || endStd < endBang)) {
+        pos = endStd + 3;
+      } else {
+        pos = endBang + 4;
+      }
+    }
+    if (!changed) return out;
+    cur = out;
+  }
+}
 
 /**
- * Strips scripts, inline event handlers (`on*`), and dangerous URL schemes from draft HTML
- * in an inert `DOMParser` document before passing it to TinyMCE. Prevents inline event
- * execution and `script-src-attr` CSP violations (GLPI 13+) during draft takeover/restore.
+ * Quote-aware HTML5 start-tag attribute scrubber that removes `on*` event handlers before
+ * `DOMParser` runs (handling `/` separators, missing whitespace after quotes, leading `=`,
+ * bare `<`, and unclosed EOF tags) so Chromium cannot hit `script-src-attr` CSP at parse time.
+ */
+function stripInlineEventAttrs(html: string): string {
+  let out = "";
+  let i = 0;
+  const len = html.length;
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) {
+      out += html.slice(i);
+      break;
+    }
+    out += html.slice(i, lt);
+    const nextCh = html[lt + 1] ?? "";
+    // Closing tags, declarations, or processing instructions: copy until '>'.
+    if (nextCh === "/" || nextCh === "!" || nextCh === "?") {
+      const gt = html.indexOf(">", lt + 2);
+      if (gt === -1) {
+        i = len;
+        break;
+      }
+      out += html.slice(lt, gt + 1);
+      i = gt + 1;
+      continue;
+    }
+    // Bare `<` not starting an ASCII tag name: emit literally and advance by 1 so `< <img ...>`
+    // never swallows the following tag.
+    if (!/[A-Za-z]/.test(nextCh)) {
+      out += "<";
+      i = lt + 1;
+      continue;
+    }
+    // Parse start tag name up to whitespace, '/', or '>'.
+    let p = lt + 1;
+    while (p < len && !/[\s/>]/.test(html[p]!)) p++;
+    let tagOut = html.slice(lt, p);
+    let closed = false;
+    while (p < len) {
+      // Skip inter-attribute whitespace and '/' separators.
+      while (p < len && (html[p] === "/" || /\s/.test(html[p]!))) p++;
+      if (p >= len) break;
+      if (html[p] === ">") {
+        tagOut += ">";
+        p++;
+        closed = true;
+        break;
+      }
+      // Parse attribute name (per HTML5, a leading `=` is part of the attribute name).
+      const attrStart = p;
+      if (html[p] === "=") p++;
+      while (p < len && !/[\s=/>]/.test(html[p]!)) p++;
+      const attrName = html.slice(attrStart, p);
+      let valEnd = p;
+      let q = p;
+      while (q < len && /\s/.test(html[q]!)) q++;
+      if (q < len && html[q] === "=") {
+        q++;
+        while (q < len && /\s/.test(html[q]!)) q++;
+        if (q < len && (html[q] === '"' || html[q] === "'")) {
+          const quote = html[q]!;
+          q++;
+          while (q < len && html[q] !== quote) q++;
+          if (q < len) q++;
+          valEnd = q;
+        } else {
+          while (q < len && !/[\s>]/.test(html[q]!)) q++;
+          valEnd = q;
+        }
+      }
+      if (attrName && !/^on[a-z]/i.test(attrName)) {
+        tagOut += ` ${html.slice(attrStart, valEnd)}`;
+      }
+      p = valEnd;
+    }
+    // Drop unclosed start tags at EOF rather than letting `</body>` close them inside DOMParser.
+    if (closed) out += tagOut;
+    i = closed ? p : len;
+  }
+  return out;
+}
+
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
+
+function serializeSanitizedChildren(parent: Node): string {
+  let out = "";
+  for (const child of Array.from(parent.childNodes)) {
+    if (child.nodeType === 3) {
+      out += escapeHtmlText(child.nodeValue ?? "");
+      continue;
+    }
+    if (child.nodeType !== 1) continue; // drop comments & processing instructions
+    const el = child as Element;
+    if (el.namespaceURI && el.namespaceURI !== XHTML_NS) continue;
+    const tag = el.tagName.toLowerCase();
+    if (DANGEROUS_TAGS.has(tag)) continue;
+    if (!SAFE_DRAFT_TAGS.has(tag)) {
+      out += serializeSanitizedChildren(el);
+      continue;
+    }
+    let attrs = "";
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      let val = attr.value;
+      if (name === "src") {
+        if (tag !== "img" || !isSafeImgSrc(val)) continue;
+      } else if (name === "href") {
+        if (tag !== "a" || !isSafeHref(val)) continue;
+      } else if (name === "data-glpi-rt-img") {
+        if (tag !== "img" || !VALID_IMAGE_ID.test(val)) continue;
+      } else if (name === "style") {
+        val = sanitizeInlineStyle(val);
+        if (!val) continue;
+      } else if (!SAFE_DRAFT_ATTRS.has(name)) {
+        continue;
+      }
+      attrs += ` ${name}="${escapeHtmlAttr(val)}"`;
+    }
+    if (VOID_TAGS.has(tag)) {
+      out += `<${tag}${attrs}>`;
+    } else {
+      out += `<${tag}${attrs}>${serializeSanitizedChildren(el)}</${tag}>`;
+    }
+  }
+  return out;
+}
+
+/**
+ * Sanitizes shared/local draft HTML against XSS, mXSS (e.g. `<noscript>` parser differentials),
+ * inline event handlers (`on*`), TinyMCE `data-mce-*` overrides, GET CSRF image sources, and
+ * CSS URL/image-set loads before passing it to TinyMCE. Uses an inert `DOMParser` plus explicit
+ * tag/attribute allowlist serialization (escaping `<` and `>` inside attributes) so serialized
+ * output cannot mutate when reparsed.
  */
 export function sanitizeDraftHtml(html: string): string {
   if (!html) return "";
-  // Pre-strip scripts and inline `on*` handler attributes before DOMParser runs: Chromium
-  // evaluates `script-src-attr` CSP at HTML parse time even inside an inert DOMParser doc.
-  let pre = stripTagBlocks(html, "script");
+  // Pre-strip rawtext/foreign blocks (to a global fixed point), HTML comments, and inline `on*`
+  // attributes before DOMParser runs so Chromium cannot hit `script-src-attr` CSP at parse time.
+  let pre = html;
   for (;;) {
-    const next = pre.replace(/(<[^>]*?)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "$1");
+    let next = stripHtmlComments(pre);
+    for (const tag of PRE_STRIP_BLOCKS) {
+      next = stripTagBlocks(next, tag);
+    }
     if (next === pre) break;
     pre = next;
   }
-  if (typeof globalThis.DOMParser !== "function") return pre;
-  const doc = new globalThis.DOMParser().parseFromString(`<!doctype html><html><body>${pre}</body></html>`, "text/html");
-  for (const el of Array.from(doc.body.querySelectorAll("*"))) {
-    const tag = el.tagName.toLowerCase();
-    if (DANGEROUS_TAGS.has(tag)) {
-      el.remove();
-      continue;
-    }
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith("on") || name === "srcdoc") {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      if (URL_ATTRS.has(name)) {
-        const compact = Array.from(attr.value)
-          .filter((c) => c.charCodeAt(0) > 0x20)
-          .join("")
-          .toLowerCase();
-        if (compact.startsWith("javascript:") || compact.startsWith("vbscript:") || (compact.startsWith("data:") && !SAFE_DATA_IMG.test(attr.value.trim()))) {
-          el.removeAttribute(attr.name);
-        }
-      }
-    }
+  pre = stripInlineEventAttrs(pre);
+  if (typeof globalThis.DOMParser !== "function") {
+    // Fail closed when DOMParser is unavailable (strip all tags and escape text).
+    return escapeHtmlText(pre.replace(/<[^>]*>/g, ""));
   }
-  return doc.body.innerHTML;
+  const doc = new globalThis.DOMParser().parseFromString(`<!doctype html><html><body>${pre}</body></html>`, "text/html");
+  return serializeSanitizedChildren(doc.body);
 }
 
 const PREVIEW_ENTITIES: Record<string, string> = {
@@ -924,7 +1301,8 @@ export class SharedDrafts {
       (e) => {
         const w = this.writing;
         if (w && w.block.contains(e.target as Node)) {
-          clearLocalDraft(this.room, w.kind, this.storage);
+          const uid = this.localUserId();
+          if (uid !== null) clearLocalDraft(this.room, w.kind, this.storage, uid);
           this.stopWriting();
         }
       },
@@ -1171,7 +1549,8 @@ export class SharedDrafts {
     if (this.isOwnOtherSession(info)) {
       const nowMs = this.now();
       const age = info.updated > 0 ? draftAge(info.updated > 1e12 ? info.updated : info.updated * 1000, nowMs, t.ago) : "";
-      const local = loadLocalDraft(this.room, info.kind, this.storage, nowMs);
+      const uid = this.localUserId();
+      const local = uid !== null ? loadLocalDraft(this.room, info.kind, this.storage, nowMs, uid) : null;
       const preview = local ? draftPreview(local.html) : "";
       if (age || preview) {
         body.append(
@@ -1282,7 +1661,8 @@ export class SharedDrafts {
 
   private discard(kind: DraftKind, draftId: string): void {
     this.client.send({ t: "draft_end", room: this.room, kind, draft_id: draftId });
-    clearLocalDraft(this.room, kind, this.storage);
+    const uid = this.localUserId();
+    if (uid !== null) clearLocalDraft(this.room, kind, this.storage, uid);
   }
 
   private requestHand(kind: DraftKind, draftId: string): void {
@@ -1371,7 +1751,8 @@ export class SharedDrafts {
       this.incomingRequests.clear();
       this.renderWriterBar(block);
       if (!this.hasOwnServerDraft(kind)) {
-        const local = loadLocalDraft(this.room, kind, this.storage, this.now());
+        const uid = this.localUserId();
+        const local = uid !== null ? loadLocalDraft(this.room, kind, this.storage, this.now(), uid) : null;
         if (local) this.renderLocalBanner(block, kind, local);
       }
     }
@@ -1437,14 +1818,15 @@ export class SharedDrafts {
     if (this.writing !== w) return;
     const priv = !!w.block.querySelector<HTMLInputElement>(SEL.isPrivate)?.checked;
     const meta = captureMeta(w.block);
+    const uid = this.localUserId();
     if (!html.trim()) {
-      clearLocalDraft(this.room, w.kind, this.storage);
+      if (uid !== null) clearLocalDraft(this.room, w.kind, this.storage, uid);
       w.localSaved = false;
       if (!w.timer) this.pendingSync = false;
       this.renderWriterBar(w.block);
       return;
     }
-    w.localSaved = saveLocalDraft(this.room, w.kind, { html, private: priv, meta }, this.storage, this.now());
+    w.localSaved = uid !== null && saveLocalDraft(this.room, w.kind, { html, private: priv, meta }, this.storage, this.now(), uid);
     if (w.shared && this.client.conn) {
       const key = draftKey(w.kind, w.draftId);
       for (const img of images) {
@@ -1724,13 +2106,22 @@ export class SharedDrafts {
           class: "btn btn-sm btn-outline-danger",
           text: t.discard,
           onclick: () => {
-            clearLocalDraft(this.room, kind, this.storage);
+            const uid = this.localUserId();
+            if (uid !== null) clearLocalDraft(this.room, kind, this.storage, uid);
             banner.remove();
           },
         }),
       ),
     );
     body.prepend(banner);
+  }
+
+  private localUserId(): number | null {
+    const id = this.client.user?.id;
+    if (typeof id === "number" && Number.isInteger(id) && id > 0) return id;
+    const raw = this.doc.querySelector<HTMLMetaElement>('meta[name="glpi-realtime-user"]')?.content ?? "";
+    const match = /^u([1-9]\d*)(?::|$)/.exec(raw.trim());
+    return match ? Number(match[1]) : null;
   }
 
   private clearWriterUi(block: Element): void {

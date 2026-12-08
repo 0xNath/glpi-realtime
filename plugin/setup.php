@@ -106,6 +106,17 @@ function plugin_init_realtime(): void
                     'properties' => ['name' => 'glpi-realtime-features', 'content' => implode(',', Settings::enabledFeatures())],
                 ],
             ];
+            $uid = (int) \Session::getLoginUserID();
+            if ($uid > 0) {
+                $iface = \Session::getCurrentInterface() === 'helpdesk' ? 'helpdesk' : 'central';
+                $profile = is_array($_SESSION['glpiactiveprofile'] ?? null)
+                    ? (int) ($_SESSION['glpiactiveprofile']['id'] ?? 0)
+                    : 0;
+                $PLUGIN_HOOKS[Hooks::ADD_HEADER_TAG]['realtime'][] = [
+                    'tag'        => 'meta',
+                    'properties' => ['name' => 'glpi-realtime-user', 'content' => "u{$uid}:{$iface}:p{$profile}"],
+                ];
+            }
         }
 
         // Session token: issued, slid and revoked on regular GLPI requests (no extra request).

@@ -63,7 +63,13 @@ export function workerUrlFor(doc: Document, rootDoc: string): string {
   return `${rootDoc}/plugins/realtime/realtime-worker.js`;
 }
 
-function startInbox(client: RealtimeClient, rootDoc: string, tabs: TabCoordinator, diagnostics: DiagnosticsTracker): void {
+function startInbox(
+  client: RealtimeClient,
+  rootDoc: string,
+  tabs: TabCoordinator,
+  diagnostics: DiagnosticsTracker,
+  onInterface?: (iface: "helpdesk" | "central") => void,
+): void {
   const report = anchors;
   const api = new InboxApi(rootDoc, undefined, (outcome) => diagnostics.recordInboxCache(outcome));
   const t = labelsFor(document.documentElement.lang || navigator.language || "en");
@@ -76,6 +82,7 @@ function startInbox(client: RealtimeClient, rootDoc: string, tabs: TabCoordinato
       });
       return;
     }
+    onInterface?.(first.interface === "helpdesk" ? "helpdesk" : "central");
     const pageRoot = document.getElementById("glpi-rt-inbox-page");
     const ctl = new InboxController(api, !!pageRoot, {
       tabs,
@@ -154,16 +161,36 @@ export function enabledFeatures(doc: Document): Set<Module> {
   return out;
 }
 
+/** Synchronous user/interface/profile scope from GLPI's `<meta name="glpi-realtime-user">` tag. */
+export function userScope(doc: Document): string | null {
+  const raw = doc.querySelector<HTMLMetaElement>('meta[name="glpi-realtime-user"]')?.content?.trim() ?? "";
+  return /^u[1-9]\d*:(?:central|helpdesk):p\d+$/.test(raw) ? raw : null;
+}
+
 function boot(): void {
   if (window.glpiRealtime || !("WebSocket" in window)) return;
   const features = enabledFeatures(document);
   const diagnostics = new DiagnosticsTracker();
   diagnostics.setFeatures(features);
-  const tabs = new TabCoordinator({ win: window, doc: document });
+  const initialScope = userScope(document);
+  const tabs = new TabCoordinator({ win: window, doc: document, scope: initialScope, requireScope: true });
   diagnostics.setTabRole(tabs.hasChannel() ? (tabs.isLeader() ? "leader" : "follower") : "single");
   tabs.onLeaderChange((leader) => diagnostics.setTabRole(leader ? "leader" : "follower"));
+  let scopeUid: number | null = null;
+  let scopeIface: "helpdesk" | "central" | null = null;
+  const updateTabScope = () => {
+    if (initialScope !== null || scopeUid === null) return;
+    if (features.has("bell") && scopeIface === null) return;
+    tabs.setScope(scopeIface ? `u${scopeUid}:${scopeIface}` : `u${scopeUid}`);
+  };
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  const debug = localStorage?.getItem?.("glpi-realtime-debug") === "1" ? console.debug.bind(console) : undefined;
+  let debugFlag = false;
+  try {
+    debugFlag = window.localStorage?.getItem?.("glpi-realtime-debug") === "1";
+  } catch {
+    debugFlag = false;
+  }
+  const debug = debugFlag ? console.debug.bind(console) : undefined;
   const rootDoc: string = window.CFG_GLPI?.root_doc ?? "";
   const client = new RealtimeClient({
     url: `${scheme}//${location.host}${wsPath(document)}`,
@@ -288,7 +315,17 @@ function boot(): void {
     }
     banner.lost(msg.room);
   });
-  if (features.has("bell")) startInbox(client, rootDoc, tabs, diagnostics);
+  client.on("hello", (msg) => {
+    if (msg.t !== "hello") return;
+    scopeUid = msg.user.id;
+    updateTabScope();
+  });
+  if (features.has("bell")) {
+    startInbox(client, rootDoc, tabs, diagnostics, (iface) => {
+      scopeIface = iface;
+      updateTabScope();
+    });
+  }
 
   // Single editor of the item's fields. The form arrives with its tab, after the page (and
   // again when the tab reloads): created when it appears, then follows it. GLPI's own lock,

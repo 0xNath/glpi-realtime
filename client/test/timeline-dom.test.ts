@@ -421,6 +421,14 @@ test("sibling tab on the same ticket merges shared timeline HTML from BroadcastC
   assert.equal(sharedCount, 1, "tab 2 recorded shared timeline broadcast");
   assert.deepEqual(keys(p2.document.querySelector(".itil-timeline")!), ["Ticket:5", "ITILFollowup:1", "ITILFollowup:2"]);
 
+  // Stale sibling broadcast (fetched before a newer event arrived on tab 2) must NOT cancel tab 2's pending refresh.
+  c2.emit("event", { room: ROOM, kind: "followup.update", by: { id: BOB.id, name: BOB.name }, item: { type: "ITILFollowup", id: 2 } });
+  tabs1.broadcastTimeline(ROOM, "/ajax/timeline.php?id=5", `<div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}</div>`, Date.now() - 10_000);
+  t.mock.timers.tick(2_000);
+  await settle();
+  assert.equal(fetches, 2, "stale broadcast did not cancel tab 2's refresh for newer event");
+  assert.equal(sharedCount, 1, "stale broadcast was ignored");
+
   tabs1.destroy();
   tabs2.destroy();
 });

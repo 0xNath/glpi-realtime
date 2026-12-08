@@ -28,6 +28,7 @@ export interface TimelineBroadcast {
   room: string;
   url: string;
   html: string;
+  fetchedAt?: number;
 }
 
 interface LeaderRecord {
@@ -40,8 +41,8 @@ interface LeaderRecord {
 type ChannelMessage =
   | { type: "claim"; id: string; openedAt: number; focusedAt: number; ts: number; explicit: boolean }
   | { type: "bye"; id: string }
-  | { type: "inbox"; from: string; list: InboxList; withRead: boolean; full: boolean }
-  | { type: "timeline"; from: string; room: string; url: string; html: string }
+  | { type: "inbox"; from: string; list: InboxList; withRead: boolean; full: boolean; scope?: string }
+  | { type: "timeline"; from: string; room: string; url: string; html: string; fetchedAt?: number; scope?: string }
   | { type: "ring"; from: string; kind: SoundKind };
 
 interface ChannelLike {
@@ -59,6 +60,10 @@ export interface TabCoordinatorOptions {
   createChannel?: (name: string) => ChannelLike | null;
   heartbeatMs?: number;
   ttlMs?: number;
+  /** Optional user/interface scope isolating inbox & timeline broadcasts across logins/profiles. */
+  scope?: string | null;
+  /** When true, inbox/timeline broadcasts are neither sent nor accepted until `setScope()` is set. */
+  requireScope?: boolean;
 }
 
 function compareRank(a: Pick<LeaderRecord, "focusedAt" | "openedAt" | "id">, b: Pick<LeaderRecord, "focusedAt" | "openedAt" | "id">): number {
@@ -105,6 +110,8 @@ export class TabCoordinator {
   private readonly doc: Document | null;
   private readonly now: () => number;
   private readonly ttlMs: number;
+  private readonly requireScope: boolean;
+  private scope: string | null;
   private readonly channel: ChannelLike | null;
   private readonly openedAt: number;
   private focusedAt: number;
@@ -126,6 +133,8 @@ export class TabCoordinator {
     this.doc = opts.doc ?? this.win?.document ?? (typeof document !== "undefined" ? document : null);
     this.now = opts.now ?? (() => Date.now());
     this.ttlMs = opts.ttlMs ?? LEADER_TTL_MS;
+    this.requireScope = opts.requireScope === true;
+    this.scope = opts.scope ?? null;
     const t = this.now();
     this.openedAt = t;
     this.focusedAt = t;
@@ -198,21 +207,43 @@ export class TabCoordinator {
     return () => this.ringListeners.delete(cb);
   }
 
+  /** Updates the user/interface broadcast scope (e.g. `u42:central`). */
+  setScope(scope: string | null): void {
+    this.scope = scope;
+  }
+
   /** Shares a freshly fetched inbox list with sibling tabs so they do not refetch. */
   broadcastInbox(list: InboxList, meta: { withRead: boolean; full: boolean }): void {
     if (this.destroyed || !this.channel) return;
+    if (this.requireScope && this.scope === null) return;
     try {
-      this.channel.postMessage({ type: "inbox", from: this.id, list, withRead: meta.withRead, full: meta.full } satisfies ChannelMessage);
+      this.channel.postMessage({
+        type: "inbox",
+        from: this.id,
+        list,
+        withRead: meta.withRead,
+        full: meta.full,
+        ...(this.scope !== null ? { scope: this.scope } : {}),
+      } satisfies ChannelMessage);
     } catch {
       /* channel closed or data uncloneable */
     }
   }
 
   /** Shares a freshly fetched GLPI timeline HTML fragment with sibling tabs on the same room. */
-  broadcastTimeline(room: string, url: string, html: string): void {
+  broadcastTimeline(room: string, url: string, html: string, fetchedAt?: number): void {
     if (this.destroyed || !this.channel) return;
+    if (this.requireScope && this.scope === null) return;
     try {
-      this.channel.postMessage({ type: "timeline", from: this.id, room, url, html } satisfies ChannelMessage);
+      this.channel.postMessage({
+        type: "timeline",
+        from: this.id,
+        room,
+        url,
+        html,
+        ...(fetchedAt !== undefined ? { fetchedAt } : {}),
+        ...(this.scope !== null ? { scope: this.scope } : {}),
+      } satisfies ChannelMessage);
     } catch {
       /* channel closed or data uncloneable */
     }
@@ -328,11 +359,23 @@ export class TabCoordinator {
       return;
     }
     if (msg.type === "inbox" && msg.from !== this.id && msg.list && typeof msg.withRead === "boolean" && typeof msg.full === "boolean") {
+      if (this.requireScope && this.scope === null) return;
+      const incomingScope = typeof msg.scope === "string" ? msg.scope : null;
+      if (incomingScope !== this.scope) return;
       for (const cb of this.inboxListeners) cb({ list: msg.list, withRead: msg.withRead, full: msg.full });
       return;
     }
     if (msg.type === "timeline" && msg.from !== this.id && typeof msg.room === "string" && typeof msg.url === "string" && typeof msg.html === "string") {
-      for (const cb of this.timelineListeners) cb({ room: msg.room, url: msg.url, html: msg.html });
+      if (this.requireScope && this.scope === null) return;
+      const incomingScope = typeof msg.scope === "string" ? msg.scope : null;
+      if (incomingScope !== this.scope) return;
+      const payload: TimelineBroadcast = {
+        room: msg.room,
+        url: msg.url,
+        html: msg.html,
+        ...(typeof msg.fetchedAt === "number" && Number.isFinite(msg.fetchedAt) ? { fetchedAt: msg.fetchedAt } : {}),
+      };
+      for (const cb of this.timelineListeners) cb(payload);
       return;
     }
     if (msg.type === "ring" && msg.from !== this.id && (msg.kind === "default" || msg.kind === "mention" || msg.kind === "urgent")) {

@@ -76,10 +76,10 @@ export class InboxController {
     this.setTimeoutFn = opts.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
     this.clearTimeoutFn = opts.clearTimeout ?? ((h) => globalThis.clearTimeout(h as number));
     this.tabs?.onInbox((msg) => {
-      if (msg.withRead === this.withRead && msg.full === this.full) {
-        this.receive(msg.list);
-        opts.onBroadcastReceived?.();
-      }
+      if (msg.withRead !== this.withRead || msg.full !== this.full) return;
+      if (this.list !== null && msg.list.interface !== this.list.interface) return;
+      this.receive(msg.list);
+      opts.onBroadcastReceived?.();
     });
   }
 
@@ -123,25 +123,42 @@ export class InboxController {
   }
 
   async load(): Promise<void> {
-    if (this.inflight) await this.inflight;
-    this.inflight = (async () => {
+    while (this.inflight) await this.inflight.catch(() => {});
+    const p = (async () => {
       const ring = this.pendingRing;
       this.pendingRing = false;
-      const next = await this.api.list({ read: this.withRead, full: this.full }).catch(() => null);
+      const withRead = this.withRead;
+      const full = this.full;
+      const next = await this.api.list({ read: withRead, full }).catch(() => null);
       if (next) {
         this.apply(next, ring);
-        this.tabs?.broadcastInbox(next, { withRead: this.withRead, full: this.full });
+        this.tabs?.broadcastInbox(next, { withRead, full });
       }
     })();
-    await this.inflight;
-    this.inflight = null;
+    this.inflight = p;
+    try {
+      await p;
+    } finally {
+      if (this.inflight === p) this.inflight = null;
+    }
   }
 
   async act(body: Record<string, unknown>): Promise<void> {
-    const next = await this.api.act(body, { read: this.withRead, full: this.full }).catch(() => null);
-    if (next) {
-      this.apply(next, false);
-      this.tabs?.broadcastInbox(next, { withRead: this.withRead, full: this.full });
+    while (this.inflight) await this.inflight.catch(() => {});
+    const p = (async () => {
+      const withRead = this.withRead;
+      const full = this.full;
+      const next = await this.api.act(body, { read: withRead, full }).catch(() => null);
+      if (next) {
+        this.apply(next, false);
+        this.tabs?.broadcastInbox(next, { withRead, full });
+      }
+    })();
+    this.inflight = p;
+    try {
+      await p;
+    } finally {
+      if (this.inflight === p) this.inflight = null;
     }
   }
 

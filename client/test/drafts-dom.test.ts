@@ -112,11 +112,11 @@ test("writing: the draft is shared once typing pauses, with draft_id, privacy an
   assert.deepEqual(d.meta, { is_private: "1", requesttypes_id: "3" });
   assert.ok(d.html.includes("Hello") && !d.html.includes("<script"), "cleaned before it leaves");
   assert.equal(sent.filter((m) => m.t === "draft").length, 1, "one send per pause");
-  assert.ok(storage.getItem(`glpi-rt-draft:${ROOM}:followup`), "saved to localStorage fallback");
+  assert.ok(storage.getItem(`glpi-rt-draft:u${ME.id}:${ROOM}:followup`), "saved to localStorage fallback");
 
   block.querySelector("form")!.dispatchEvent(event("submit", {}, { bubbles: true }));
   assert.deepEqual(last("draft_end"), { t: "draft_end", room: ROOM, kind: "followup", draft_id: d.draft_id });
-  assert.equal(storage.getItem(`glpi-rt-draft:${ROOM}:followup`), null, "cleared from localStorage on submit");
+  assert.equal(storage.getItem(`glpi-rt-draft:u${ME.id}:${ROOM}:followup`), null, "cleared from localStorage on submit");
 });
 
 test("multi-drafts: writing our own followup while Bob writes his gets its own draft_id", async () => {
@@ -312,7 +312,7 @@ test("a draft left by a closed tab: listed, taken over into our own form with me
 
 test("own draft from before F5 / another tab shows Resume your draft and Discard", () => {
   const { document, drafts, emit, last, storage } = setup();
-  storage.setItem(`glpi-rt-draft:${ROOM}:followup`, JSON.stringify({ html: "<p>local</p>", private: false, meta: {}, savedAt: Date.now() }));
+  storage.setItem(`glpi-rt-draft:u${ME.id}:${ROOM}:followup`, JSON.stringify({ html: "<p>local</p>", private: false, meta: {}, savedAt: Date.now() }));
   emit("draft_info", {
     room: ROOM,
     kind: "followup",
@@ -336,14 +336,14 @@ test("own draft from before F5 / another tab shows Resume your draft and Discard
 
   buttons[1]!.click();
   assert.deepEqual(last("draft_end"), { t: "draft_end", room: ROOM, kind: "followup", draft_id: "d-old-me" });
-  assert.equal(storage.getItem(`glpi-rt-draft:${ROOM}:followup`), null, "Discard clears localStorage fallback");
+  assert.equal(storage.getItem(`glpi-rt-draft:u${ME.id}:${ROOM}:followup`), null, "Discard clears localStorage fallback");
 });
 
 test("localStorage fallback restores in 1 click when no server draft exists for us", async () => {
   const now = 1_700_000_000_000;
   const { document, storage } = setup("en", () => now);
   storage.setItem(
-    `glpi-rt-draft:${ROOM}:task`,
+    `glpi-rt-draft:u${ME.id}:${ROOM}:task`,
     JSON.stringify({ html: "<p>Saved locally</p>", private: true, meta: { state: "2" }, savedAt: now - 1000 }),
   );
   const { block, editor } = answerBlock(
@@ -618,6 +618,7 @@ test("resume banner and own-draft card display relative age and plain-text previ
     { html: "<p>Bonjour, nous avons <b>redémarré</b> le serveur VPN &amp; vérifié les logs.</p>", private: false, meta: {} },
     storage,
     now - 12 * 60_000,
+    ME.id,
   );
 
   // 1. Local fallback banner shows age and safe text snippet.
@@ -691,5 +692,38 @@ test("SharedDrafts skips unchanged resends, sends incremental draft_patch after 
   const fallback = sent.slice(countBeforeFallback).find((m) => m.t === "draft");
   assert.ok(fallback, "stale patch error triggers automatic full draft resend");
   assert.equal(fallback!.html, edited);
+  drafts.destroy();
+});
+
+test("localStorage draft fallback is scoped by user.id so private drafts never leak across users on shared browsers", async () => {
+  const { document, drafts, storage } = setup("en");
+  // Another user (Bob, id=99) previously saved a private draft on the same browser & ticket.
+  saveLocalDraft(ROOM, "followup", { html: "<p>Confidential technician note</p>", private: true, meta: {} }, storage, Date.now(), 99);
+  // Also ensure an unscoped legacy key is NOT loaded for a logged-in user.
+  saveLocalDraft(ROOM, "followup", { html: "<p>Legacy unscoped secret</p>", private: true, meta: {} }, storage, Date.now());
+
+  const { block } = answerBlock(document);
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  assert.equal(block.querySelector(".glpi-rt-draft-local"), null, "Alice must not see Bob's or unscoped local draft");
+
+  // Offline F5 restore works even when WS hello hasn't arrived yet (client.user === null) via meta tag.
+  const meta = document.createElement("meta");
+  meta.name = "glpi-realtime-user";
+  meta.content = "u99:central:p4";
+  document.head.append(meta);
+  const offlineClient: DraftClient = {
+    conn: null,
+    user: null,
+    send: () => 1,
+    on: () => () => {},
+  };
+  const offlineDrafts = new SharedDrafts(document, offlineClient, ROOM, "en", { storage });
+  const { block: b2 } = answerBlock(document, "TicketTask");
+  saveLocalDraft(ROOM, "task", { html: "<p>Bob offline task</p>", private: false, meta: {} }, storage, Date.now(), 99);
+  b2.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  assert.ok(b2.querySelector(".glpi-rt-draft-local"), "offline user restores own local draft via glpi-realtime-user meta tag");
+  offlineDrafts.destroy();
   drafts.destroy();
 });
