@@ -52,26 +52,68 @@ unchanged when the server, Valkey or the plugin is missing.
 
 ## How it works
 
+The architecture is built around a strict separation of responsibilities:
+
+- **GLPI (PHP plugin)** is the sole authority for MySQL/MariaDB data and permissions
+  (`can(READ)` / `can(UPDATE)`).
+- **Valkey** acts as the shared memory bridge: hashed session tokens, per-item grants,
+  shared drafts, short-lived notification bell cache, and real-time Pub/Sub channels.
+- **The Rust WebSocket server (`glpi-realtime`)** never talks to GLPI's database. It reads
+  session tokens and grants from Valkey, maintains in-memory room presence and locks, and
+  fans out live events over WebSocket.
+- **Fail-open design**: if Valkey or the Rust server is unreachable, GLPI continues to
+  operate normally without errors.
+
 ```mermaid
 flowchart LR
-    browser["Browser<br/>(client: realtime.js)"]
-    web["Web server<br/>nginx or Apache"]
-    php["GLPI on PHP<br/>(plugin realtime)"]
-    server["glpi-realtime<br/>(Rust)"]
-    valkey[("Valkey")]
+    subgraph Browser["Browser (one profile)"]
+        T1["Leader Tab\nrealtime.js (Bell + Sound + Timeline)"]
+        T2["Follower Tabs\nrealtime.js (UI sync)"]
+        SW["SharedWorker\nrealtime-worker.js (1 WS/profile)"]
+        T1 <-- "BroadcastChannel (user-scoped)\n+ localStorage" --> T2
+        T1 <-- "MessagePort" --> SW
+        T2 <-- "MessagePort" --> SW
+    end
 
-    browser -- "GLPI pages (HTTPS)" --> web
-    browser -- "wss" --> web
-    web -- "PHP-FPM or mod_php" --> php
-    web -- "/ws, unix socket" --> server
-    php -- "writes tokens and grants,<br/>publishes events" --> valkey
-    server -- "reads tokens and grants,<br/>subscribes to events" --> valkey
+    RP["Reverse Proxy\nnginx or Apache (HTTPS + WSS)"]
+
+    subgraph GLPI["GLPI (PHP plugin)"]
+        Hooks["Hooks and API\nEvents, InboxRecorder, RightsWatch, ConcurrencyGuard"]
+        Ajax["AJAX Endpoints\ninbox.php, grant(s).php, session.php"]
+    end
+
+    DB[("MySQL / MariaDB\nGLPI data and rights")]
+    VK[("Valkey\nrt:s:* | rt:g:* | rt:d:* | rt:ic:*\nPub/Sub rt:ev, rt:pc, rt:lc, rt:dc")]
+    RS["Rust server glpi-realtime\n/ws | /health | /readyz | /metrics"]
+
+    T1 -- "HTTPS (pages and AJAX)" --> RP
+    SW -- "WSS /ws (or direct WS fallback)" --> RP
+    RP -- "PHP-FPM / mod_php" --> GLPI
+    RP -- "WebSocket proxy (unix socket)" --> RS
+    GLPI <--> DB
+    Hooks -- "Writes tokens/grants, invalidates cache,\npublishes events" --> VK
+    Ajax -- "Reads/writes bell cache (rt:ic:*)\nand batched grants" --> VK
+    RS -- "Reads tokens/grants/drafts,\nsubscribes to Pub/Sub" --> VK
 ```
 
-GLPI decides who sees what. The plugin writes each session's rights into Valkey, and the
-server only reads them. The WebSocket carries no ticket content except shared drafts.
-Browsers reload everything else from GLPI. See [docs/architecture.md](docs/architecture.md)
-for detailed technical and functional diagrams, and [docs/security.md](docs/security.md).
+The WebSocket carries no ticket content except shared drafts; browsers reload everything
+else from GLPI (see [docs/security.md](docs/security.md)).
+
+The full [Architecture & Functional Overview](docs/architecture.md) dives deeper into the
+rest of the system with sequence and component diagrams:
+
+- **[Authentication, grants, and live revocation](docs/architecture.md#2-authentication-grants-and-live-revocation)** —
+  how `HttpOnly` SHA-256 cookies, per-item visibility grants, and instant `RightsWatch`
+  revocation keep permissions strictly in sync with GLPI.
+- **[Live collaboration on a ticket](docs/architecture.md#3-functional-flow-live-collaboration-on-a-ticket)** —
+  how presence, exclusive locks, `ConcurrencyGuard` DB fingerprints, and live-streamed
+  shared drafts with handoff/takeover run with zero MySQL queries while typing.
+- **[Live timeline, notification bell, and cross-tab coordination](docs/architecture.md#4-functional-flow-live-timeline-notification-bell-and-cross-tab-coordination)** —
+  how `SharedWorker` WebSocket multiplexing, `BroadcastChannel` leader election, and the
+  Valkey `InboxCache` cut PHP/SQL load across open tabs while preventing duplicate chimes.
+- **[Modular feature map](docs/architecture.md#5-modular-feature-map)** —
+  how `presence`, `locks`, `timeline`, `drafts`, `bell`, and the public PHP API plug
+  independently into the core stack.
 
 ## Install
 
@@ -90,14 +132,18 @@ RHEL (.deb, .rpm), a container setup, and how to upgrade.
 
 ## Documentation
 
-- [Features](docs/features.md): complete inventory of all implemented features
-- [Architecture](docs/architecture.md): technical and functional diagrams (Mermaid.js)
-- [Install and upgrade](docs/install.md)
-- [Configuration](docs/configuration.md): settings, who has the plugin, item types, [feature matrix](docs/configuration.md#feature-matrix)
-- [Troubleshooting](docs/troubleshooting.md)
-- [Operations](docs/operations.md): health, metrics, performance
-- [Security model](docs/security.md), [reporting a vulnerability](SECURITY.md)
-- [Protocol](docs/protocol.md)
-- [Plugin integrations](docs/integrations.md): pushing bell notifications from other GLPI plugins
-- [Changes](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md): build, tests, translations
+- [Features](docs/features.md): complete inventory of all implemented real-time modules and user-facing features
+- [Architecture](docs/architecture.md): technical and functional Mermaid.js diagrams (trust boundaries, auth & revocation, live collaboration, cross-tab coordination, modular map)
+- [Install and upgrade](docs/install.md): quick-start container stack, release archive installation, `.deb`/`.rpm` packages, web server & Valkey setup, and upgrades
+- [Configuration](docs/configuration.md): server & plugin settings, who has the plugin, item types, and [feature matrix](docs/configuration.md#feature-matrix)
+- [Troubleshooting](docs/troubleshooting.md): diagnostic checks (`plugins:realtime:check`), common Valkey/proxy/opcache issues, and browser debug logging
+- [Operations](docs/operations.md): `/health` and `/readyz` probes, Prometheus `/metrics`, Grafana dashboard & alerts, and Valkey restart recovery
+- [Security model](docs/security.md): trust boundaries, `HttpOnly` SHA-256 session tokens, GLPI-only authorization, and live revocation
+- [Security policy](SECURITY.md): private vulnerability reporting, supported versions, and security scope
+- [Protocol](docs/protocol.md): WebSocket v1 wire specification (handshake checks, JSON frames, locks, shared drafts, `SharedWorker` multiplexing)
+- [Plugin integrations](docs/integrations.md): public PHP API (`GlpiPlugin\Realtime\Api`) for pushing bell notifications from other GLPI plugins
+- [Changes](CHANGELOG.md): release history, security fixes, and manual configuration notes for upgrades
+- [Contributing](CONTRIBUTING.md): repository layout, devcontainer, building, unit/integration tests, and translations
+- [End-to-end tests](e2e/README.md): Playwright test suite in real Chromium against a disposable containerized GLPI (11/12/nightly), upgrade checks, and PHP coverage
+- [Maintainers](docs/maintainers.md): release process, `.deb`/`.rpm` packaging (`nfpm`), CI schedule (fuzzing, soak tests, GLPI nightly), and Weblate setup
+- [AI agent guidelines](AGENTS.md) & [CLAUDE.md](CLAUDE.md): project rules, verification workflow, autonomy bounds, and pitfalls for coding agents
