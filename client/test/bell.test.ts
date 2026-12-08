@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Bell, InboxController, setTabBadge, tabBadgeEnabled } from "../src/bell.ts";
+import { Bell, eventIcon, InboxController, setTabBadge, tabBadgeEnabled } from "../src/bell.ts";
 import { type InboxApi, type InboxItem, type InboxList, LABELS, type Preferences } from "../src/inbox.ts";
 import { soundDistinct, type SoundKind, soundVolume } from "../src/sound.ts";
 import { TabCoordinator } from "../src/tabs.ts";
@@ -1104,4 +1104,17 @@ test("tab title stays clean while visible (URL copy) and shows count only on hid
   document.dispatchEvent(event("visibilitychange"));
   assert.equal(document.title, "GLPI - Ticket #42");
   tabs1.destroy();
+});
+
+test("eventIcon ignores Object.prototype keys and falls back to bell", () => {
+  const { document } = page();
+  const prevDoc = globalThis.document;
+  globalThis.document = document;
+  try {
+    assert.equal(eventIcon("toString").className, "ti ti-bell");
+    assert.equal(eventIcon("constructor").className, "ti ti-bell");
+    assert.equal(eventIcon("mentioned").className, "ti ti-at");
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });

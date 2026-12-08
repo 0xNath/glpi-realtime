@@ -780,3 +780,76 @@ test("inFlight recovers across coalesced rev jumps and uncorrelatable rate_limit
   assert.equal(sent.slice(afterRateLimit).some((m) => m.t === "draft_patch"), true, "inFlight recovered after rate_limited error");
   drafts.destroy();
 });
+
+test("SharedDrafts: slow rev-1 image resolution cannot overwrite newer rev-2 preview iframe", async () => {
+  const { document, drafts, emit, sent } = setup("en");
+
+  emit("draft_info", {
+    room: ROOM,
+    kind: "followup",
+    draft_id: "race1",
+    writer: BOB,
+    private: false,
+    updated: 100,
+    away: false,
+    rev: 1,
+  });
+  const info = drafts.info("followup", "race1")!;
+  const placeholder = document.createElement("div");
+  placeholder.innerHTML = `<div class="card-body"></div>`;
+  drafts.decorate(placeholder, info);
+  const joinBtn = Array.from(placeholder.querySelectorAll("button")).find((b) => b.textContent?.includes("Join"));
+  assert.ok(joinBtn, "join button rendered");
+  joinBtn.click();
+  drafts.decorate(placeholder, info);
+  const iframe = placeholder.querySelector("iframe") as HTMLIFrameElement;
+  assert.ok(iframe, "preview iframe rendered");
+
+  // Rev 1 arrives with a pasted image placeholder -> triggers draft_image_get.
+  emit("draft", {
+    room: ROOM,
+    kind: "followup",
+    draft_id: "race1",
+    draft: {
+      writer: BOB,
+      html: `<p>rev1</p><img data-glpi-rt-img="0000000000000001" alt="image">`,
+      private: false,
+      updated: 100,
+      rev: 1,
+    },
+  });
+  const imgReq = sent.find((m) => m.t === "draft_image_get");
+  const imgReqIdx = sent.findIndex((m) => m.t === "draft_image_get");
+  assert.ok(imgReq && imgReqIdx >= 0, "draft_image_get sent for rev 1");
+  const imgReqId = imgReqIdx + 1;
+
+  // Before rev-1's image arrives, rev 2 arrives with updated text and no image.
+  emit("draft", {
+    room: ROOM,
+    kind: "followup",
+    draft_id: "race1",
+    draft: {
+      writer: BOB,
+      html: `<p>rev2 latest text</p>`,
+      private: false,
+      updated: 101,
+      rev: 2,
+    },
+  });
+  assert.ok(iframe.srcdoc.includes("rev2 latest text"), "iframe shows rev 2");
+
+  // Now rev-1's slow image response arrives -> MUST NOT overwrite rev 2!
+  emit("draft_image", {
+    id: imgReqId,
+    room: ROOM,
+    kind: "followup",
+    draft_id: "race1",
+    image_id: "0000000000000001",
+    mime: "image/png",
+    data: "iVBORw0KGgoA",
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(iframe.srcdoc.includes("rev2 latest text"), `slow rev-1 image must not overwrite rev-2 srcdoc: ${iframe.srcdoc}`);
+  assert.ok(!iframe.srcdoc.includes("rev1"), "rev 1 must not reappear");
+  drafts.destroy();
+});

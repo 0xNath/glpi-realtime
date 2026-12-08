@@ -23,9 +23,11 @@ export interface ClientOptions {
   now?: () => number;
   /**
    * A GLPI request (ajax/session.php): GLPI issues a new token if Valkey lost ours (restart
-   * without persistence). Resolves true when the GLPI session is alive, false when it ended.
+   * without persistence). Resolves `true` when the GLPI session is alive for this tab's
+   * identity/profile, `false` when transiently unavailable/logged out, or `"revoked"` when
+   * the session permanently switched identity/profile (must never retry).
    */
-  refreshSession?: () => Promise<boolean>;
+  refreshSession?: () => Promise<boolean | "revoked">;
   /** Upper bound (ms) of the random delay before calling `regrant` (default 3 000). */
   regrantJitterMs?: number;
   /** Upper bound (ms) of the random delay before calling `refreshSession` (default 3 000). */
@@ -34,6 +36,12 @@ export interface ClientOptions {
   diagnostics?: DiagnosticsTracker;
   /** Send periodic protocol pings using `hello.ping_interval` to measure live RTT (default false). */
   heartbeat?: boolean;
+  /**
+   * Expected GLPI user ID for this page (from `<meta name="glpi-realtime-user">`).
+   * If any `hello` reports a different user ID (account switch / impersonation in another tab),
+   * the client revokes itself immediately rather than mixing sessions or scopes.
+   */
+  expectedUserId?: number | null;
 }
 
 /** Connections refused in a row (401: token unknown) before asking GLPI for a new one. */
@@ -128,12 +136,15 @@ export class RealtimeClient {
    */
   private missed = false;
   private lastRefresh = -Infinity;
+  /** Pinned GLPI user ID for this tab (from `expectedUserId` or first `hello`). */
+  private pinnedUserId: number | null;
   private readonly handlers = new Map<string, Set<Handler>>();
-  private readonly o: Required<Omit<ClientOptions, "debug" | "regrant" | "refreshSession" | "now" | "diagnostics" | "heartbeat">> &
+  private readonly o: Required<Omit<ClientOptions, "debug" | "regrant" | "refreshSession" | "now" | "diagnostics" | "heartbeat" | "expectedUserId">> &
     Pick<ClientOptions, "debug" | "regrant" | "refreshSession"> & { now: () => number; heartbeat: boolean };
 
   constructor(opts: ClientOptions) {
     this.diagnostics = opts.diagnostics ?? new DiagnosticsTracker();
+    this.pinnedUserId = typeof opts.expectedUserId === "number" && opts.expectedUserId > 0 ? opts.expectedUserId : null;
     this.o = {
       WebSocket: globalThis.WebSocket,
       setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
@@ -359,17 +370,36 @@ export class RealtimeClient {
       return this.retry();
     }
     this.ws = ws;
-    ws.onmessage = (ev) => this.onMessage(ev.data);
+    ws.onmessage = (ev) => this.onMessage(ws, ev.data);
     ws.onclose = (ev) => this.onClose(ws, ev.code);
     // onerror is always followed by onclose.
   }
 
-  private onMessage(data: unknown): void {
+  private onMessage(ws: WebSocket, data: unknown): void {
+    if (ws !== this.ws || this.state === "stopped") return;
     const msg = parse(data);
     if (!msg) return;
     this.diagnostics.recordMessageIn();
     switch (msg.t) {
       case "hello":
+        if (this.pinnedUserId !== null && msg.user.id !== this.pinnedUserId) {
+          this.ws = null;
+          this.clearPingTimer();
+          this.pendingPings.clear();
+          this.joined.clear();
+          this.pendingSubs.clear();
+          this.subFailures.clear();
+          this.diagnostics.clearRooms();
+          this.state = "revoked";
+          this.diagnostics.setState("closed");
+          try {
+            ws.close(1000);
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        if (this.pinnedUserId === null) this.pinnedUserId = msg.user.id;
         this.attempt = 0;
         this.refused = 0;
         this.state = "open"; // listeners see it no longer retrying
@@ -496,7 +526,7 @@ export class RealtimeClient {
    */
   private async refresh(revoked: boolean): Promise<void> {
     const now = this.o.now();
-    let alive = false;
+    let result: boolean | "revoked" = false;
     if (this.o.refreshSession && now - this.lastRefresh >= REFRESH_INTERVAL_MS) {
       this.lastRefresh = now;
       this.state = "waiting";
@@ -507,18 +537,18 @@ export class RealtimeClient {
         if ((this.state as State) === "stopped") return;
       }
       try {
-        alive = await this.o.refreshSession();
+        result = await this.o.refreshSession();
       } catch (e) {
         this.o.debug?.("realtime: session refresh failed", e);
       }
       if ((this.state as State) === "stopped") return; // stopped while GLPI answered
     }
-    if (alive) {
+    if (result === true) {
       this.refused = 0;
       this.attempt = 0;
       return this.retry();
     }
-    if (revoked) {
+    if (revoked || result === "revoked") {
       this.state = "revoked"; // the next GLPI page issues a new token
       this.diagnostics.setState("closed");
       return;

@@ -7,6 +7,7 @@ import { RealtimeClient } from "../src/client.ts";
 class FakeWs {
   static all: FakeWs[] = [];
   sent: Record<string, unknown>[] = [];
+  closed = false;
   onmessage: ((ev: { data: unknown }) => void) | null = null;
   onclose: ((ev: { code: number }) => void) | null = null;
   url: string;
@@ -17,7 +18,9 @@ class FakeWs {
   send(s: string) {
     this.sent.push(JSON.parse(s));
   }
-  close() {}
+  close() {
+    this.closed = true;
+  }
   serverSays(m: Record<string, unknown>) {
     this.onmessage?.({ data: JSON.stringify({ v: 1, ...m }) });
   }
@@ -318,4 +321,69 @@ test("a subscription refused while Valkey is unavailable is sent again", () => {
   const count = timers.length;
   ws.serverSays({ t: "error", code: "internal", message: "temporarily unavailable" }); // no id: not ours
   assert.equal(timers.length, count, "an error without id schedules nothing");
+});
+
+test("identity mismatch on hello revokes client without emitting hello or re-subscribing, and stop() ignores stale frames", () => {
+  FakeWs.all = [];
+  const timers: { fn: () => void; ms: number }[] = [];
+  const c = new RealtimeClient({
+    url: "wss://glpi/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    expectedUserId: 2,
+    setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length),
+    clearTimeout: () => {},
+  });
+  let hellos = 0;
+  let events = 0;
+  c.on("hello", () => hellos++);
+  c.on("event", () => events++);
+  c.subscribe("Ticket:42");
+  c.start();
+  const ws1 = FakeWs.all[0]!;
+  // Different user id (impersonation or account switch in another tab): must revoke immediately.
+  ws1.serverSays({ t: "hello", conn: "c-wrong", user: { id: 5, name: "Bob" }, ping_interval: 30, lock_ttl: 30 });
+  assert.equal(c.state, "revoked", "identity mismatch sets revoked state");
+  assert.equal(hellos, 0, "mismatched hello is never emitted");
+  assert.equal(ws1.sent.length, 0, "no room subscriptions sent under mismatched identity");
+  assert.equal(ws1.closed, true, "mismatched socket closed immediately");
+  assert.equal(timers.length, 0, "no reconnect timer scheduled after identity mismatch");
+
+  // Also test stale socket message after stop() is ignored.
+  FakeWs.all = [];
+  const c2 = new RealtimeClient({
+    url: "wss://glpi/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length),
+    clearTimeout: () => {},
+  });
+  c2.on("event", () => events++);
+  c2.start();
+  const ws2 = FakeWs.all[0]!;
+  ws2.serverSays({ t: "hello", conn: "c2", user: { id: 2, name: "Alice" }, ping_interval: 30, lock_ttl: 30 });
+  c2.stop();
+  ws2.serverSays({ t: "event", room: "Ticket:42", kind: "item.update", by: { id: 3, name: "Carol" } });
+  assert.equal(events, 0, "frames arriving on stopped socket are ignored");
+});
+
+test("refreshSession returning 'revoked' revokes immediately even on 2x401 (refresh(false)) path", async () => {
+  FakeWs.all = [];
+  const timers: { fn: () => void; ms: number }[] = [];
+  const c = new RealtimeClient({
+    url: "wss://glpi/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    refreshJitterMs: 0,
+    refreshSession: async () => "revoked",
+    setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length),
+    clearTimeout: () => {},
+  });
+  c.start();
+  // First 401 before hello -> schedules retry
+  FakeWs.all[0]!.serverCloses(1006);
+  assert.equal(timers.length, 1);
+  timers[0]!.fn();
+  // Second 401 before hello -> triggers refresh(false) -> refreshSession() returns "revoked"
+  FakeWs.all[1]!.serverCloses(1006);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(c.state, "revoked", "scope/profile mismatch revokes even on 2x401 path");
+  assert.equal(timers.length, 1, "no further reconnect scheduled after revoked");
 });

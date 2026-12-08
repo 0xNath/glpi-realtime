@@ -139,3 +139,15 @@ export class AnchorReporter {
     }
   }
 }
+
+/** Reads the user/interface/profile scope emitted by the plugin (`u{uid}:{iface}:p{profile}`). */
+export function userScope(doc: Document): string | null {
+  const raw = doc.querySelector?.<HTMLMetaElement>('meta[name="glpi-realtime-user"]')?.content?.trim() ?? "";
+  return /^u[1-9]\d*:(?:central|helpdesk):p\d+$/.test(raw) ? raw : null;
+}
+
+/** Extracts the numeric GLPI user ID from a validated `userScope()` string. */
+export function userIdFromScope(scope: string | null): number | null {
+  const m = scope ? /^u([1-9]\d*):/.exec(scope) : null;
+  return m ? Number(m[1]) : null;
+}
