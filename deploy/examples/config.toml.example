@@ -80,6 +80,6 @@ format = "text"                     # or "json"
 filter = "info"                     # RUST_LOG overrides
 
 [metrics]
-# Optional secondary HTTP listener serving only /metrics and /health (not /ws),
+# Optional secondary HTTP listener serving only /metrics, /health and /readyz (not /ws),
 # for Prometheus or Dynatrace scraping when the main listener is a unix socket.
 # listen = "127.0.0.1:9090"

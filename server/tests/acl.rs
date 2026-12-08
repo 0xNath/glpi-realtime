@@ -19,6 +19,7 @@ const PASSWORD: &str = "CHANGE-ME-server";
 const FULL_GRANT: &[(&str, &str)] = &[
     ("read", "1"),
     ("update", "1"),
+    ("solve", "1"),
     ("add_followup", "1"),
     ("see_private_followup", "1"),
 ];
@@ -115,9 +116,12 @@ async fn the_example_acl_user_is_enough_for_the_server() {
     grant(&vk, &carol_tok, "Ticket:1", &[("read", "1")]).await;
 
     let mut alice = connect(addr, Some(ORIGIN), Some(&alice_tok)).await.unwrap();
-    assert_eq!(recv(&mut alice).await["t"], "hello");
+    let alice_hello = recv(&mut alice).await;
+    assert_eq!(alice_hello["t"], "hello");
     let mut bob = connect(addr, Some(ORIGIN), Some(&bob_tok)).await.unwrap();
-    assert_eq!(recv(&mut bob).await["t"], "hello");
+    let bob_hello = recv(&mut bob).await;
+    assert_eq!(bob_hello["t"], "hello");
+    let bob_conn = bob_hello["conn"].as_str().unwrap().to_string();
 
     // Watch exercises pipelined HGET on grants.
     send(
@@ -310,7 +314,50 @@ async fn the_example_acl_user_is_enough_for_the_server() {
     assert_eq!(remote_lock["holder"]["id"], 99);
     let _: i64 = vk.client.del("rt:l:Ticket:1").await.unwrap();
 
-    // 6. Drafts: write, watch, take, end (Lua WRITE/END: GET, SET EX, DEL), and remote rt:dc.
+    // Compose indicator in presence (HSET + HEXPIRE + PUBLISH rt:pc).
+    send(
+        &mut alice,
+        json!({"v":1,"t":"compose","room":"Ticket:1","kind":"followup"}),
+    )
+    .await;
+    recv_matching(&mut bob, Duration::from_secs(3), |m| {
+        m["t"] == "presence"
+            && m["users"].as_array().is_some_and(|u| {
+                u.iter()
+                    .any(|x| x["id"] == 5 && x["composing"] == "followup")
+            })
+    })
+    .await
+    .expect("bob sees alice composing");
+    send(
+        &mut alice,
+        json!({"v":1,"t":"compose","room":"Ticket:1","kind":null}),
+    )
+    .await;
+
+    // Solution scope lock + unlock under rt-server ACL.
+    send(
+        &mut alice,
+        json!({"v":1,"id":14,"t":"lock","room":"Ticket:1","scope":"solution","force":false}),
+    )
+    .await;
+    let r = recv_matching(&mut alice, Duration::from_secs(3), |m| m["id"] == 14)
+        .await
+        .expect("solution lock answered");
+    assert_eq!(r["scope"], "solution");
+    assert_eq!(r["holder"]["id"], 5);
+    send(
+        &mut alice,
+        json!({"v":1,"id":15,"t":"unlock","room":"Ticket:1","scope":"solution"}),
+    )
+    .await;
+    let r = recv_matching(&mut alice, Duration::from_secs(3), |m| m["id"] == 15)
+        .await
+        .expect("solution unlock answered");
+    assert_eq!(r["holder"], Value::Null);
+
+    // 6. Drafts: pre-draft image put, write (PEXPIRE promotion), image get, patch, watch,
+    // request, targeted handoff, take, end (Lua WRITE/END/PUT_IMAGE), and remote rt:dc.
     send(&mut alice, json!({"v":1,"t":"activity","active":true})).await;
     recv_matching(&mut bob, Duration::from_secs(3), |m| {
         m["t"] == "presence"
@@ -321,7 +368,24 @@ async fn the_example_acl_user_is_enough_for_the_server() {
     .await
     .expect("bob sees alice active");
 
-    // Write (Lua WRITE: GET + SET EX + PUBLISH rt:dc).
+    // Pre-draft image upload (Lua PUT_IMAGE: HGET/HGETALL/HSET/HEXPIRE on rt:dl + rt:dil, SET EX on rt:di).
+    let img_id = "0123456789abcdef";
+    let png_b64 = "iVBORw0KGgoA";
+    send(
+        &mut alice,
+        json!({
+            "v":1,"id":16,"t":"draft_image_put",
+            "room":"Ticket:1","kind":"followup",
+            "image_id":img_id,"mime":"image/png","data":png_b64
+        }),
+    )
+    .await;
+    let img_ok = recv_matching(&mut alice, Duration::from_secs(3), |m| m["id"] == 16)
+        .await
+        .expect("draft_image_put reply");
+    assert_eq!(img_ok["t"], "draft_image_ok", "{img_ok}");
+
+    // Write (Lua WRITE: GET + SET EX + HSET/HEXPIRE + PEXPIRE promotion of pre-draft images + PUBLISH rt:dc).
     send(
         &mut alice,
         json!({"v":1,"t":"draft","room":"Ticket:1","kind":"followup","html":"<p>acl draft</p>","private":false}),
@@ -333,59 +397,131 @@ async fn the_example_acl_user_is_enough_for_the_server() {
     .await
     .expect("bob sees draft_info");
     assert_eq!(info["kind"], "followup");
+    let rev1 = info["rev"].as_u64().unwrap();
 
-    // Watch (GET rt:d:Ticket:1:followup).
+    // Incremental draft_patch (GET + Lua WRITE).
+    send(
+        &mut alice,
+        json!({
+            "v":1,"t":"draft_patch","room":"Ticket:1","kind":"followup",
+            "base_rev":rev1,"prefix":3,"suffix":4,"insert":"acl patched","private":false
+        }),
+    )
+    .await;
+    recv_matching(&mut bob, Duration::from_secs(3), |m| {
+        m["t"] == "draft_info" && m["writer"]["id"] == 5 && m["rev"].as_u64() == Some(rev1 + 1)
+    })
+    .await
+    .expect("bob sees draft_patch rev increment");
+
+    // Watch (GET rt:d:Ticket:1:followup:default).
     send(
         &mut bob,
         json!({"v":1,"t":"draft_watch","room":"Ticket:1","kind":"followup","on":true}),
     )
     .await;
     let watched = recv_matching(&mut bob, Duration::from_secs(3), |m| {
-        m["t"] == "draft" && m["draft"]["html"] == "<p>acl draft</p>"
+        m["t"] == "draft" && m["draft"]["html"] == "<p>acl patched</p>"
     })
     .await
-    .expect("bob receives watched draft");
+    .expect("bob receives watched patched draft");
     assert_eq!(watched["draft"]["writer"]["id"], 5);
 
-    // Take over when writer becomes inactive (GET + HGETALL + Lua WRITE force + PUBLISH rt:dc).
-    send(&mut alice, json!({"v":1,"t":"activity","active":false})).await;
-    recv_matching(&mut bob, Duration::from_secs(3), |m| {
-        m["t"] == "presence"
-            && m["users"]
-                .as_array()
-                .is_some_and(|u| u.iter().any(|x| x["id"] == 5 && x["active"] == false))
-    })
-    .await
-    .expect("bob sees alice inactive for draft_take");
+    // Follower reads attached draft image (GET rt:di:...).
     send(
         &mut bob,
-        json!({"v":1,"t":"draft_take","room":"Ticket:1","kind":"followup"}),
+        json!({"v":1,"id":17,"t":"draft_image_get","room":"Ticket:1","kind":"followup","image_id":img_id}),
     )
     .await;
-    let taken = recv_matching(&mut bob, Duration::from_secs(3), |m| {
+    let img = recv_matching(&mut bob, Duration::from_secs(3), |m| m["id"] == 17)
+        .await
+        .expect("draft_image_get reply");
+    assert_eq!(img["t"], "draft_image", "{img}");
+    assert_eq!(img["mime"], "image/png");
+    assert_eq!(img["data"], png_b64);
+
+    // Request hand (PUBLISH rt:dc Request) and targeted handoff (Lua WRITE + PUBLISH rt:dc DeliverDraft).
+    send(
+        &mut bob,
+        json!({"v":1,"t":"draft_request","room":"Ticket:1","kind":"followup"}),
+    )
+    .await;
+    let req_msg = recv_matching(&mut alice, Duration::from_secs(3), |m| {
+        m["t"] == "draft_request" && m["by"]["id"] == 6
+    })
+    .await
+    .expect("alice receives draft_request");
+    assert_eq!(req_msg["by"]["conn"], bob_conn);
+
+    send(
+        &mut alice,
+        json!({"v":1,"t":"draft_handoff","room":"Ticket:1","kind":"followup","to_conn":bob_conn}),
+    )
+    .await;
+    let handed = recv_matching(&mut bob, Duration::from_secs(3), |m| {
         m["t"] == "draft" && m["draft"]["writer"]["id"] == 6
     })
     .await
-    .expect("bob took over draft");
-    assert_eq!(taken["draft"]["html"], "<p>acl draft</p>");
+    .expect("bob receives handed-off draft");
+    assert_eq!(handed["draft"]["html"], "<p>acl patched</p>");
 
-    // End (Lua END: GET + DEL + PUBLISH rt:dc).
+    // Alice reclaims via draft_take after Bob becomes inactive (GET + HGETALL + Lua WRITE force).
+    send(&mut bob, json!({"v":1,"t":"activity","active":false})).await;
+    recv_matching(&mut alice, Duration::from_secs(3), |m| {
+        m["t"] == "presence"
+            && m["users"]
+                .as_array()
+                .is_some_and(|u| u.iter().any(|x| x["id"] == 6 && x["active"] == false))
+    })
+    .await
+    .expect("alice sees bob inactive for draft_take");
     send(
-        &mut bob,
+        &mut alice,
+        json!({"v":1,"t":"draft_take","room":"Ticket:1","kind":"followup"}),
+    )
+    .await;
+    let taken = recv_matching(&mut alice, Duration::from_secs(3), |m| {
+        m["t"] == "draft" && m["draft"]["writer"]["id"] == 5
+    })
+    .await
+    .expect("alice took over draft");
+    assert_eq!(taken["draft"]["html"], "<p>acl patched</p>");
+
+    // End (Lua END: GET + DEL draft + HDEL rt:dl + HGETALL/DEL rt:dil + DEL rt:di + PUBLISH rt:dc).
+    send(
+        &mut alice,
         json!({"v":1,"t":"draft_end","room":"Ticket:1","kind":"followup"}),
     )
     .await;
-    recv_matching(&mut alice, Duration::from_secs(3), |m| {
+    recv_matching(&mut bob, Duration::from_secs(3), |m| {
         m["t"] == "draft_info" && m["writer"].is_null()
     })
     .await
-    .expect("alice sees draft ended");
+    .expect("bob sees draft ended");
     let draft_exists: i64 = vk
         .client
         .exists("rt:d:Ticket:1:followup:default")
         .await
         .unwrap();
     assert_eq!(draft_exists, 0, "draft key must be deleted on draft_end");
+    let img_exists: i64 = vk
+        .client
+        .exists(format!("rt:di:Ticket:1:followup:default:{img_id}"))
+        .await
+        .unwrap();
+    assert_eq!(
+        img_exists, 0,
+        "draft image key must be deleted on draft_end"
+    );
+    let dil_exists: i64 = vk
+        .client
+        .exists("rt:dil:Ticket:1:followup:default")
+        .await
+        .unwrap();
+    assert_eq!(
+        dil_exists, 0,
+        "draft image index must be deleted on draft_end"
+    );
 
     // Remote draft pub/sub on rt:dc.
     let _: () = vk
@@ -520,4 +656,82 @@ async fn revocation_sweep_works_under_the_example_acl() {
         .expect("sweep did not revoke session: EXISTS denied by rt-server ACL?");
     assert_eq!(bye["reason"], "revoked");
     srv.stop().await.unwrap();
+}
+
+/// Static guard: every `redis.call('CMD', ...)` inside Rust Lua scripts (`server/src/**/*.rs`)
+/// must be explicitly allowed in `user rt-server` of `deploy/examples/valkey.conf.example`.
+#[test]
+fn every_lua_redis_call_is_allowed_by_example_acl() {
+    use std::collections::HashSet;
+    use std::path::Path;
+
+    let rt_server_line = EXAMPLE
+        .lines()
+        .find(|l| l.trim_start().starts_with("user rt-server "))
+        .expect("user rt-server line in valkey.conf.example");
+    let allowed: HashSet<String> = rt_server_line
+        .split_whitespace()
+        .filter_map(|t| t.strip_prefix('+'))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    assert!(
+        allowed.len() >= 20,
+        "parsed {} commands from rt-server ACL",
+        allowed.len()
+    );
+
+    fn collect_rs(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect_rs(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    collect_rs(
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+        &mut files,
+    );
+    let mut found = HashSet::new();
+    let mut disallowed = Vec::new();
+
+    for path in files {
+        let src = std::fs::read_to_string(&path).unwrap();
+        for needle in ["redis.call(", "redis.pcall("] {
+            let mut rest = src.as_str();
+            while let Some(idx) = rest.find(needle) {
+                rest = &rest[idx + needle.len()..];
+                let trimmed = rest.trim_start();
+                let quote = match trimmed.as_bytes().first() {
+                    Some(b'\'') => '\'',
+                    Some(b'"') => '"',
+                    _ => continue,
+                };
+                let after_open = &trimmed[1..];
+                let Some(end) = after_open.find(quote) else {
+                    continue;
+                };
+                let cmd = after_open[..end].to_ascii_lowercase();
+                if !cmd.is_empty() && cmd.chars().all(|c| c.is_ascii_alphanumeric() || c == '|') {
+                    found.insert(cmd.clone());
+                    if !allowed.contains(&cmd) {
+                        disallowed.push(format!("{}: {needle}'{cmd}')", path.display()));
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(
+        found.len() >= 8,
+        "expected at least 8 distinct Lua redis.call commands, found {found:?}"
+    );
+    assert!(
+        disallowed.is_empty(),
+        "Lua scripts call commands missing from rt-server ACL: {disallowed:?}"
+    );
 }

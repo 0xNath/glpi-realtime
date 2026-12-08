@@ -28,7 +28,7 @@ with the values of your installation.
 | **Notification purge task** (Tâche de purge des notifications) | Not registered, disabled, or not run for 3 days | Run the upgrade; enable `inboxpurge`; see [GLPI's automatic actions](#glpis-automatic-actions). |
 | **Time-to-resolve alerts task** (Tâche des alertes d'échéance de résolution) | Not registered, or not run for 30 minutes (information: disabled, or in mode GLPI) | Run the upgrade; enable `slaalert`; see [GLPI's automatic actions](#glpis-automatic-actions). |
 | **GLPI's pages** (Pages de GLPI) | Browsers did not find in GLPI's pages what a feature needs | See [GLPI's pages](#glpis-pages). |
-| **Browser client** (Client navigateur) | `public/realtime.js` is missing | Install a release archive, or build it (`cd client && npm ci && npm run build`) and run `deploy/install.sh`. |
+| **Browser client** (Client navigateur) | `public/realtime.js`, `public/realtime-worker.js` or `public/realtime.css` is missing | Install a release archive, or build it (`cd client && npm ci && npm run build`) and run `deploy/install.sh`. |
 | **PHP opcache and upgrades** (Opcache PHP et mises à jour) | opcache never revalidates files | Reload PHP after each upgrade: `deploy/install.sh` with `RELOAD_PHP`. |
 | **Your WebSocket session** (Votre session WebSocket) | No token for your GLPI session, or Valkey lost it | No token: log out and in again once the Valkey checks pass. Lost: reload the page; if it recurs, check `valkey_db` and `key_prefix`. |
 | **Valkey connection** (Connexion à Valkey) | No socket, refused, wrong password, or permission denied | See "Valkey" below: the socket path (`valkey_socket`), the socket's group, the ACL user and password. |
@@ -49,8 +49,9 @@ with the values of your installation.
 | Symptom | Cause | Fix |
 |---|---|---|
 | No bell, no presence bar | The plugin is not active, or PHP serves an old copy of it | Setup > Plugins: activate it. After an upgrade: [below](#the-plugin-was-deactivated-after-an-upgrade). |
-| The same, for some users only | Their active profile lacks the right to use the plugin | Administration > Profiles > their profile > Realtime: "Use" ([configuration](configuration.md#who-has-the-plugin)). |
+| The same, for some users only | Their active profile lacks the right to use the plugin, or they are not in `allowed_groups` | Administration > Profiles > their profile > Realtime: "Use", and check "Allowed groups" in Setup > Plugins > Realtime ([configuration](configuration.md#who-has-the-plugin)). |
 | Works over HTTPS only | By design: the session cookie is `Secure` | Serve GLPI over HTTPS. |
+| Every tab opens its own WebSocket (`transport: "direct"`) | `SharedWorker` (`realtime-worker.js`) is blocked by CSP or unsupported | Allow `worker-src 'self'` in your Content-Security-Policy ([install](install.md#5-web-server-once)); check `window.__glpiRealtimeDiagnostics.snapshot().transport`. |
 
 ### HTTP errors on /ws
 
@@ -63,7 +64,7 @@ browser's network tab on the `/ws` request.
 | 400 | The proxy does not pass the upgrade | nginx: `proxy_http_version 1.1` and the `Upgrade`/`Connection` headers; Apache: `upgrade=websocket` on the `ProxyPass`. |
 | 401 | No session token for this GLPI session | See [HTTP 401](#http-401). |
 | 403 | The browser's origin is not allowed | See [HTTP 403](#http-403). |
-| 429 | The web server's rate limit (nginx `limit_req` on `/ws` or `login.php`) | Raise its `burst`: every tab opens a WebSocket, and reconnects after a server restart. |
+| 429 | The web server's rate limit (nginx `limit_req` on `/ws` or `login.php`) | Raise its `burst`: browsers normally share one WebSocket per profile via `SharedWorker` (or one per tab in direct fallback) and reconnect after a server restart. |
 | 429, server log `user_full` | The user has `[limits] max_connections_per_user` tabs (10) | Close tabs, or raise the limit. |
 | 502, 504 | The web server cannot reach the server's socket | See [HTTP 502](#http-502-504). |
 | 503 | The web server cannot reach the socket, or the server refuses (log: `unavailable`, `instance_full`) | No Valkey: see [Valkey](#valkey); full: raise `[limits] max_connections` (25 000) or add an instance. |
@@ -133,16 +134,17 @@ php bin/console plugin:activate realtime
 
 ### GLPI's automatic actions
 
-The plugin's tasks (`inboxpurge`, `slaalert`) are GLPI automatic actions. Without a system
-cron job, GLPI runs them only when someone loads a page: time-to-resolve alerts come late or
-never, and changes made by the mail collector are notified late. Run GLPI's cron every
-minute, as the user running GLPI:
+The plugin's tasks (`inboxpurge`, `slaalert`, `draftpurge`) are GLPI automatic actions.
+Without a system cron job, GLPI runs them only when someone loads a page: time-to-resolve
+alerts come late or never, changes made by the mail collector are notified late, and
+expired shared drafts rely solely on Valkey TTL. Run GLPI's cron every minute, as the user
+running GLPI:
 
 ```
 * * * * * php /var/www/glpi/front/cron.php
 ```
 
-and set both tasks to mode CLI (Setup > Automatic actions).
+and set the tasks to mode CLI (Setup > Automatic actions).
 
 ## Presence
 

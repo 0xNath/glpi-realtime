@@ -55,7 +55,7 @@ services:
     environment:
       GLPI_RT_SECURITY__ALLOWED_ORIGINS: '["https://${GLPI_HOST}"]'
     # The image's user (65534) writes nothing: no volume, no capability. Port 8090 is not
-    # published: only Caddy reaches /ws, and /health, /metrics stay on this network.
+    # published: only Caddy reaches /ws, and /health, /readyz, /metrics stay on this network.
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

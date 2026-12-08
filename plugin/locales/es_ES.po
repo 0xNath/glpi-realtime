@@ -10,11 +10,11 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: src/Health.php:333
+#: src/Health.php:358
 msgid "%1$s: %2$s not found on %3$s (GLPI %4$s, %5$s)"
 msgstr "%1$s: %2$s no encontrado en %3$s (GLPI %4$s, %5$s)"
 
-#: src/Health.php:288
+#: src/Health.php:307
 #, php-format
 msgid "%d KiB, built %s."
 msgstr "%d KiB, compilado el %s."
@@ -104,11 +104,11 @@ msgstr "Origen permitido"
 msgid "Avatars on items and active viewers on lists."
 msgstr ""
 
-#: src/Health.php:285
+#: src/Health.php:287
 msgid "Browser client"
 msgstr "Cliente del navegador"
 
-#: src/Health.php:321
+#: src/Health.php:346
 msgid "Browsers found what they need in GLPI's pages."
 msgstr "Los navegadores encontraron lo que necesitan en las páginas de GLPI."
 
@@ -121,7 +121,7 @@ msgstr ""
 "Los navegadores abren el WebSocket desde %s, el servidor solo acepta %s: "
 "todas las conexiones son rechazadas (403)."
 
-#: src/Health.php:290
+#: src/Health.php:314
 msgid ""
 "Build it (cd client && npm ci && npm run build) and run deploy/install.sh, "
 "or install a release archive."
@@ -247,11 +247,11 @@ msgstr "Elección de cada usuario (su preferencia)"
 msgid "Empty without ACL user."
 msgstr "Vacío si no hay usuario ACL."
 
-#: src/Health.php:231
+#: src/Health.php:233
 msgid "Enable it in Setup > Automatic actions (\"inboxpurge\")."
 msgstr "Actívela en Configuración > Acciones automáticas (\"inboxpurge\")."
 
-#: src/Health.php:262
+#: src/Health.php:264
 msgid "Enable it in Setup > Automatic actions (\"slaalert\") to warn them."
 msgstr ""
 "Actívela en Configuración > Acciones automáticas (\"slaalert\") para "
@@ -296,7 +296,7 @@ msgstr "Todo lo que necesita la capa en tiempo real está disponible."
 msgid "Features"
 msgstr ""
 
-#: src/Health.php:304
+#: src/Health.php:329
 #, php-format
 msgid "Files are revalidated every %d s."
 msgstr "Los archivos se revalidan cada %d s."
@@ -337,11 +337,11 @@ msgstr ""
 msgid "GLPI"
 msgstr "GLPI"
 
-#: src/Health.php:189
+#: src/Health.php:191
 msgid "GLPI's URL"
 msgstr "URL de GLPI"
 
-#: src/Health.php:199
+#: src/Health.php:201
 #, php-format
 msgid ""
 "GLPI's URL is \"%s\" while this page is used at %s: links in GLPI's "
@@ -356,7 +356,7 @@ msgstr ""
 msgid "GLPI's URL is not set."
 msgstr "La URL de GLPI no está configurada."
 
-#: src/Health.php:240
+#: src/Health.php:242
 msgid ""
 "GLPI's automatic actions do not seem to run: add a system cron job running "
 "\"php front/cron.php\" (in GLPI's directory) every minute as the user "
@@ -367,7 +367,7 @@ msgstr ""
 "cada minuto como el usuario que ejecuta GLPI (consulte la documentación de "
 "GLPI)."
 
-#: src/Health.php:256
+#: src/Health.php:258
 msgid ""
 "GLPI's automatic actions must run every minute: a system cron job running "
 "\"php front/cron.php\" (in GLPI's directory) as the user running GLPI (see "
@@ -377,11 +377,11 @@ msgstr ""
 "cron del sistema que ejecute \"php front/cron.php\" (en el directorio de "
 "GLPI) como el usuario que ejecuta GLPI (consulte la documentación de GLPI)."
 
-#: src/Health.php:314
+#: src/Health.php:339
 msgid "GLPI's pages"
 msgstr "Páginas de GLPI"
 
-#: src/Health.php:345
+#: src/Health.php:370
 #, php-format
 msgid ""
 "GLPI's pages are not what these features expect; they stay off there: %s."
@@ -389,7 +389,7 @@ msgstr ""
 "Las páginas de GLPI no coinciden con lo que esperan estas funciones; "
 "permanecen desactivadas allí: %s."
 
-#: src/Health.php:168
+#: src/Health.php:170
 msgid "HTTPS"
 msgstr "HTTPS"
 
@@ -421,7 +421,7 @@ msgstr "Información"
 msgid "Inherited from the parent entity"
 msgstr "Heredado de la entidad padre"
 
-#: src/Health.php:122
+#: src/Health.php:124
 msgid ""
 "Install the \"redis\" extension (phpredis) for this PHP (Debian/Ubuntu: php-"
 "redis, Arch: php-redis or php-legacy-redis, RHEL: php-pecl-redis), enable "
@@ -464,7 +464,7 @@ msgstr "Prefijo de clave: de 1 a 32 letras, dígitos o _ : . -"
 msgid "Keyspace notifications are on."
 msgstr "Las notificaciones de espacio de claves están activadas."
 
-#: src/Health.php:272
+#: src/Health.php:274
 #, php-format
 msgid ""
 "Last run: %s (it runs every 5 minutes): GLPI's automatic actions do not run, "
@@ -476,12 +476,12 @@ msgstr ""
 "notificaciones de cambios realizados por el recopilador de correo llegan con "
 "retraso."
 
-#: src/Health.php:239 src/Health.php:243 src/Health.php:279
+#: src/Health.php:241 src/Health.php:245 src/Health.php:281
 #, php-format
 msgid "Last run: %s."
 msgstr "Última ejecución: %s."
 
-#: src/Health.php:277
+#: src/Health.php:279
 #, php-format
 msgid ""
 "Last run: %s; run by GLPI's pages (mode GLPI): only while someone browses "
@@ -499,7 +499,7 @@ msgid ""
 "Live updates, typing indicators, one-solution guard, and unread markers."
 msgstr ""
 
-#: src/Health.php:346
+#: src/Health.php:371
 msgid ""
 "Look for a plugin version supporting this GLPI version, or report it on the "
 "plugin's issue tracker with these details. Reports are forgotten a week "
@@ -509,7 +509,12 @@ msgstr ""
 "infórmelo en el gestor de incidencias del plugin con estos detalles. Los "
 "informes se olvidan una semana después del último y al actualizar el plugin."
 
-#: src/Health.php:217
+#: src/Health.php:313
+#, php-format
+msgid "Missing browser client asset(s): %s."
+msgstr ""
+
+#: src/Health.php:219
 #, php-format
 msgid "Missing: %s."
 msgstr "Faltan: %s."
@@ -523,11 +528,11 @@ msgstr "Modo"
 msgid "More on each problem: %s."
 msgstr "Más información sobre cada problema: %s."
 
-#: src/Health.php:239
+#: src/Health.php:241
 msgid "Never run."
 msgstr "Nunca ejecutada."
 
-#: src/Health.php:271
+#: src/Health.php:273
 msgid ""
 "Never run: GLPI's automatic actions do not seem to run. Alerts, and the "
 "notifications of changes made by the mail collector, are missing."
@@ -558,7 +563,7 @@ msgstr "Ninguna instancia del servidor informa a esta base de datos Valkey."
 msgid "No socket at %s."
 msgstr "No hay ningún socket en %s."
 
-#: src/Health.php:356
+#: src/Health.php:381
 msgid ""
 "No token was issued for your GLPI session (Valkey was probably unavailable "
 "when you logged in)."
@@ -566,7 +571,7 @@ msgstr ""
 "No se emitió ningún token para su sesión de GLPI (probablemente Valkey no "
 "estaba disponible cuando inició sesión)."
 
-#: src/Health.php:121
+#: src/Health.php:123
 #, php-format
 msgid "Not loaded by the PHP that runs GLPI (%s)."
 msgstr "No cargada por el PHP que ejecuta GLPI (%s)."
@@ -579,7 +584,7 @@ msgstr "No configurada. GLPI la almacena cifrada."
 msgid "Notification bell and toasts"
 msgstr ""
 
-#: src/Health.php:225
+#: src/Health.php:227
 msgid "Notification purge task"
 msgstr "Tarea de purga de notificaciones"
 
@@ -595,7 +600,7 @@ msgstr ""
 "Desactivado ([revocation] keyspace_events = false): una sesión de GLPI "
 "cerrada se detecta en un plazo de 15 s."
 
-#: src/Health.php:356
+#: src/Health.php:381
 msgid "Once the Valkey checks pass, log out and in again."
 msgstr ""
 "Cuando las comprobaciones de Valkey sean correctas, cierre sesión y vuelva a "
@@ -613,11 +618,11 @@ msgstr ""
 msgid "Output format: text or json"
 msgstr "Formato de salida: text o json"
 
-#: src/Health.php:296
+#: src/Health.php:321
 msgid "PHP opcache and upgrades"
 msgstr "PHP opcache y actualizaciones"
 
-#: src/Health.php:113
+#: src/Health.php:115
 msgid "PHP redis extension"
 msgstr "Extensión PHP redis"
 
@@ -630,7 +635,7 @@ msgstr "Por usuario: cada uno lee para sí mismo"
 msgid "Plugin %s, server %s."
 msgstr "Plugin %s, servidor %s."
 
-#: src/Health.php:208
+#: src/Health.php:210
 msgid "Plugin tables"
 msgstr "Tablas del plugin"
 
@@ -673,7 +678,7 @@ msgstr "Realtime"
 msgid "Realtime %s: health checks"
 msgstr "Realtime %s: comprobaciones de estado"
 
-#: src/Health.php:301
+#: src/Health.php:326
 msgid ""
 "Reload PHP after every upgrade: deploy/install.sh with RELOAD_PHP (e.g. "
 "\"systemctl reload php-fpm\")."
@@ -681,7 +686,7 @@ msgstr ""
 "Recargue PHP después de cada actualización: deploy/install.sh con RELOAD_PHP "
 "(p. ej. \"systemctl reload php-fpm\")."
 
-#: src/Health.php:364
+#: src/Health.php:389
 msgid ""
 "Reload the page: a new token is issued. If it keeps happening, check "
 "valkey_db and key_prefix."
@@ -701,12 +706,12 @@ msgstr ""
 msgid "Remove the password"
 msgstr "Eliminar la contraseña"
 
-#: src/Health.php:228 src/Health.php:259
+#: src/Health.php:230 src/Health.php:261
 msgid "Run the plugin upgrade (deploy/install.sh) to register it."
 msgstr ""
 "Ejecute la actualización del plugin (deploy/install.sh) para registrarla."
 
-#: src/Health.php:218
+#: src/Health.php:220
 msgid ""
 "Run the plugin upgrade: deploy/install.sh, or bin/console plugin:install --"
 "force realtime then bin/console plugin:activate realtime (as the user "
@@ -724,7 +729,7 @@ msgstr "Guardar"
 msgid "Send test notification"
 msgstr ""
 
-#: src/Health.php:178
+#: src/Health.php:180
 msgid ""
 "Serve GLPI over HTTPS (and set its URL in Setup > General > General setup, "
 "\"URL of the application\")."
@@ -740,7 +745,7 @@ msgstr "Versión del servidor"
 msgid "Session cookie name"
 msgstr "Nombre de la cookie de sesión"
 
-#: src/Health.php:200
+#: src/Health.php:202
 #, php-format
 msgid ""
 "Set \"%s\" in Setup > General > General setup (\"URL of the application\")."
@@ -767,7 +772,7 @@ msgstr ""
 "Configúrela en Configuración > General > Configuración general (\"URL de la "
 "aplicación\")."
 
-#: src/Health.php:277
+#: src/Health.php:279
 msgid ""
 "Set its mode to CLI in Setup > Automatic actions, with a system cron job "
 "running \"php front/cron.php\" every minute."
@@ -873,11 +878,11 @@ msgstr "La petición llegó a glpi-realtime (HTTP %s)."
 msgid "The server refuses the origin %s."
 msgstr "El servidor rechaza el origen %s."
 
-#: src/Health.php:231
+#: src/Health.php:233
 msgid "The task is disabled: read notifications are never purged."
 msgstr "La tarea está desactivada: las notificaciones leídas nunca se purgan."
 
-#: src/Health.php:262
+#: src/Health.php:264
 msgid ""
 "The task is disabled: technicians are not warned of tickets nearing their "
 "time to resolve."
@@ -885,11 +890,11 @@ msgstr ""
 "La tarea está desactivada: no se avisa a los técnicos de los casos próximos "
 "a su tiempo de resolución."
 
-#: src/Health.php:228
+#: src/Health.php:230
 msgid "The task is not registered."
 msgstr "La tarea no está registrada."
 
-#: src/Health.php:259
+#: src/Health.php:261
 msgid ""
 "The task is not registered: no alert of tickets nearing their time to "
 "resolve."
@@ -939,7 +944,7 @@ msgstr ""
 "de clave, nombre de la cookie; la ruta WebSocket es la ubicación del "
 "servidor web."
 
-#: src/Health.php:177
+#: src/Health.php:179
 #, php-format
 msgid ""
 "This page is served over %s: the WebSocket cookie is \"Secure\" and browsers "
@@ -962,7 +967,7 @@ msgstr ""
 "elementos disponen de presencia (en el elemento y en las listas) y editor "
 "único de su formulario. El servidor sigue esta lista."
 
-#: src/Health.php:255
+#: src/Health.php:257
 msgid "Time-to-resolve alerts task"
 msgstr "Tarea de alertas de tiempo de resolución"
 
@@ -1090,7 +1095,7 @@ msgid "Valkey: a unix socket path (/run/valkey/valkey.sock) or host[:port]."
 msgstr ""
 "Valkey: una ruta de socket unix (/run/valkey/valkey.sock) o host[:puerto]."
 
-#: src/Health.php:115
+#: src/Health.php:117
 #, php-format
 msgid "Version %s, for %s."
 msgstr "Versión %s, para %s."
@@ -1127,7 +1132,7 @@ msgstr "Ruta WebSocket: comienza con / (p. ej. /ws)."
 msgid "WebSocket upgrade"
 msgstr "Actualización WebSocket"
 
-#: src/Health.php:304
+#: src/Health.php:329
 msgid ""
 "When upgrading, pass RELOAD_PHP to deploy/install.sh (otherwise it waits for "
 "opcache)."
@@ -1147,11 +1152,11 @@ msgstr ""
 msgid "You are already assigned to this item."
 msgstr "Ya está asignado a este elemento."
 
-#: src/Health.php:353
+#: src/Health.php:378
 msgid "Your WebSocket session"
 msgstr "Su sesión WebSocket"
 
-#: src/Health.php:364
+#: src/Health.php:389
 msgid ""
 "Your token is not in Valkey any more (Valkey restarted, or another database/"
 "prefix)."
@@ -1175,7 +1180,7 @@ msgstr "[valkey] key_prefix en config.toml."
 msgid "all features"
 msgstr "todas las funciones"
 
-#: src/Health.php:326
+#: src/Health.php:351
 msgid "bell in the header"
 msgstr "campana en la cabecera"
 
@@ -1183,7 +1188,7 @@ msgstr "campana en la cabecera"
 msgid "glpi-realtime server"
 msgstr "servidor glpi-realtime"
 
-#: src/Health.php:325
+#: src/Health.php:350
 msgid "live timeline"
 msgstr "línea de tiempo en directo"
 
@@ -1197,11 +1202,11 @@ msgstr ""
 "Connection \"upgrade\"; Apache: upgrade=websocket en el ProxyPass (docs/"
 "install.md, \"Web server\")."
 
-#: src/Health.php:298
+#: src/Health.php:323
 msgid "opcache is off."
 msgstr "opcache está desactivado."
 
-#: src/Health.php:301
+#: src/Health.php:326
 msgid ""
 "opcache never revalidates files: after an upgrade, PHP keeps serving the old "
 "plugin files."
@@ -1209,18 +1214,17 @@ msgstr ""
 "opcache nunca revalida los archivos: tras una actualización, PHP sigue "
 "sirviendo los archivos antiguos del plugin."
 
-#: src/Health.php:324
+#: src/Health.php:349
 msgid "presence on items"
 msgstr "presencia en elementos"
 
-#: src/Health.php:327
+#: src/Health.php:352
 msgid "presence on lists"
 msgstr "presencia en listas"
-
-#: src/Health.php:290
-msgid "public/realtime.js is missing."
-msgstr "falta public/realtime.js."
 
 #: front/config.php:107
 msgid "troubleshooting guide"
 msgstr "guía de solución de problemas"
+
+#~ msgid "public/realtime.js is missing."
+#~ msgstr "falta public/realtime.js."

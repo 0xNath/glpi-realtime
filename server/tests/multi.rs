@@ -220,6 +220,7 @@ async fn rolling_restart_handoff_and_notifications_cross_instances() {
     .unwrap();
     assert_eq!(handed["draft"]["html"], "<p>written on A</p>");
     assert_eq!(handed["draft"]["meta"]["requesttypes_id"], "3");
+    let handoff_rev = handed["draft"]["rev"].as_u64().unwrap();
 
     // 3. Bob updates the draft on instance B, then instance B stops (rolling restart).
     send(
@@ -235,8 +236,13 @@ async fn rolling_restart_handoff_and_notifications_cross_instances() {
         }),
     )
     .await;
+    // Wait specifically for the post-handoff revision so we do not match the earlier
+    // `draft_info` emitted by `draft_handoff` itself before Bob's write lands in Valkey.
     recv_matching(&mut a, Duration::from_secs(3), |m| {
-        m["t"] == "draft_info" && m["draft_id"] == "ha_draft_1" && m["writer"]["id"] == 11
+        m["t"] == "draft_info"
+            && m["draft_id"] == "ha_draft_1"
+            && m["writer"]["id"] == 11
+            && m["rev"].as_u64().is_some_and(|r| r > handoff_rev)
     })
     .await
     .unwrap();

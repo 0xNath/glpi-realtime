@@ -6,14 +6,72 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
-- Bandwidth and WebSocket fan-out optimizations (backward-compatible Protocol v1 addition):
-  - Added the optional `draft_patch` client message for incremental UTF-8 prefix/suffix
-    shared-draft updates checked atomically against `base_rev` in Valkey Lua, skipping
-    unchanged payloads and adapting the editor debounce from 700 ms (≤ 4 KiB) up to
-    2 000 ms (≥ 16 KiB). Falls back seamlessly to full `draft` frames on stale revisions or
-    during rolling upgrades against older servers; no configuration change is required.
-  - Hoisted `Message::Text` allocation out of the server's presence fan-out loop so all
-    subscribers in a room share one refcounted frame buffer.
+No configuration changes are required when upgrading from `1.0.1` (existing `config.toml`,
+`valkey.conf`, and web-server vhosts continue to work unchanged; if you enforce a strict
+`Content-Security-Policy`, adding `worker-src 'self'` lets browsers enable `SharedWorker`
+multiplexing instead of falling back to direct per-tab WebSockets).
+
+- **Group-based rollout filter (`allowed_groups`)**: optional setting in **Setup > Plugins
+  > Realtime** restricting plugin activation to members of selected GLPI groups (including
+  recursive subgroups) in addition to the `plugin_realtime` profile right, with complete
+  French translations.
+- **Multi-tab & server scalability**:
+  - `SharedWorker` WebSocket multiplexer (`plugin/public/realtime-worker.js`) sharing a
+    single upstream WebSocket across all GLPI tabs in a browser profile (with virtual
+    per-tab connection IDs, sleep-safe port heartbeats, `bfcache` `pagehide`/`pageshow`
+    recovery, and transparent direct WebSocket fallback).
+  - Cross-tab `TabCoordinator` leader election (`BroadcastChannel` + `localStorage`) so
+    only one tab fetches `ajax/inbox.php`, plays the notification chime, shows desktop
+    alerts, or displays the favicon dot — and adds the `(N) ` title prefix only while
+    hidden so copying the URL from the address bar never includes the notification count.
+  - Cross-tab timeline HTML sharing over `BroadcastChannel` across tabs viewing the same
+    item, avoiding redundant GLPI timeline reloads.
+  - Valkey bell response cache (`InboxCache`, 60 s TTL, session-scoped with `rt:ic:gen`
+    generation envelope and `X-GLPI-Realtime-Cache` response header), batched
+    `ajax/grants.php` (fixed Valkey ACL compatibility with `rt-glpi`), batched SQL lookups
+    (`InboxPreferences::getMany()`, existence, user names, unassigned tickets), and
+    `O(1)` `DraftPurge` cleanup via `rt:dil:`.
+  - Optional incremental `draft_patch` UTF-8 prefix/suffix frames (checked atomically in
+    Valkey Lua against `base_rev`, with adaptive 700–2 000 ms debounce and transparent
+    fallback to full `draft` frames) and server-side hot-path optimizations (shared
+    pre-anonymized presence frames, skipping unused `draft` JSON and pure-reader
+    `writer_left` Valkey round-trips).
+  - Read-only browser diagnostics handle (`window.__glpiRealtimeDiagnostics.snapshot()`),
+    Mermaid technical & functional diagrams (`docs/architecture.md`), and expanded
+    deployment/CI invariants (full `rt-glpi` / `rt-server` ACL tests, `Health::bundle()`
+    checking all three runtime client assets, and docs/code parity checks).
+- **Security** — Browser client hardening:
+  - Replaced regex-based draft HTML sanitization with a strict allowlist sanitizer
+    (`DOMParser` + zero-regex character-level fallback) preventing mutation XSS (mXSS),
+    external/GET-CSRF `<img src>`, unsafe `<a href>` schemes, CSS `url()`, and inline
+    event handlers before TinyMCE insertion; resolved all CodeQL JavaScript/TypeScript
+    alerts.
+  - Scoped browser `localStorage` draft backups and `BroadcastChannel` inbox/timeline
+    message payloads by the active GLPI user, profile, and interface
+    (`<meta name="glpi-realtime-user">`) to prevent cross-account leaks on shared browser
+    profiles.
+- **Security** — Rust server authorization & DoS hardening:
+  - Enforced live room grants on queued FIFO `draft` / `watch` deliveries, `unlock`, and
+    cross-instance `draft_handoff` (including `draft_kinds` masks), fail-closed
+    `WatchRegrant`, and live `refresh_session()` (`groups` + `anon_view`) on `sub` /
+    resubscribe after `regrant` and `resync`.
+  - Bounded pre-draft `draft_image_put` room slots (`MAX_DRAFTS_PER_ROOM` = 8, 60 s
+    connection-bound reservation TTL promoted on `draft`), bounded per-`(room, conn)`
+    draft watchers indexed by room, rate-limited rejected binary frames, and aborted slow
+    client writer tasks cleanly.
+- **Security** — PHP plugin privacy & access hardening:
+  - Anonymized support agent names in `InboxStore::names()` for helpdesk users, enforced
+    `can(READ)` on `ajax/inbox.php` `read_item` before shared-reading propagation,
+    restricted private followup/task `@mentions` to users with `SEEPRIVATE`, enforced
+    GLPI 12 private `Document_Item` visibility on live events, and fixed `InboxCache`
+    invalidation on entity transfers and `ajax/assign.php`.
+- **Reliability & concurrency fixes**:
+  - Fixed `SharedHub` `wireId` overwrite, zombie port leaks, intra-browser & remote
+    `draft_handoff` races, `subInFlight` retry wedges, `lockCache` ID stripping,
+    `ListPresence` `O(N)` reconciliation, and `LiveTimeline` observer disposal.
+  - Added CAS on forced lock takeovers, leak-free `Locks::refresh` with `Weak` mutexes,
+    race-free `Presence::restore_missing` on expired Valkey fields, and `sub.quit()` on
+    revocation `psubscribe` errors.
 
 ## 1.0.1 (2026-12-05)
 

@@ -79,7 +79,7 @@ jobs:
       - name: Bundle up to date
         run: |
           (cd client && npm run -s build)
-          git diff --exit-code -- plugin/public/realtime.js plugin/public/realtime-worker.js plugin/public/realtime.css || { echo "run 'npm run build' in client/ and commit"; exit 1; }
+          git diff --exit-code -- plugin/public/realtime.js plugin/public/realtime.js.map plugin/public/realtime-worker.js plugin/public/realtime-worker.js.map plugin/public/realtime.css || { echo "run 'npm run build' in client/ and commit"; exit 1; }
 
   # What the unit and integration tests exercise, in the run's summary. Informational: no
   # threshold, and not a required check (the browser code is mostly covered by e2e).
@@ -558,7 +558,7 @@ jobs:
           [ "$(ls ./*.deb ./*.rpm | wc -l)" = 4 ] || { echo "expected 2 .deb and 2 .rpm"; exit 1; }
           for f in ./*.tar.*; do tar -tf "$f" > /dev/null || { echo "::error::$f is damaged"; exit 1; }; done
           for f in ./*.deb; do dpkg-deb --info "$f" > /dev/null || { echo "::error::$f is damaged"; exit 1; }; done
-          tar -tjf ./glpi-plugin-realtime-*.tar.bz2 realtime/setup.php
+          tar -tjf ./glpi-plugin-realtime-*.tar.bz2 realtime/setup.php realtime/public/realtime.js realtime/public/realtime-worker.js realtime/public/realtime.css
       - run: cd dist && sha256sum ./*.tar.* ./*.deb ./*.rpm > SHA256SUMS && cat SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

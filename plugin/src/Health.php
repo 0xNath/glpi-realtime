@@ -30,6 +30,8 @@ final class Health
     public static ?string $requestOrigin = null;
     public static ?string $version = null;
     public static bool $skipDatabase = false;
+    /** @internal tests: override the directory containing public/ client assets. */
+    public static ?string $publicDir = null;
     /**
      * @internal tests: HTTP client of the command line checks,
      * fn(string $url, array<string, string> $headers): array{0: int, 1: string} (status, body).
@@ -283,11 +285,34 @@ final class Health
     private static function bundle(): array
     {
         $label = __('Browser client', 'realtime');
-        $file = dirname(__DIR__) . '/public/realtime.js';
-        if (is_file($file) && filesize($file) > 0) {
-            return self::check('bundle', $label, self::OK, sprintf(__('%d KiB, built %s.', 'realtime'), (int) round(filesize($file) / 1024), date('Y-m-d H:i', (int) filemtime($file))));
+        $dir = self::$publicDir ?? (dirname(__DIR__) . '/public');
+        $assets = ['realtime.js', 'realtime-worker.js', 'realtime.css'];
+        $missing = [];
+        $totalBytes = 0;
+        $latestMtime = 0;
+        foreach ($assets as $asset) {
+            $path = $dir . '/' . $asset;
+            $size = is_file($path) ? filesize($path) : false;
+            if ($size === false || $size <= 0) {
+                $missing[] = 'public/' . $asset;
+                continue;
+            }
+            $totalBytes += $size;
+            $mtime = (int) filemtime($path);
+            if ($mtime > $latestMtime) {
+                $latestMtime = $mtime;
+            }
         }
-        return self::check('bundle', $label, self::ERROR, __('public/realtime.js is missing.', 'realtime'), __('Build it (cd client && npm ci && npm run build) and run deploy/install.sh, or install a release archive.', 'realtime'));
+        if ($missing === []) {
+            return self::check('bundle', $label, self::OK, sprintf(__('%d KiB, built %s.', 'realtime'), (int) round($totalBytes / 1024), date('Y-m-d H:i', $latestMtime)));
+        }
+        return self::check(
+            'bundle',
+            $label,
+            self::ERROR,
+            sprintf(__('Missing browser client asset(s): %s.', 'realtime'), implode(', ', $missing)),
+            __('Build it (cd client && npm ci && npm run build) and run deploy/install.sh, or install a release archive.', 'realtime')
+        );
     }
 
     /** @return Check */
