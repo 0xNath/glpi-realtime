@@ -377,26 +377,50 @@ impl Store {
         }
     }
 
+    fn parse_session(h: HashMap<String, String>) -> Option<Session> {
+        let uid = h
+            .get("uid")
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&u| u > 0)?;
+        Some(Session {
+            uid,
+            name: h.get("name").cloned().unwrap_or_default(),
+            avatar: h.get("avatar").and_then(|a| Avatar::from_json(a)),
+            groups: h
+                .get("groups")
+                .and_then(|g| serde_json::from_str::<Vec<u64>>(g).ok())
+                .unwrap_or_default(),
+            anon: h.get("anon").and_then(|a| Anon::from_json(a)),
+            anon_view: h.get("anon_view").is_some_and(|v| v == "1"),
+        })
+    }
+
     pub async fn session(&self, hash: &str) -> Result<Option<Session>, Error> {
         timed("session", async {
             let h: HashMap<String, String> = self.client()?.hgetall(self.session_key(hash)).await?;
-            let uid = h
-                .get("uid")
-                .and_then(|v| v.parse::<u64>().ok())
-                .filter(|&u| u > 0);
-            Ok(uid.map(|uid| Session {
-                uid,
-                name: h.get("name").cloned().unwrap_or_default(),
-                avatar: h.get("avatar").and_then(|a| Avatar::from_json(a)),
-                groups: h
-                    .get("groups")
-                    .and_then(|g| serde_json::from_str::<Vec<u64>>(g).ok())
-                    .unwrap_or_default(),
-                anon: h.get("anon").and_then(|a| Anon::from_json(a)),
-                anon_view: h.get("anon_view").is_some_and(|v| v == "1"),
-            }))
+            Ok(Self::parse_session(h))
         })
         .await
+    }
+
+    /// Reads multiple candidate session hashes in a single Valkey pipeline (cookie-tossing fast path).
+    pub async fn sessions(&self, hashes: &[String]) -> Result<Vec<Option<Session>>, Error> {
+        match hashes {
+            [] => Ok(vec![]),
+            [only] => Ok(vec![self.session(only).await?]),
+            many => {
+                timed("session", async {
+                    let client = self.client()?;
+                    let pipe = client.pipeline();
+                    for h in many {
+                        let _: () = pipe.hgetall(self.session_key(h)).await?;
+                    }
+                    let res: Vec<HashMap<String, String>> = pipe.all().await?;
+                    Ok(res.into_iter().map(Self::parse_session).collect())
+                })
+                .await
+            }
+        }
     }
 
     pub async fn grant(&self, hash: &str, room: &Room) -> Result<Option<Grant>, Error> {
@@ -486,6 +510,31 @@ impl Store {
         .await
     }
 
+    /// Pipelined `HSET` + `HEXPIRE` across multiple `(room, conn, entry_json)` writes in chunks of 200.
+    pub async fn presence_set_many(
+        &self,
+        entries: &[(Room, String, String)],
+        ttl_secs: i64,
+    ) -> Result<(), Error> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        timed("presence", async {
+            for chunk in entries.chunks(200) {
+                let client = self.client()?;
+                let pipe = client.pipeline();
+                for (room, conn, entry) in chunk {
+                    let key = self.presence_key(room);
+                    let _: () = pipe.hset(&key, (conn.as_str(), entry.as_str())).await?;
+                    let _: () = pipe.hexpire(&key, ttl_secs, None, conn.as_str()).await?;
+                }
+                let _: Vec<Value> = pipe.all().await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn presence_del(&self, room: &Room, conn: &str) -> Result<(), Error> {
         timed("presence", async {
             let _: i64 = self.client()?.hdel(self.presence_key(room), conn).await?;
@@ -500,6 +549,37 @@ impl Store {
             self.client()?.hgetall(self.presence_key(room)).await
         })
         .await
+    }
+
+    /// Pipelined `HGETALL rt:p:{room}` for multiple rooms in chunks of 100.
+    pub async fn presence_list_many(
+        &self,
+        rooms: &[Room],
+    ) -> Result<Vec<HashMap<String, String>>, Error> {
+        match rooms {
+            [] => Ok(vec![]),
+            [only] => Ok(vec![self.presence_list(only).await?]),
+            many => {
+                timed("presence", async {
+                    let mut out = Vec::with_capacity(many.len());
+                    for chunk in many.chunks(100) {
+                        if chunk.len() == 1 {
+                            out.push(self.client()?.hgetall(self.presence_key(&chunk[0])).await?);
+                        } else {
+                            let client = self.client()?;
+                            let pipe = client.pipeline();
+                            for room in chunk {
+                                let _: () = pipe.hgetall(self.presence_key(room)).await?;
+                            }
+                            let res: Vec<HashMap<String, String>> = pipe.all().await?;
+                            out.extend(res);
+                        }
+                    }
+                    Ok(out)
+                })
+                .await
+            }
+        }
     }
 
     /// Refreshes the TTL of this instance's fields, one pipeline for all rooms.
@@ -549,6 +629,28 @@ impl Store {
             Ok(())
         })
         .await
+    }
+
+    /// Pipelined `PUBLISH` of multiple messages to the same channel in chunks of 200.
+    pub async fn publish_many(&self, channel: &str, messages: &[String]) -> Result<(), Error> {
+        match messages {
+            [] => Ok(()),
+            [only] => self.publish(channel, only.clone()).await,
+            many => {
+                timed("publish", async {
+                    for chunk in many.chunks(200) {
+                        let client = self.client()?;
+                        let pipe = client.pipeline();
+                        for msg in chunk {
+                            let _: () = pipe.publish(channel, msg.as_str()).await?;
+                        }
+                        let _: Vec<Value> = pipe.all().await?;
+                    }
+                    Ok(())
+                })
+                .await
+            }
+        }
     }
 
     #[cfg(test)]

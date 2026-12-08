@@ -14,13 +14,15 @@
 //!
 //! Locks are advisory, like presence: GLPI still accepts any authorized update.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use fred::prelude::*;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -68,6 +70,20 @@ pub struct Holder {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anon: Option<Anon>,
+}
+
+impl Holder {
+    /// Returns a view of this holder with `anon` stripped (and applied when `anon_view` is true).
+    pub fn for_view(&self, anon_view: bool) -> Self {
+        let mut out = self.clone();
+        if let Some(a) = out.anon.take()
+            && anon_view
+        {
+            out.name = a.name;
+            out.avatar = a.avatar;
+        }
+        out
+    }
 }
 
 /// Reasons a fields lock may be taken for, besides editing the fields.
@@ -393,15 +409,16 @@ impl Locks {
             }
             known.insert(k, Known::Broadcast(holder.clone().map(Box::new)));
         }
-        let text = protocol::encode(
-            &ServerMsg::Lock {
-                room: room.to_string(),
-                scope,
-                holder,
-            },
-            None,
-        );
-        self.hub.broadcast(room, &text);
+        self.hub.broadcast_pair(room, |anon_view| {
+            protocol::encode(
+                &ServerMsg::Lock {
+                    room: room.to_string(),
+                    scope,
+                    holder: holder.as_ref().map(|h| h.for_view(anon_view)),
+                },
+                None,
+            )
+        });
     }
 
     /// The state of one scope, for a reply or a connection that just joined.
@@ -448,90 +465,163 @@ impl Locks {
                 .filter(|(_, h)| matches!(h, Known::Broadcast(Some(_)) | Known::Seeded))
                 .map(|(k, _)| k.clone())
                 .collect();
-            for (room, scope) in held {
-                self.refresh(&room, scope).await;
+            if held.is_empty() {
+                continue;
+            }
+            tokio::select! {
+                _ = stop.changed() => return,
+                _ = futures_util::stream::iter(held)
+                    .for_each_concurrent(16, |(room, scope)| {
+                        let this = Arc::clone(&self);
+                        async move { this.refresh(&room, scope).await }
+                    }) => {}
             }
         }
     }
 
     /// Reacts to lock changes made through other instances.
-    pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
-        let channel = self.channel();
-        let mut retry_delay = Duration::from_millis(250);
-        let mut reopened = false;
-        loop {
-            let mut sub =
-                match Listener::open(&cfg.valkey, "locks", channel.clone(), &mut stop).await {
-                    ListenerOpen::Connected(sub) => sub,
-                    ListenerOpen::Stopped | ListenerOpen::NoPerm => return,
-                };
-            let connected_at = std::time::Instant::now();
-            if reopened {
-                metrics::counter!("rt_pubsub_reconnects_total", "listener" => "locks").increment(1);
-                if !self.store.wait_ready(&mut stop).await {
-                    sub.quit().await;
-                    return;
-                }
-                for room in self.hub.rooms() {
-                    for scope in Scope::ALL {
-                        self.refresh(&room, scope).await;
-                    }
-                }
-            }
-            let mut closed = false;
-            loop {
-                tokio::select! {
-                    _ = stop.changed() => break,
-                    m = sub.recv() => {
-                        let text = match m {
-                            Received::Message(text) => text,
-                            // Changes may have been missed: wait for command pool, then re-read rooms.
-                            Received::Gap => {
-                                if !self.store.wait_ready(&mut stop).await {
-                                    break;
-                                }
-                                for room in self.hub.rooms() {
-                                    for scope in Scope::ALL {
-                                        self.refresh(&room, scope).await;
+    /// Pub/sub ingestion is decoupled from Valkey refreshes via a coalescing dirty set so
+    /// `sub.rx` is always drained without lagging under bursts or reconnect gaps.
+    pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, stop: watch::Receiver<bool>) {
+        let dirty: Arc<Mutex<HashSet<(Room, Scope)>>> = Arc::default();
+        let gap = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(Notify::new());
+
+        let reader =
+            {
+                let this = Arc::clone(&self);
+                let cfg = Arc::clone(&cfg);
+                let mut stop = stop.clone();
+                let dirty = Arc::clone(&dirty);
+                let gap = Arc::clone(&gap);
+                let done = Arc::clone(&done);
+                let notify = Arc::clone(&notify);
+                async move {
+                    let channel = this.channel();
+                    let mut retry_delay = Duration::from_millis(250);
+                    let mut reopened = false;
+                    loop {
+                        let mut sub =
+                            match Listener::open(&cfg.valkey, "locks", channel.clone(), &mut stop)
+                                .await
+                            {
+                                ListenerOpen::Connected(sub) => sub,
+                                ListenerOpen::Stopped | ListenerOpen::NoPerm => break,
+                            };
+                        let connected_at = std::time::Instant::now();
+                        if reopened {
+                            metrics::counter!("rt_pubsub_reconnects_total", "listener" => "locks")
+                                .increment(1);
+                            gap.store(true, Ordering::Release);
+                            notify.notify_one();
+                        }
+                        let mut closed = false;
+                        loop {
+                            let text = tokio::select! {
+                                _ = stop.changed() => break,
+                                m = sub.recv() => match m {
+                                    Received::Message(text) => text,
+                                    Received::Gap => {
+                                        gap.store(true, Ordering::Release);
+                                        notify.notify_one();
+                                        continue;
                                     }
-                                }
+                                    Received::Closed => {
+                                        closed = true;
+                                        break;
+                                    }
+                                },
+                            };
+                            let Ok(c) = serde_json::from_str::<Changed>(&text) else {
+                                continue;
+                            };
+                            if c.from == this.instance {
                                 continue;
                             }
-                            Received::Closed => {
-                                closed = true;
-                                break;
+                            let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes)
+                            else {
+                                continue;
+                            };
+                            if this.hub.has_room(&room) {
+                                debug!(%room, "locks: remote change");
+                                dirty
+                                    .lock()
+                                    .expect("locks dirty poisoned")
+                                    .insert((room, c.scope));
+                                notify.notify_one();
                             }
-                        };
-                        let Ok(c) = serde_json::from_str::<Changed>(&text) else { continue };
-                        if c.from == self.instance {
-                            continue;
                         }
-                        let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes) else { continue };
-                        if self.hub.has_room(&room) {
-                            debug!(%room, "locks: remote change");
-                            self.refresh(&room, c.scope).await;
+                        sub.quit().await;
+                        if !closed || *stop.borrow() {
+                            break;
                         }
+                        reopened = true;
+                        if connected_at.elapsed() >= Duration::from_secs(5) {
+                            retry_delay = Duration::from_millis(250);
+                        }
+                        warn!(
+                            retry_in_ms = retry_delay.as_millis() as u64,
+                            "locks listener closed, reconnecting"
+                        );
+                        tokio::select! {
+                            _ = stop.changed() => break,
+                            _ = tokio::time::sleep(retry_delay) => {}
+                        }
+                        retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
+                    }
+                    done.store(true, Ordering::Release);
+                    notify.notify_one();
+                }
+            };
+
+        let worker = {
+            let this = Arc::clone(&self);
+            let mut stop = stop;
+            async move {
+                loop {
+                    if *stop.borrow() {
+                        return;
+                    }
+                    let had_gap = gap.swap(false, Ordering::AcqRel);
+                    if had_gap {
+                        if !this.store.wait_ready(&mut stop).await {
+                            return;
+                        }
+                        let mut d = dirty.lock().expect("locks dirty poisoned");
+                        for room in this.hub.rooms() {
+                            for scope in Scope::ALL {
+                                d.insert((room.clone(), scope));
+                            }
+                        }
+                    }
+                    let batch: Vec<(Room, Scope)> = {
+                        let mut d = dirty.lock().expect("locks dirty poisoned");
+                        d.drain().collect()
+                    };
+                    if !batch.is_empty() {
+                        tokio::select! {
+                            _ = stop.changed() => return,
+                            _ = futures_util::stream::iter(batch)
+                                .for_each_concurrent(16, |(room, scope)| {
+                                    let this = Arc::clone(&this);
+                                    async move { this.refresh(&room, scope).await }
+                                }) => {}
+                        }
+                        continue;
+                    }
+                    if done.load(Ordering::Acquire) || *stop.borrow() {
+                        return;
+                    }
+                    tokio::select! {
+                        _ = stop.changed() => return,
+                        _ = notify.notified() => {}
                     }
                 }
             }
-            sub.quit().await;
-            if !closed || *stop.borrow() {
-                return;
-            }
-            reopened = true;
-            if connected_at.elapsed() >= Duration::from_secs(5) {
-                retry_delay = Duration::from_millis(250);
-            }
-            warn!(
-                retry_in_ms = retry_delay.as_millis() as u64,
-                "locks listener closed, reconnecting"
-            );
-            tokio::select! {
-                _ = stop.changed() => return,
-                _ = tokio::time::sleep(retry_delay) => {}
-            }
-            retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
-        }
+        };
+
+        tokio::join!(reader, worker);
     }
 }
 

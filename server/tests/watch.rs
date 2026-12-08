@@ -382,3 +382,72 @@ async fn regrant_blocks_presence_even_when_connection_also_watches_same_room() {
 
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn watch_many_charges_proportional_rate_limit_tokens() {
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.limits.messages_per_second = 1;
+    cfg.limits.burst = 10;
+    cfg.limits.max_violations = 2;
+    let (srv, addr) = start(cfg).await;
+    let alice = session(&vk, 30, "Alice").await;
+
+    let mut batch_a = Vec::new();
+    let mut batch_b = Vec::new();
+    for i in 1..=50 {
+        let r = format!("Ticket:{i}");
+        grant(&vk, &alice, &r, &[("read", "1")]).await;
+        batch_a.push(r);
+    }
+    for i in 51..=100 {
+        let r = format!("Ticket:{i}");
+        grant(&vk, &alice, &r, &[("read", "1")]).await;
+        batch_b.push(r);
+    }
+
+    let mut ws = connect(addr, Some(ORIGIN), Some(&alice)).await.unwrap();
+    recv(&mut ws).await;
+
+    // First 50-room watch costs 5 tokens (1 + 4 extra): succeeds cleanly on burst=10.
+    send(&mut ws, json!({"v":1,"id":1,"t":"watch","rooms":batch_a})).await;
+    let w1 = recv_matching(&mut ws, Duration::from_secs(3), |m| m["id"] == 1)
+        .await
+        .expect("first 50-room watch must succeed");
+    assert_eq!(w1["t"], "watching");
+
+    // Repeatedly resending the IDENTICAL 50-room watch also hits store.readable() on all 50 rooms
+    // and must drain proportional tokens rather than bypassing rate limits for 1 token.
+    for id in 2..=6 {
+        send(&mut ws, json!({"v":1,"id":id,"t":"watch","rooms":batch_a})).await;
+    }
+    let rl_same = recv_matching(&mut ws, Duration::from_secs(3), |m| {
+        m["t"] == "error" && m["code"] == "rate_limited"
+    })
+    .await;
+    assert!(
+        rl_same.is_some(),
+        "repeated identical 50-room watch frames must trigger proportional rate_limited"
+    );
+
+    // Separate user swapping 50 new rooms also triggers proportional rate_limited.
+    let bob = session(&vk, 31, "Bob").await;
+    for r in batch_a.iter().chain(batch_b.iter()) {
+        grant(&vk, &bob, r, &[("read", "1")]).await;
+    }
+    let mut ws2 = connect(addr, Some(ORIGIN), Some(&bob)).await.unwrap();
+    recv(&mut ws2).await;
+    for id in 1..=6 {
+        let rooms = if id % 2 == 0 { &batch_b } else { &batch_a };
+        send(&mut ws2, json!({"v":1,"id":id,"t":"watch","rooms":rooms})).await;
+    }
+    let rl_swap = recv_matching(&mut ws2, Duration::from_secs(3), |m| {
+        m["t"] == "error" && m["code"] == "rate_limited"
+    })
+    .await;
+    assert!(
+        rl_swap.is_some(),
+        "repeated 50-room watch swaps must trigger proportional rate_limited"
+    );
+    srv.stop().await.unwrap();
+}

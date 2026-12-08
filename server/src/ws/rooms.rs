@@ -33,13 +33,14 @@ impl Connection {
         // published while `read_grant` is in flight queues on `ev_tx` instead of slipping past.
         self.app
             .hub
-            .join_pending(&r, self.reg.id, self.ev_tx.clone());
+            .join_pending(&r, self.reg.id, self.ev_tx.clone(), self.out.anon_view());
         let grant = match self.read_grant(&r).await {
             Ok(Some(g)) => g,
             Ok(None) => {
                 self.app.hub.leave(&r, self.reg.id);
                 if !self.app.hub.has_room(&r) {
                     self.app.locks.forget(&r);
+                    self.app.drafts.forget_room(&r);
                 }
                 info!(conn = %self.reg.id, uid = self.session.uid, room = %r, "subscription refused: no grant");
                 return self.error(ErrorCode::Forbidden, "no grant for this room", id);
@@ -48,6 +49,7 @@ impl Connection {
                 self.app.hub.leave(&r, self.reg.id);
                 if !self.app.hub.has_room(&r) {
                     self.app.locks.forget(&r);
+                    self.app.drafts.forget_room(&r);
                 }
                 warn!(error = %e, "valkey error while reading grant");
                 return self.unavailable(id);
@@ -84,7 +86,7 @@ impl Connection {
             }
         }
         // Shared drafts in progress (or left), for those who may follow them.
-        for (kind, msg) in self.app.drafts.infos(&r).await {
+        for (kind, msg) in self.app.drafts.infos(&r, self.out.is_anon_view()).await {
             if kind.allows(&grant) {
                 self.out.send(&msg, None)?;
             }
@@ -106,7 +108,7 @@ impl Connection {
                 self.out.set_anon_view(fresh.anon_view);
                 self.session = fresh;
                 if anon_changed {
-                    let updates: Vec<(Room, u64, Option<String>, u8)> = self
+                    let updates: Vec<(Room, crate::presence::Entry)> = self
                         .rooms
                         .iter()
                         .map(|(r, j)| {
@@ -115,13 +117,13 @@ impl Connection {
                             } else {
                                 drafts::allowed_kinds_mask(&j.grant)
                             };
-                            (r.clone(), j.since, j.composing.clone(), mask)
+                            (
+                                r.clone(),
+                                self.entry(j.since, j.composing.clone(), Some(mask)),
+                            )
                         })
                         .collect();
-                    for (r, since, composing, mask) in updates {
-                        let entry = self.entry(since, composing, Some(mask));
-                        self.app.presence.update(&r, self.reg.id, entry).await;
-                    }
+                    self.app.presence.update_many(updates, self.reg.id).await;
                 }
                 Ok(true)
             }
@@ -160,7 +162,7 @@ impl Connection {
                             self.out.send(&msg, None)?;
                         }
                     }
-                    for (kind, msg) in self.app.drafts.infos(&r).await {
+                    for (kind, msg) in self.app.drafts.infos(&r, self.out.is_anon_view()).await {
                         if kind.allows(&g) {
                             self.out.send(&msg, None)?;
                         }
@@ -203,6 +205,7 @@ impl Connection {
         }
         if !self.app.hub.has_room(r) {
             self.app.locks.forget(r);
+            self.app.drafts.forget_room(r);
         }
         self.app.presence.leave(r, self.reg.id).await;
         // After presence: our drafts are then seen as left, ready to be taken over.
@@ -230,14 +233,18 @@ impl Connection {
                 wanted.push(r);
             }
         }
-        metrics::counter!("rt_watch_total").increment(1);
-        // Register provisional hub watchers BEFORE reading grants so any `regrant` published
-        // while `readable()` is in flight queues `WatchRegrant` on `ev_tx` instead of missing us.
+        let extra = (wanted.len().div_ceil(10)).saturating_sub(1) as u32;
+        if let Some(flow) = self.charge_extra_tokens(extra, id) {
+            return flow;
+        }
         let provisional: Vec<Room> = wanted
             .iter()
             .filter(|r| !self.watched.contains(*r))
             .cloned()
             .collect();
+        metrics::counter!("rt_watch_total").increment(1);
+        // Register provisional hub watchers BEFORE reading grants so any `regrant` published
+        // while `readable()` is in flight queues `WatchRegrant` on `ev_tx` instead of missing us.
         for r in &provisional {
             self.app.hub.watch(r, self.reg.id, self.ev_tx.clone());
         }
@@ -269,12 +276,10 @@ impl Connection {
         let mut list: Vec<String> = self.watched.iter().map(Room::to_string).collect();
         list.sort();
         self.out.send(&ServerMsg::Watching { rooms: list }, id)?;
-        for r in added {
-            self.app
-                .presence
-                .watch(&r, self.reg.id, self.out.sender(), self.out.anon_view())
-                .await;
-        }
+        self.app
+            .presence
+            .watch_many(&added, self.reg.id, self.out.sender(), self.out.anon_view())
+            .await;
         Ok(())
     }
 
@@ -421,16 +426,19 @@ impl Connection {
         for room in rooms {
             match self.read_grant(&room).await {
                 Ok(Some(g)) => {
+                    let new_mask = drafts::allowed_kinds_mask(&g);
                     let mut presence_update = None;
                     if let Some(j) = self.rooms.get_mut(&room) {
+                        let old_mask = drafts::allowed_kinds_mask(&j.grant);
                         j.grant = g.clone();
-                        presence_update = Some((j.since, j.composing.clone()));
+                        if new_mask != old_mask {
+                            presence_update = Some((j.since, j.composing.clone()));
+                        }
                     }
                     self.app.hub.update_grant(&room, self.reg.id, g.clone());
                     self.app.drafts.refresh_grant(&room, self.reg.id, &g);
                     if let Some((since, composing)) = presence_update {
-                        let entry =
-                            self.entry(since, composing, Some(drafts::allowed_kinds_mask(&g)));
+                        let entry = self.entry(since, composing, Some(new_mask));
                         self.app.presence.update(&room, self.reg.id, entry).await;
                     }
                 }

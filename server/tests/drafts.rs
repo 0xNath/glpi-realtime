@@ -1359,3 +1359,183 @@ async fn pre_draft_image_put_purges_orphaned_images_and_respects_quota() {
     }
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn draft_updates_refresh_attached_image_ttls() {
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.drafts.ttl_secs = 3600;
+    let (srv, addr) = start(cfg).await;
+    let alice = session(&vk, 97, "Alice").await;
+    grant(&vk, &alice, "Ticket:91", TECH).await;
+
+    let mut a = member(addr, &alice, "Ticket:91").await;
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let img_id = "1111222233334444";
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 1, "t": "draft_image_put",
+            "room": "Ticket:91", "kind": "followup", "draft_id": "default",
+            "image_id": img_id, "mime": "image/png", "data": png_b64
+        }),
+    )
+    .await;
+    let ok = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 1)
+        .await
+        .unwrap();
+    assert_eq!(ok["t"], "draft_image_ok");
+
+    send(
+        &mut a,
+        json!({"v":1,"id":2,"t":"draft","room":"Ticket:91","kind":"followup","html":"<p>first</p>"}),
+    )
+    .await;
+    let info1 = next_t(&mut a, "draft_info").await.unwrap();
+    let rev1 = info1["rev"].as_u64().unwrap();
+
+    // Simulate time passing near image expiry.
+    let img_key = format!("rt:di:Ticket:91:followup:default:{img_id}");
+    let idx_key = "rt:dil:Ticket:91:followup:default";
+    let _: bool = vk.client.expire(&img_key, 10, None).await.unwrap();
+    let _: Vec<i64> = vk.client.hexpire(idx_key, 10, None, img_id).await.unwrap();
+
+    // A subsequent draft patch must refresh BOTH the image key TTL and its index field TTL.
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 3, "t": "draft_patch",
+            "room": "Ticket:91", "kind": "followup",
+            "base_rev": rev1, "prefix": 3, "suffix": 4, "insert": "second"
+        }),
+    )
+    .await;
+    recv_matching(&mut a, Duration::from_secs(3), |m| {
+        m["t"] == "draft_info" && m["rev"].as_u64() == Some(rev1 + 1)
+    })
+    .await
+    .unwrap();
+
+    let refreshed_ttl: i64 = vk.client.ttl(&img_key).await.unwrap();
+    assert!(
+        refreshed_ttl > 100,
+        "draft update must refresh attached image TTL, got {refreshed_ttl}"
+    );
+    let idx_ttls: Vec<i64> = vk
+        .client
+        .custom(fred::cmd!("HTTL"), vec![idx_key, "FIELDS", "1", img_id])
+        .await
+        .unwrap();
+    assert!(
+        idx_ttls[0] > 100,
+        "draft update must refresh image index field TTL, got {idx_ttls:?}"
+    );
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn activity_toggle_by_writer_sends_draft_info_without_resending_draft_html() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 98, "Alice").await;
+    let bob = session(&vk, 99, "Bob").await;
+    grant(&vk, &alice, "Ticket:92", TECH).await;
+    grant(&vk, &bob, "Ticket:92", TECH).await;
+
+    let mut a = member(addr, &alice, "Ticket:92").await;
+    let mut b = member(addr, &bob, "Ticket:92").await;
+
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft","room":"Ticket:92","kind":"followup","html":"<p>large html</p>"}),
+    )
+    .await;
+    next_t(&mut b, "draft_info").await.unwrap();
+
+    // Bob actively watches the draft.
+    send(
+        &mut b,
+        json!({"v":1,"t":"draft_watch","room":"Ticket:92","kind":"followup","on":true}),
+    )
+    .await;
+    let initial = next_t(&mut b, "draft").await.unwrap();
+    assert_eq!(initial["draft"]["html"], "<p>large html</p>");
+
+    // Alice switches tabs (activity=false): Bob must receive `draft_info` with `away: true`,
+    // and must NOT receive a redundant full `draft` HTML frame.
+    send(&mut a, json!({"v":1,"t":"activity","active":false})).await;
+    let mut saw_away_info = false;
+    let mut saw_redundant_draft = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        let Some(m) = recv_within(&mut b, Duration::from_millis(250)).await else {
+            if saw_away_info {
+                break;
+            }
+            continue;
+        };
+        if m["t"] == "draft_info" && m["away"] == true {
+            saw_away_info = true;
+        }
+        if m["t"] == "draft" {
+            saw_redundant_draft = true;
+        }
+    }
+    assert!(saw_away_info, "bob must see away: true in draft_info");
+    assert!(
+        !saw_redundant_draft,
+        "activity toggle must not re-broadcast full Draft HTML to watchers"
+    );
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn deliver_draft_bus_message_ignores_stale_ownership() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 100, "Alice").await;
+    let bob = session(&vk, 101, "Bob").await;
+    grant(&vk, &alice, "Ticket:93", TECH).await;
+    grant(&vk, &bob, "Ticket:93", TECH).await;
+
+    let mut a = member(addr, &alice, "Ticket:93").await;
+    let mut b = connect(addr, Some(ORIGIN), Some(&bob)).await.unwrap();
+    let b_hello = recv(&mut b).await;
+    let b_conn = b_hello["conn"].as_str().unwrap().to_string();
+    send(&mut b, json!({"v":1,"t":"sub","room":"Ticket:93"})).await;
+    next_t(&mut b, "subscribed").await.unwrap();
+
+    // Alice owns the draft (NOT Bob).
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft","room":"Ticket:93","kind":"followup","html":"<p>alice owns</p>"}),
+    )
+    .await;
+    next_t(&mut b, "draft_info").await.unwrap();
+
+    // A stale DeliverDraft bus message targeting Bob arrives after ownership belongs to Alice.
+    let _: i64 = vk
+        .client
+        .publish(
+            "rt:dc",
+            json!({
+                "op": "deliver_draft",
+                "room": "Ticket:93",
+                "kind": "followup",
+                "draft_id": "default",
+                "to_conn": b_conn,
+                "from": "other-instance"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+
+    // Bob must NOT receive a `draft` handoff frame for Alice's draft.
+    let spurious = recv_matching(&mut b, Duration::from_millis(400), |m| m["t"] == "draft").await;
+    assert!(
+        spurious.is_none(),
+        "stale DeliverDraft must not deliver another writer's draft: {spurious:?}"
+    );
+    srv.stop().await.unwrap();
+}

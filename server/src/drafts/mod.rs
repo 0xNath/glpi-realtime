@@ -28,11 +28,13 @@ pub use images::{
 };
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fred::prelude::*;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -179,6 +181,15 @@ pub struct Draft {
     pub handoff_open: bool,
 }
 
+impl Draft {
+    /// Returns a view of this draft with `writer.anon` stripped (and applied when `anon_view` is true).
+    pub fn for_view(&self, anon_view: bool) -> Self {
+        let mut out = self.clone();
+        out.writer = out.writer.for_view(anon_view);
+        out
+    }
+}
+
 /// Who asked the active writer of a draft for the hand.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DraftRequester {
@@ -197,6 +208,8 @@ enum BusMsg {
         kind: Kind,
         draft_id: String,
         from: String,
+        #[serde(default)]
+        info_only: bool,
     },
     Request {
         room: String,
@@ -218,10 +231,17 @@ enum BusMsg {
 struct Watcher {
     tx: mpsc::Sender<Delivery>,
     grant: Grant,
+    anon_view: Arc<AtomicBool>,
 }
 
 type DraftSlot = (Kind, String);
 type RoomWatchers = HashMap<DraftSlot, HashMap<Uuid, Watcher>>;
+type DirtySlots = HashMap<(Room, Kind, String), bool>;
+type PendingDeliveries = HashMap<(Room, Kind, String), Uuid>;
+
+/// Upper bound on coalesced dirty slots/deliveries before collapsing into a full room gap resync.
+const MAX_PENDING_DIRTY_SLOTS: usize = 16_384;
+const MAX_PENDING_DELIVERIES: usize = 4_096;
 
 pub struct Drafts {
     store: Store,
@@ -233,6 +253,9 @@ pub struct Drafts {
     /// Local connections that have written, taken, or received a targeted handoff of a draft
     /// in each room; lets pure readers skip Valkey `writer_left` scans on tab switch / leave.
     local_writers: Mutex<HashMap<Room, HashSet<String>>>,
+    /// Last-announced active draft slots per local room so `Received::Gap` clears banners for
+    /// drafts that ended during a pub/sub gap even when nobody was actively watching them.
+    known_slots: Mutex<HashMap<Room, HashSet<DraftSlot>>>,
 }
 
 /// Applies an incremental UTF-8 prefix/suffix patch to `old`, enforcing UTF-8 character
@@ -289,7 +312,29 @@ impl Drafts {
             ttl_secs: ttl_secs.max(60),
             watchers: Mutex::default(),
             local_writers: Mutex::default(),
+            known_slots: Mutex::default(),
         })
+    }
+
+    /// Forgets tracked active-slot metadata for a room that no longer has any local members.
+    pub fn forget_room(&self, room: &Room) {
+        self.known_slots
+            .lock()
+            .expect("drafts poisoned")
+            .remove(room);
+    }
+
+    fn note_known_slot(&self, room: &Room, kind: Kind, draft_id: &str, active: bool) {
+        let mut known = self.known_slots.lock().expect("drafts poisoned");
+        let slot = (kind, draft_id.to_string());
+        if active && self.hub.has_room(room) {
+            known.entry(room.clone()).or_default().insert(slot);
+        } else if let Some(slots) = known.get_mut(room) {
+            slots.remove(&slot);
+            if slots.is_empty() {
+                known.remove(room);
+            }
+        }
     }
 
     fn mark_writer(&self, room: &Room, conn: &str) -> bool {
@@ -835,7 +880,17 @@ impl Drafts {
                     };
                     metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
                     self.unwatch(room, kind, draft_id, target_uuid);
-                    let msg = Arc::new(draft_msg(room, kind, draft_id, Some(&stored)));
+                    let target_anon = self
+                        .hub
+                        .room_member_anon_view(room, target_uuid)
+                        .unwrap_or(true);
+                    let msg = Arc::new(draft_msg_for_view(
+                        room,
+                        kind,
+                        draft_id,
+                        Some(&stored),
+                        target_anon,
+                    ));
                     // Mark before `send_to_room_conn` so a concurrent disconnect (`hub.leave`
                     // -> `writer_left` -> `take_local_writer`) cannot race ahead of `mark_writer`
                     // and leak a dead connection ID; roll back if delivery did not reach a local member.
@@ -877,6 +932,7 @@ impl Drafts {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn watch(
         &self,
         room: &Room,
@@ -885,6 +941,7 @@ impl Drafts {
         conn: Uuid,
         tx: mpsc::Sender<Delivery>,
         grant: Grant,
+        anon_view: Arc<AtomicBool>,
     ) {
         let mut w = self.watchers.lock().expect("drafts poisoned");
         let by_room = w.entry(room.clone()).or_default();
@@ -896,10 +953,14 @@ impl Drafts {
                 return;
             }
         }
-        by_room
-            .entry(slot)
-            .or_default()
-            .insert(conn, Watcher { tx, grant });
+        by_room.entry(slot).or_default().insert(
+            conn,
+            Watcher {
+                tx,
+                grant,
+                anon_view,
+            },
+        );
     }
 
     pub fn unwatch(&self, room: &Room, kind: Kind, draft_id: &str, conn: Uuid) {
@@ -971,12 +1032,28 @@ impl Drafts {
         draft_id: &str,
         preloaded: Option<Option<Draft>>,
     ) {
-        self.push_with(room, kind, draft_id, preloaded).await;
+        self.push_with(room, kind, draft_id, preloaded, false).await;
         self.publish(&BusMsg::Changed {
             room: room.to_string(),
             kind,
             draft_id: draft_id.to_string(),
             from: self.instance.clone(),
+            info_only: false,
+        })
+        .await;
+    }
+
+    /// Broadcasts only `DraftInfo` (e.g. `away` status change) locally and to peer instances,
+    /// without re-sending full 48 KiB `Draft` HTML to active watchers.
+    async fn changed_info_only(&self, room: &Room, kind: Kind, draft_id: &str, draft: Draft) {
+        self.push_with(room, kind, draft_id, Some(Some(draft)), true)
+            .await;
+        self.publish(&BusMsg::Changed {
+            room: room.to_string(),
+            kind,
+            draft_id: draft_id.to_string(),
+            from: self.instance.clone(),
+            info_only: true,
         })
         .await;
     }
@@ -984,7 +1061,7 @@ impl Drafts {
     /// Content to the local watchers allowed to see it; who writes to every member
     /// (connections filter it with their grant, see `ws::rooms`).
     async fn push(&self, room: &Room, kind: Kind, draft_id: &str) {
-        self.push_with(room, kind, draft_id, None).await;
+        self.push_with(room, kind, draft_id, None, false).await;
     }
 
     async fn push_with(
@@ -993,6 +1070,7 @@ impl Drafts {
         kind: Kind,
         draft_id: &str,
         preloaded: Option<Option<Draft>>,
+        info_only: bool,
     ) {
         let draft = match preloaded {
             Some(d) => d,
@@ -1001,54 +1079,88 @@ impl Drafts {
                 Err(_) => return,
             },
         };
-        let watchers: Vec<(Uuid, mpsc::Sender<Delivery>, bool)> = {
-            let mut w = self.watchers.lock().expect("drafts poisoned");
-            let slot = (kind, draft_id.to_string());
-            let list = w
-                .get(room)
-                .and_then(|by_room| by_room.get(&slot))
-                .map(|m| {
-                    m.iter()
-                        .map(|(id, w)| (*id, w.tx.clone(), kind.allows(&w.grant)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if draft.is_none()
-                && let Some(by_room) = w.get_mut(room)
-            {
-                by_room.remove(&slot);
-                if by_room.is_empty() {
-                    w.remove(room);
-                }
-            }
-            list
-        };
-        if !watchers.is_empty() {
-            let content = Arc::new(draft_msg(room, kind, draft_id, draft.as_ref()));
-            for (id, tx, ok) in watchers {
-                if ok
-                    && let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(
-                        Delivery::DraftFrame(room.clone(), Arc::clone(&content), kind),
-                    )
+        if !info_only || draft.is_none() {
+            let watchers: Vec<(Uuid, mpsc::Sender<Delivery>, bool, bool)> = {
+                let mut w = self.watchers.lock().expect("drafts poisoned");
+                let slot = (kind, draft_id.to_string());
+                let list = w
+                    .get(room)
+                    .and_then(|by_room| by_room.get(&slot))
+                    .map(|m| {
+                        m.iter()
+                            .map(|(id, w)| {
+                                (
+                                    *id,
+                                    w.tx.clone(),
+                                    kind.allows(&w.grant),
+                                    w.anon_view.load(Ordering::Acquire),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if draft.is_none()
+                    && let Some(by_room) = w.get_mut(room)
                 {
-                    self.hub.close_slow(id);
+                    by_room.remove(&slot);
+                    if by_room.is_empty() {
+                        w.remove(room);
+                    }
+                }
+                list
+            };
+            if !watchers.is_empty() {
+                let mut plain: Option<Arc<String>> = None;
+                let mut anon: Option<Arc<String>> = None;
+                for (id, tx, ok, is_anon) in watchers {
+                    if !ok {
+                        continue;
+                    }
+                    let content = if is_anon {
+                        Arc::clone(anon.get_or_insert_with(|| {
+                            Arc::new(draft_msg_for_view(
+                                room,
+                                kind,
+                                draft_id,
+                                draft.as_ref(),
+                                true,
+                            ))
+                        }))
+                    } else {
+                        Arc::clone(plain.get_or_insert_with(|| {
+                            Arc::new(draft_msg_for_view(
+                                room,
+                                kind,
+                                draft_id,
+                                draft.as_ref(),
+                                false,
+                            ))
+                        }))
+                    };
+                    if let Err(mpsc::error::TrySendError::Full(_)) =
+                        tx.try_send(Delivery::DraftFrame(room.clone(), content, kind))
+                    {
+                        self.hub.close_slow(id);
+                    }
                 }
             }
         }
+        self.note_known_slot(room, kind, draft_id, draft.is_some());
         let away = match &draft {
             Some(d) => d.handoff_open || self.writer_away(room, &d.writer.conn).await,
             None => false,
         };
-        self.hub.broadcast_info(
-            room,
-            &info(room, kind, draft_id, draft.as_ref(), away),
-            kind,
-        );
+        self.hub.broadcast_info(room, kind, |anon_view| {
+            protocol::encode(
+                &info_for_view(room, kind, draft_id, draft.as_ref(), away, anon_view),
+                None,
+            )
+        });
     }
 
     /// What a member sees after subscribing: who writes each active draft (no content).
     /// Reads room presence at most once across all active drafts.
-    pub async fn infos(&self, room: &Room) -> Vec<(Kind, ServerMsg)> {
+    pub async fn infos(&self, room: &Room, anon_view: bool) -> Vec<(Kind, ServerMsg)> {
         let mut out = vec![];
         let Ok(keys) = self.list_keys(room).await else {
             return out;
@@ -1056,6 +1168,7 @@ impl Drafts {
         let mut presence: Option<Result<HashMap<String, String>, ()>> = None;
         for (kind, draft_id) in keys {
             if let Ok(Some(d)) = self.get(room, kind, &draft_id).await {
+                self.note_known_slot(room, kind, &draft_id, true);
                 let away = if d.handoff_open {
                     true
                 } else {
@@ -1072,31 +1185,30 @@ impl Drafts {
                         Err(()) => false,
                     }
                 };
-                out.push((kind, info(room, kind, &draft_id, Some(&d), away)));
+                out.push((
+                    kind,
+                    info_for_view(room, kind, &draft_id, Some(&d), away, anon_view),
+                ));
             }
         }
         out
     }
 
-    /// The content for one connection that just joined, paired with whether the draft exists.
-    pub async fn content(
-        &self,
+    /// Encodes a `ServerMsg::Draft` frame for a specific visibility class (`plain` vs `anon_view`).
+    pub fn encode_draft(
         room: &Room,
         kind: Kind,
         draft_id: &str,
-        grant: &Grant,
-    ) -> Option<(String, bool)> {
-        if !kind.allows(grant) {
-            return None;
-        }
-        let d = self.get(room, kind, draft_id).await.ok()?;
-        let exists = d.is_some();
-        Some((draft_msg(room, kind, draft_id, d.as_ref()), exists))
+        draft: Option<&Draft>,
+        anon_view: bool,
+    ) -> String {
+        draft_msg_for_view(room, kind, draft_id, draft, anon_view)
     }
 
     /// The writer's connection changed activity or left the room: members are told whether
-    /// the draft can be taken over. Skips Valkey entirely for connections that never owned a
-    /// draft in `room`. Pass `leaving = true` when the connection leaves/disconnects.
+    /// the draft can be taken over (`DraftInfo` only; never re-sends 48 KiB `Draft` HTML).
+    /// Skips Valkey entirely for connections that never owned a draft in `room`.
+    /// Pass `leaving = true` when the connection leaves/disconnects.
     pub async fn writer_left(&self, room: &Room, conn: &str, leaving: bool) {
         let was_writer = if leaving {
             self.take_local_writer(room, conn)
@@ -1113,175 +1225,389 @@ impl Drafts {
             if let Ok(Some(d)) = self.get(room, kind, &draft_id).await
                 && d.writer.conn == conn
             {
-                self.changed_with(room, kind, &draft_id, Some(Some(d)))
-                    .await;
+                self.changed_info_only(room, kind, &draft_id, d).await;
             }
         }
     }
 
-    async fn resync_all_rooms(&self) {
-        for room in self.hub.rooms() {
-            let mut keys: HashSet<(Kind, String)> = self
-                .list_keys(&room)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .collect();
-            {
-                let w = self.watchers.lock().expect("drafts poisoned");
-                if let Some(by_room) = w.get(&room) {
-                    for (k, id) in by_room.keys() {
-                        keys.insert((*k, id.clone()));
+    async fn resync_all_rooms(self: &Arc<Self>, stop: &mut watch::Receiver<bool>) -> bool {
+        if *stop.borrow() {
+            return false;
+        }
+        let active_rooms = self.hub.rooms();
+        // Prune stale known_slots for rooms that no longer have local members.
+        {
+            let active_set: HashSet<&Room> = active_rooms.iter().collect();
+            self.known_slots
+                .lock()
+                .expect("drafts poisoned")
+                .retain(|r, _| active_set.contains(r));
+        }
+        tokio::select! {
+            _ = stop.changed() => return false,
+            _ = futures_util::stream::iter(active_rooms)
+                .for_each_concurrent(16, |room| {
+                    let this = Arc::clone(self);
+                    async move {
+                        let mut keys: HashSet<DraftSlot> = this
+                            .list_keys(&room)
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .collect();
+                        {
+                            let w = this.watchers.lock().expect("drafts poisoned");
+                            if let Some(by_room) = w.get(&room) {
+                                for (k, id) in by_room.keys() {
+                                    keys.insert((*k, id.clone()));
+                                }
+                            }
+                        }
+                        {
+                            let known = this.known_slots.lock().expect("drafts poisoned");
+                            if let Some(slots) = known.get(&room) {
+                                for (k, id) in slots {
+                                    keys.insert((*k, id.clone()));
+                                }
+                            }
+                        }
+                        for (kind, draft_id) in keys {
+                            this.push(&room, kind, &draft_id).await;
+                        }
                     }
+                }) => {}
+        }
+        !*stop.borrow()
+    }
+
+    async fn deliver_remote_handoff(
+        &self,
+        room: &Room,
+        kind: Kind,
+        draft_id: &str,
+        target_uuid: Uuid,
+        to_conn: &str,
+    ) {
+        if let Some(grant) = self.hub.room_member_grant(room, target_uuid)
+            && kind.allows(&grant)
+            && let Ok(Some(d)) = self.get(room, kind, draft_id).await
+            && d.writer.conn == to_conn
+        {
+            self.unwatch(room, kind, draft_id, target_uuid);
+            let target_anon = self
+                .hub
+                .room_member_anon_view(room, target_uuid)
+                .unwrap_or(true);
+            let frame = Arc::new(draft_msg_for_view(
+                room,
+                kind,
+                draft_id,
+                Some(&d),
+                target_anon,
+            ));
+            // Mark before `send_to_room_conn` so a concurrent disconnect cannot
+            // bypass `take_local_writer` and leak a dead connection ID.
+            let inserted = self.mark_writer(room, to_conn);
+            let sent = self.hub.send_to_room_conn(
+                room,
+                target_uuid,
+                Delivery::DraftFrame(room.clone(), frame, kind),
+            );
+            if !sent {
+                if inserted {
+                    self.take_local_writer(room, to_conn);
                 }
-            }
-            for (kind, draft_id) in keys {
-                self.push(&room, kind, &draft_id).await;
+                // Target left concurrently before delivery: push so
+                // remaining members see `away: true`.
+                self.push(room, kind, draft_id).await;
             }
         }
     }
 
-    pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
-        let channel = self.channel();
-        let mut retry_delay = std::time::Duration::from_millis(250);
-        let mut reopened = false;
-        loop {
-            let mut sub =
-                match Listener::open(&cfg.valkey, "drafts", channel.clone(), &mut stop).await {
-                    ListenerOpen::Connected(sub) => sub,
-                    ListenerOpen::Stopped | ListenerOpen::NoPerm => return,
-                };
-            let connected_at = std::time::Instant::now();
-            if reopened {
-                metrics::counter!("rt_pubsub_reconnects_total", "listener" => "drafts")
-                    .increment(1);
-                if !self.store.wait_ready(&mut stop).await {
-                    sub.quit().await;
-                    return;
-                }
-                self.resync_all_rooms().await;
-            }
-            let mut closed = false;
-            loop {
-                tokio::select! {
-                    _ = stop.changed() => break,
-                    m = sub.recv() => {
-                        let text = match m {
-                            Received::Message(text) => text,
-                            // Changes may have been missed: wait for command pool, then re-read drafts.
-                            Received::Gap => {
-                                if !self.store.wait_ready(&mut stop).await {
+    /// Reacts to cross-instance draft updates, hand requests, and targeted handoffs.
+    /// Decouples pub/sub ingestion from Valkey reads via a coalescing dirty-slot map so
+    /// `sub.rx` never lags behind during bursts or reconnect gaps.
+    pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, stop: watch::Receiver<bool>) {
+        // Maps `(room, kind, draft_id)` -> `send_content` (true if full Draft push needed).
+        let dirty_slots: Arc<Mutex<DirtySlots>> = Arc::default();
+        let deliveries: Arc<Mutex<PendingDeliveries>> = Arc::default();
+        let gap = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(Notify::new());
+
+        let reader = {
+            let this = Arc::clone(&self);
+            let cfg = Arc::clone(&cfg);
+            let mut stop = stop.clone();
+            let dirty_slots = Arc::clone(&dirty_slots);
+            let deliveries = Arc::clone(&deliveries);
+            let gap = Arc::clone(&gap);
+            let done = Arc::clone(&done);
+            let notify = Arc::clone(&notify);
+            async move {
+                let channel = this.channel();
+                let mut retry_delay = std::time::Duration::from_millis(250);
+                let mut reopened = false;
+                loop {
+                    let mut sub =
+                        match Listener::open(&cfg.valkey, "drafts", channel.clone(), &mut stop)
+                            .await
+                        {
+                            ListenerOpen::Connected(sub) => sub,
+                            ListenerOpen::Stopped | ListenerOpen::NoPerm => break,
+                        };
+                    let connected_at = std::time::Instant::now();
+                    if reopened {
+                        metrics::counter!("rt_pubsub_reconnects_total", "listener" => "drafts")
+                            .increment(1);
+                        gap.store(true, Ordering::Release);
+                        notify.notify_one();
+                    }
+                    let mut closed = false;
+                    loop {
+                        let text = tokio::select! {
+                            _ = stop.changed() => break,
+                            m = sub.recv() => match m {
+                                Received::Message(text) => text,
+                                Received::Gap => {
+                                    gap.store(true, Ordering::Release);
+                                    notify.notify_one();
+                                    continue;
+                                }
+                                Received::Closed => {
+                                    closed = true;
                                     break;
                                 }
-                                self.resync_all_rooms().await;
-                                continue;
-                            }
-                            Received::Closed => {
-                                closed = true;
-                                break;
-                            }
+                            },
                         };
-                    let Ok(msg) = serde_json::from_str::<BusMsg>(&text) else { continue };
-                    match msg {
-                        BusMsg::Changed { room, kind, draft_id, from } => {
-                            if from == self.instance {
-                                continue;
+                        let Ok(msg) = serde_json::from_str::<BusMsg>(&text) else {
+                            continue;
+                        };
+                        match msg {
+                            BusMsg::Changed {
+                                room,
+                                kind,
+                                draft_id,
+                                from,
+                                info_only,
+                            } => {
+                                if from == this.instance {
+                                    continue;
+                                }
+                                let Some(room) =
+                                    Room::parse(&room, &cfg.security.allowed_itemtypes)
+                                else {
+                                    continue;
+                                };
+                                if this.hub.has_room(&room) && valid_draft_id(&draft_id) {
+                                    debug!(%room, %draft_id, "drafts: remote change");
+                                    let mut map =
+                                        dirty_slots.lock().expect("drafts dirty poisoned");
+                                    let key = (room, kind, draft_id);
+                                    if map.len() >= MAX_PENDING_DIRTY_SLOTS
+                                        && !map.contains_key(&key)
+                                    {
+                                        map.clear();
+                                        gap.store(true, Ordering::Release);
+                                    } else {
+                                        let send_content = map.entry(key).or_insert(false);
+                                        *send_content |= !info_only;
+                                    }
+                                    notify.notify_one();
+                                }
                             }
-                            let Some(room) = Room::parse(&room, &cfg.security.allowed_itemtypes) else { continue };
-                            if self.hub.has_room(&room) && valid_draft_id(&draft_id) {
-                                debug!(%room, %draft_id, "drafts: remote change");
-                                self.push(&room, kind, &draft_id).await;
-                            }
-                        }
-                        BusMsg::Request { room, kind, draft_id, to_conn, by, from } => {
-                            if from == self.instance {
-                                continue;
-                            }
-                            let Some(room) = Room::parse(&room, &cfg.security.allowed_itemtypes) else { continue };
-                            let Ok(target_uuid) = Uuid::parse_str(&to_conn) else { continue };
-                            if !valid_draft_id(&draft_id) {
-                                continue;
-                            }
-                            let frame = Arc::new(protocol::encode(
-                                &ServerMsg::DraftRequest {
-                                    room: room.to_string(),
-                                    kind,
-                                    draft_id,
-                                    by,
-                                },
-                                None,
-                            ));
-                            self.hub.send_to_room_conn(
-                                &room,
-                                target_uuid,
-                                Delivery::DraftFrame(room.clone(), frame, kind),
-                            );
-                        }
-                        BusMsg::DeliverDraft { room, kind, draft_id, to_conn, from } => {
-                            if from == self.instance {
-                                continue;
-                            }
-                            let Some(room) = Room::parse(&room, &cfg.security.allowed_itemtypes) else { continue };
-                            let Ok(target_uuid) = Uuid::parse_str(&to_conn) else { continue };
-                            if !valid_draft_id(&draft_id) {
-                                continue;
-                            }
-                            if let Some(grant) = self.hub.room_member_grant(&room, target_uuid)
-                                && kind.allows(&grant)
-                                && let Ok(Some(d)) = self.get(&room, kind, &draft_id).await
-                            {
-                                self.unwatch(&room, kind, &draft_id, target_uuid);
-                                let frame = Arc::new(draft_msg(&room, kind, &draft_id, Some(&d)));
-                                // Mark before `send_to_room_conn` so a concurrent disconnect cannot
-                                // bypass `take_local_writer` and leak a dead connection ID.
-                                let inserted = self.mark_writer(&room, &to_conn);
-                                let sent = self.hub.send_to_room_conn(
+                            BusMsg::Request {
+                                room,
+                                kind,
+                                draft_id,
+                                to_conn,
+                                by,
+                                from,
+                            } => {
+                                if from == this.instance {
+                                    continue;
+                                }
+                                let Some(room) =
+                                    Room::parse(&room, &cfg.security.allowed_itemtypes)
+                                else {
+                                    continue;
+                                };
+                                let Ok(target_uuid) = Uuid::parse_str(&to_conn) else {
+                                    continue;
+                                };
+                                if !valid_draft_id(&draft_id) {
+                                    continue;
+                                }
+                                let frame = Arc::new(protocol::encode(
+                                    &ServerMsg::DraftRequest {
+                                        room: room.to_string(),
+                                        kind,
+                                        draft_id,
+                                        by,
+                                    },
+                                    None,
+                                ));
+                                this.hub.send_to_room_conn(
                                     &room,
                                     target_uuid,
                                     Delivery::DraftFrame(room.clone(), frame, kind),
                                 );
-                                if !sent {
-                                    if inserted {
-                                        self.take_local_writer(&room, &to_conn);
+                            }
+                            BusMsg::DeliverDraft {
+                                room,
+                                kind,
+                                draft_id,
+                                to_conn,
+                                from,
+                            } => {
+                                if from == this.instance {
+                                    continue;
+                                }
+                                let Some(room) =
+                                    Room::parse(&room, &cfg.security.allowed_itemtypes)
+                                else {
+                                    continue;
+                                };
+                                let Ok(target_uuid) = Uuid::parse_str(&to_conn) else {
+                                    continue;
+                                };
+                                if !valid_draft_id(&draft_id) {
+                                    continue;
+                                }
+                                if this.hub.has_room_member(&room, target_uuid) {
+                                    let mut q =
+                                        deliveries.lock().expect("drafts deliveries poisoned");
+                                    let key = (room, kind, draft_id);
+                                    if q.len() >= MAX_PENDING_DELIVERIES && !q.contains_key(&key) {
+                                        q.clear();
+                                        gap.store(true, Ordering::Release);
+                                    } else {
+                                        q.insert(key, target_uuid);
                                     }
-                                    // Target left concurrently before delivery: push so
-                                    // remaining members see `away: true`.
-                                    self.push(&room, kind, &draft_id).await;
+                                    notify.notify_one();
                                 }
                             }
                         }
                     }
+                    sub.quit().await;
+                    if !closed || *stop.borrow() {
+                        break;
+                    }
+                    reopened = true;
+                    if connected_at.elapsed() >= std::time::Duration::from_secs(5) {
+                        retry_delay = std::time::Duration::from_millis(250);
+                    }
+                    warn!(
+                        retry_in_ms = retry_delay.as_millis() as u64,
+                        "drafts listener closed, reconnecting"
+                    );
+                    tokio::select! {
+                        _ = stop.changed() => break,
+                        _ = tokio::time::sleep(retry_delay) => {}
+                    }
+                    retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(5));
                 }
+                done.store(true, Ordering::Release);
+                notify.notify_one();
+            }
+        };
+
+        let worker = {
+            let this = Arc::clone(&self);
+            let mut stop = stop;
+            async move {
+                loop {
+                    if *stop.borrow() {
+                        return;
+                    }
+                    let had_gap = gap.swap(false, Ordering::AcqRel);
+                    if had_gap {
+                        if !this.store.wait_ready(&mut stop).await {
+                            return;
+                        }
+                        if !this.resync_all_rooms(&mut stop).await {
+                            return;
+                        }
+                    }
+                    let pending_deliveries: Vec<((Room, Kind, String), Uuid)> = {
+                        let mut q = deliveries.lock().expect("drafts deliveries poisoned");
+                        q.drain().collect()
+                    };
+                    let slot_batch: Vec<((Room, Kind, String), bool)> = {
+                        let mut map = dirty_slots.lock().expect("drafts dirty poisoned");
+                        map.drain().collect()
+                    };
+                    let did_work = !pending_deliveries.is_empty() || !slot_batch.is_empty();
+                    if !pending_deliveries.is_empty() {
+                        if *stop.borrow() {
+                            return;
+                        }
+                        tokio::select! {
+                            _ = stop.changed() => return,
+                            _ = futures_util::stream::iter(pending_deliveries)
+                                .for_each_concurrent(16, |((room, kind, draft_id), target_uuid)| {
+                                    let this = Arc::clone(&this);
+                                    async move {
+                                        let to_conn = target_uuid.to_string();
+                                        this.deliver_remote_handoff(
+                                            &room,
+                                            kind,
+                                            &draft_id,
+                                            target_uuid,
+                                            &to_conn,
+                                        )
+                                        .await;
+                                    }
+                                }) => {}
+                        }
+                    }
+                    if !slot_batch.is_empty() {
+                        if *stop.borrow() {
+                            return;
+                        }
+                        tokio::select! {
+                            _ = stop.changed() => return,
+                            _ = futures_util::stream::iter(slot_batch)
+                                .for_each_concurrent(16, |((room, kind, draft_id), send_content)| {
+                                    let this = Arc::clone(&this);
+                                    async move {
+                                        this.push_with(&room, kind, &draft_id, None, !send_content)
+                                            .await;
+                                    }
+                                }) => {}
+                        }
+                    }
+                    if did_work {
+                        continue;
+                    }
+                    if done.load(Ordering::Acquire) || *stop.borrow() {
+                        return;
+                    }
+                    tokio::select! {
+                        _ = stop.changed() => return,
+                        _ = notify.notified() => {}
+                    }
                 }
             }
-            sub.quit().await;
-            if !closed || *stop.borrow() {
-                return;
-            }
-            reopened = true;
-            if connected_at.elapsed() >= std::time::Duration::from_secs(5) {
-                retry_delay = std::time::Duration::from_millis(250);
-            }
-            warn!(
-                retry_in_ms = retry_delay.as_millis() as u64,
-                "drafts listener closed, reconnecting"
-            );
-            tokio::select! {
-                _ = stop.changed() => return,
-                _ = tokio::time::sleep(retry_delay) => {}
-            }
-            retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(5));
-        }
+        };
+
+        tokio::join!(reader, worker);
     }
 }
 
-fn draft_msg(room: &Room, kind: Kind, draft_id: &str, d: Option<&Draft>) -> String {
+fn draft_msg_for_view(
+    room: &Room,
+    kind: Kind,
+    draft_id: &str,
+    d: Option<&Draft>,
+    anon_view: bool,
+) -> String {
     protocol::encode(
         &ServerMsg::Draft {
             room: room.to_string(),
             kind,
             draft_id: draft_id.to_string(),
-            draft: d.cloned(),
+            draft: d.map(|d| d.for_view(anon_view)),
         },
         None,
     )
@@ -1289,12 +1615,19 @@ fn draft_msg(room: &Room, kind: Kind, draft_id: &str, d: Option<&Draft>) -> Stri
 
 /// Who writes (no content), whether they left or opened handoff (the draft can be taken
 /// over), whether it is private so far, and its revision.
-fn info(room: &Room, kind: Kind, draft_id: &str, d: Option<&Draft>, away: bool) -> ServerMsg {
+fn info_for_view(
+    room: &Room,
+    kind: Kind,
+    draft_id: &str,
+    d: Option<&Draft>,
+    away: bool,
+    anon_view: bool,
+) -> ServerMsg {
     ServerMsg::DraftInfo {
         room: room.to_string(),
         kind,
         draft_id: draft_id.to_string(),
-        writer: d.map(|d| d.writer.clone()),
+        writer: d.map(|d| d.writer.for_view(anon_view)),
         private: d.is_some_and(|d| d.private),
         updated: d.map(|d| d.updated),
         away,
@@ -1439,7 +1772,15 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         // Fill the single-slot delivery channel so the next draft push hits TrySendError::Full.
         tx.try_send(Delivery::Resync).unwrap();
-        drafts.watch(&room, Kind::Followup, "d1", reg.id, tx, grant);
+        drafts.watch(
+            &room,
+            Kind::Followup,
+            "d1",
+            reg.id,
+            tx,
+            grant,
+            Arc::new(AtomicBool::new(false)),
+        );
         let draft = Draft {
             writer: crate::locks::holder(Uuid::new_v4(), 2, "Bob", None, None),
             html: "<p>hello</p>".into(),
@@ -1450,12 +1791,70 @@ mod tests {
             handoff_open: true,
         };
         drafts
-            .push_with(&room, Kind::Followup, "d1", Some(Some(draft)))
+            .push_with(&room, Kind::Followup, "d1", Some(Some(draft)), false)
             .await;
         assert_eq!(
             *reg.close.borrow(),
             Some(crate::protocol::ByeReason::Slow),
             "slow draft watcher must be closed with ByeReason::Slow instead of silently dropping frames"
         );
+    }
+
+    #[tokio::test]
+    async fn known_slots_tracks_active_drafts_and_clears_on_end_or_forget() {
+        let registry = crate::registry::Registry::new(10, 100);
+        let hub = Hub::new(registry);
+        let drafts = Drafts::new(Store::disconnected(), Arc::clone(&hub), 3600);
+        let room = Room::parse("Ticket:57", &["Ticket".into()]).unwrap();
+        let (tx, mut rx) = mpsc::channel(4);
+        let grant = Grant::from_flags([
+            ("read".into(), true),
+            ("add_followup".into(), true),
+            ("see_private_followup".into(), true),
+        ]);
+        hub.join(&room, Uuid::new_v4(), tx, grant);
+
+        let draft = Draft {
+            writer: crate::locks::holder(Uuid::new_v4(), 2, "Bob", None, None),
+            html: "<p>hi</p>".into(),
+            private: false,
+            meta: BTreeMap::new(),
+            updated: 1,
+            rev: 1,
+            handoff_open: true,
+        };
+        drafts
+            .push_with(&room, Kind::Followup, "default", Some(Some(draft)), false)
+            .await;
+        assert!(rx.try_recv().is_ok());
+        assert!(
+            drafts
+                .known_slots
+                .lock()
+                .unwrap()
+                .get(&room)
+                .is_some_and(|s| s.contains(&(Kind::Followup, "default".into()))),
+            "active draft slot must be tracked in known_slots for gap recovery"
+        );
+
+        // Ending the draft removes it from known_slots.
+        drafts
+            .push_with(&room, Kind::Followup, "default", Some(None), false)
+            .await;
+        assert!(rx.try_recv().is_ok());
+        assert!(
+            !drafts.known_slots.lock().unwrap().contains_key(&room),
+            "ended draft slot must be removed from known_slots"
+        );
+
+        // forget_room clears all slots for a vacated room.
+        drafts.note_known_slot(&room, Kind::Task, "t1", true);
+        drafts.forget_room(&room);
+        assert!(!drafts.known_slots.lock().unwrap().contains_key(&room));
+
+        // resync_all_rooms returns false immediately when shutdown is requested.
+        let (stop_tx, mut stop_rx) = watch::channel(true);
+        assert!(!drafts.resync_all_rooms(&mut stop_rx).await);
+        drop(stop_tx);
     }
 }

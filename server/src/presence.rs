@@ -8,7 +8,7 @@
 //! - Clients always receive the full list of users (one entry per user, whatever the number
 //!   of tabs), only when it changes. A joining connection always gets it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::extract::ws::Message;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -51,6 +51,10 @@ pub struct Entry {
 
 /// Kinds of answers a client may announce.
 pub const COMPOSE_KINDS: [&str; 5] = ["followup", "task", "solution", "validation", "document"];
+
+/// Hard cap on users included in a single `Presence` frame so major-incident rooms with
+/// thousands of viewers can never exceed the WebSocket write buffer ceiling.
+pub const MAX_PRESENCE_USERS: usize = 250;
 
 fn yes() -> bool {
     true
@@ -103,6 +107,8 @@ struct LocalRoom {
     last_sent: Option<Vec<PresenceUser>>,
 }
 
+type PresenceTargets = Vec<(Uuid, mpsc::Sender<Message>, bool)>;
+
 impl LocalRoom {
     fn is_empty(&self) -> bool {
         self.members.is_empty() && self.watchers.is_empty()
@@ -111,11 +117,7 @@ impl LocalRoom {
     /// Connections that should receive a presence update: non-stale members plus
     /// watchers who are NOT already in `self.members` (prevents duplicate frames and
     /// prevents a stale member from receiving updates through a concurrent watch).
-    fn delivery_targets(
-        &self,
-        changed: bool,
-        force: Option<Uuid>,
-    ) -> Vec<(Uuid, mpsc::Sender<Message>, bool)> {
+    fn delivery_targets(&self, changed: bool, force: Option<Uuid>) -> PresenceTargets {
         self.members
             .iter()
             .filter(|(_, m)| !m.stale)
@@ -193,6 +195,11 @@ pub fn aggregate(entries: impl IntoIterator<Item = Entry>) -> Vec<PresenceUser> 
             });
     }
     let mut users: Vec<_> = by_uid.into_values().collect();
+    if users.len() > MAX_PRESENCE_USERS {
+        // Prioritize composing users, then active users, then earliest arrival before capping.
+        users.sort_by_key(|u| (u.composing.is_none(), !u.active, u.since, u.id));
+        users.truncate(MAX_PRESENCE_USERS);
+    }
     users.sort_by_key(|u| (u.since, u.id));
     users
 }
@@ -249,6 +256,45 @@ impl Presence {
         {
             m.stale = stale;
         }
+    }
+
+    /// Replaces the entry of a connection across multiple rooms in a single Valkey pipeline
+    /// (used by `activity` transitions and session-fact updates).
+    pub async fn update_many(&self, updates: Vec<(Room, Entry)>, conn: Uuid) {
+        if updates.is_empty() {
+            return;
+        }
+        if updates.len() == 1 {
+            let (room, entry) = updates.into_iter().next().expect("single");
+            self.update(&room, conn, entry).await;
+            return;
+        }
+        let conn_str = conn.to_string();
+        let mut writes: Vec<(Room, String, String)> = Vec::with_capacity(updates.len());
+        {
+            let mut rooms = self.rooms();
+            for (room, entry) in updates {
+                if let Some(m) = rooms.get_mut(&room).and_then(|r| r.members.get_mut(&conn)) {
+                    let json = serde_json::to_string(&entry).expect("entry serializes");
+                    m.entry_json.clone_from(&json);
+                    writes.push((room, conn_str.clone(), json));
+                }
+            }
+        }
+        if writes.is_empty() {
+            return;
+        }
+        if let Err(e) = self.store.presence_set_many(&writes, self.ttl_secs).await {
+            warn!(error = %e, rooms = writes.len(), "presence: cannot record batched entries");
+            return;
+        }
+        let updated_rooms: Vec<Room> = writes.into_iter().map(|(r, _, _)| r).collect();
+        self.announce_many(&updated_rooms).await;
+        futures_util::stream::iter(updated_rooms)
+            .for_each_concurrent(16, |room| async move {
+                self.refresh(&room, None).await;
+            })
+            .await;
     }
 
     /// Replaces the entry of a connection already in the room (activity / composing / grant change).
@@ -324,20 +370,94 @@ impl Presence {
         self.cleanup_remote(room, conn, true).await;
     }
 
-    /// Follows a room's list without being in it (list pages). The current list is sent.
-    pub async fn watch(
+    /// Follows a batch of rooms' lists without being in them (list pages). Serves cached
+    /// rooms with zero Valkey calls and pipelines `HGETALL` for uncached rooms, serializing
+    /// every per-room `last_sent` / `send_presence` step behind `refresh_locks` so frames are
+    /// never delivered out of order against concurrent `refresh()` calls.
+    pub async fn watch_many(
         &self,
-        room: &Room,
+        rooms_to_watch: &[Room],
         conn: Uuid,
         tx: mpsc::Sender<Message>,
         anon_view: Arc<AtomicBool>,
     ) {
-        self.rooms()
-            .entry(room.clone())
-            .or_default()
-            .watchers
-            .insert(conn, LocalWatcher { tx, anon_view });
-        self.refresh(room, Some(conn)).await;
+        if rooms_to_watch.is_empty() {
+            return;
+        }
+        let mut cached_rooms: Vec<Room> = Vec::new();
+        let mut uncached: Vec<Room> = Vec::new();
+        {
+            let mut rooms = self.rooms();
+            for room in rooms_to_watch {
+                let entry = rooms.entry(room.clone()).or_default();
+                entry.watchers.insert(
+                    conn,
+                    LocalWatcher {
+                        tx: tx.clone(),
+                        anon_view: Arc::clone(&anon_view),
+                    },
+                );
+                // Already a member of this room: avoid sending a duplicate Presence frame.
+                if entry.members.contains_key(&conn) {
+                    continue;
+                }
+                if entry.last_sent.is_some() {
+                    cached_rooms.push(room.clone());
+                } else {
+                    uncached.push(room.clone());
+                }
+            }
+        }
+        for room in cached_rooms {
+            let _guard = self.refresh_locks.lock(&room).await;
+            let payload: Option<(Vec<PresenceUser>, PresenceTargets)> = {
+                let rooms = self.rooms();
+                rooms.get(&room).and_then(|r| {
+                    let users = r.last_sent.as_ref()?.clone();
+                    let targets = r.delivery_targets(false, Some(conn));
+                    (!targets.is_empty()).then_some((users, targets))
+                })
+            };
+            if let Some((users, targets)) = payload {
+                self.send_presence(&room, users, targets);
+            }
+        }
+        if uncached.is_empty() {
+            return;
+        }
+        let fetched = match self.store.presence_list_many(&uncached).await {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(error = %e, rooms = uncached.len(), "presence: cannot read watched rooms");
+                return;
+            }
+        };
+        for (room, raw) in uncached.into_iter().zip(fetched) {
+            let users = aggregate(
+                raw.values()
+                    .filter_map(|v| serde_json::from_str::<Entry>(v).ok()),
+            );
+            let _guard = self.refresh_locks.lock(&room).await;
+            let (to_send, targets): (Vec<PresenceUser>, PresenceTargets) = {
+                let mut rooms = self.rooms();
+                let Some(r) = rooms.get_mut(&room) else {
+                    continue;
+                };
+                if let Some(existing) = &r.last_sent {
+                    // A serialized `refresh` populated `last_sent` while our pipeline was in
+                    // flight: never overwrite newer state, just send the cached list to `conn`.
+                    let targets = r.delivery_targets(false, Some(conn));
+                    (existing.clone(), targets)
+                } else {
+                    r.last_sent = Some(users.clone());
+                    let targets = r.delivery_targets(true, Some(conn));
+                    (users, targets)
+                }
+            };
+            if !targets.is_empty() {
+                self.send_presence(&room, to_send, targets);
+            }
+        }
     }
 
     pub fn unwatch(&self, room: &Room, conn: Uuid) {
@@ -374,6 +494,29 @@ impl Presence {
         }
     }
 
+    async fn announce_many(&self, rooms: &[Room]) {
+        if rooms.is_empty() {
+            return;
+        }
+        let msgs: Vec<String> = rooms
+            .iter()
+            .map(|room| {
+                serde_json::to_string(&Changed {
+                    room: room.to_string(),
+                    from: self.instance.clone(),
+                })
+                .expect("serializes")
+            })
+            .collect();
+        if let Err(e) = self
+            .store
+            .publish_many(&self.store.presence_channel(), &msgs)
+            .await
+        {
+            warn!(error = %e, "presence: cannot publish batched changes");
+        }
+    }
+
     /// Re-reads the room and pushes the list to local members if it changed
     /// (and to `force` in any case).
     pub async fn refresh(&self, room: &Room, force: Option<Uuid>) {
@@ -400,9 +543,17 @@ impl Presence {
             }
             r.delivery_targets(changed, force)
         };
-        if targets.is_empty() {
-            return;
+        if !targets.is_empty() {
+            self.send_presence(room, users, targets);
         }
+    }
+
+    fn send_presence(
+        &self,
+        room: &Room,
+        users: Vec<PresenceUser>,
+        targets: Vec<(Uuid, mpsc::Sender<Message>, bool)>,
+    ) {
         let text = protocol::encode(
             &ServerMsg::Presence {
                 room: room.to_string(),
@@ -485,59 +636,122 @@ impl Presence {
 
     /// Re-inserts local presence entries that Valkey reported missing (`HEXPIRE = -2`, e.g.
     /// after a Valkey restart or network partition exceeding `presence_ttl_secs`).
-    /// Re-reads and re-checks each entry around the async Valkey write so concurrent `leave`
-    /// or `update` (e.g. `regrant` clearing `draft_kinds`) can never be resurrected or clobbered.
-    async fn restore_missing(&self, missing: Vec<(Room, Vec<String>)>) {
-        for (room, conns) in missing {
-            let mut restored = false;
-            for conn_str in conns {
-                let Ok(id) = Uuid::parse_str(&conn_str) else {
+    /// Processes in 200-entry chunks so every chunk written to Valkey is always re-verified
+    /// against concurrent `leave`/`update` even if a later chunk fails. Returns `false` if
+    /// shutdown was requested via `stop`.
+    async fn restore_missing(
+        &self,
+        missing: Vec<(Room, Vec<String>)>,
+        stop: &mut watch::Receiver<bool>,
+    ) -> bool {
+        if *stop.borrow() {
+            return false;
+        }
+        let mut snapshots: Vec<(Room, Uuid, String, String)> = Vec::new();
+        {
+            let rooms = self.rooms();
+            for (room, conns) in missing {
+                let Some(r) = rooms.get(&room) else {
                     continue;
                 };
-                let Some(json) = self
-                    .rooms()
-                    .get(&room)
-                    .and_then(|r| r.members.get(&id))
-                    .map(|m| m.entry_json.clone())
-                else {
-                    continue;
-                };
-                if !self.record_json(&room, id, &json).await {
-                    continue;
-                }
-                // Re-verify after the await in case `leave` or `update` raced with us.
-                enum PostAction {
-                    Ok,
-                    Delete,
-                    Rewrite(String),
-                }
-                let action = {
-                    let rooms = self.rooms();
-                    match rooms.get(&room).and_then(|r| r.members.get(&id)) {
-                        None => PostAction::Delete,
-                        Some(m) if m.entry_json != json => {
-                            PostAction::Rewrite(m.entry_json.clone())
-                        }
-                        Some(_) => PostAction::Ok,
-                    }
-                };
-                match action {
-                    PostAction::Ok => restored = true,
-                    PostAction::Delete => {
-                        let _ = self.store.presence_del(&room, &conn_str).await;
-                    }
-                    PostAction::Rewrite(newer) => {
-                        if self.record_json(&room, id, &newer).await {
-                            restored = true;
-                        }
+                for conn_str in conns {
+                    let Ok(id) = Uuid::parse_str(&conn_str) else {
+                        continue;
+                    };
+                    if let Some(m) = r.members.get(&id) {
+                        snapshots.push((room.clone(), id, conn_str, m.entry_json.clone()));
                     }
                 }
-            }
-            if restored {
-                self.announce(&room).await;
-                self.refresh(&room, None).await;
             }
         }
+        if snapshots.is_empty() {
+            return true;
+        }
+
+        let mut restored_rooms: HashSet<Room> = HashSet::new();
+        for chunk in snapshots.chunks(200) {
+            if *stop.borrow() {
+                return false;
+            }
+            let writes: Vec<(Room, String, String)> = chunk
+                .iter()
+                .map(|(r, _, c, j)| (r.clone(), c.clone(), j.clone()))
+                .collect();
+            let write_ok = tokio::select! {
+                _ = stop.changed() => return false,
+                res = self.store.presence_set_many(&writes, self.ttl_secs) => match res {
+                    Ok(()) => true,
+                    Err(e) => {
+                        warn!(error = %e, entries = writes.len(), "presence: cannot restore missing entries");
+                        false
+                    }
+                }
+            };
+            if !write_ok {
+                break;
+            }
+
+            // Re-verify this chunk immediately so concurrent `leave`/`update` are never lost
+            // even if a subsequent chunk encounters a Valkey error.
+            let mut deletes: Vec<(Room, String)> = Vec::new();
+            let mut rewrites: Vec<(Room, String, String)> = Vec::new();
+            {
+                let rooms = self.rooms();
+                for (room, id, conn_str, json) in chunk {
+                    match rooms.get(room).and_then(|r| r.members.get(id)) {
+                        None => deletes.push((room.clone(), conn_str.clone())),
+                        Some(m) if &m.entry_json != json => {
+                            rewrites.push((room.clone(), conn_str.clone(), m.entry_json.clone()));
+                            restored_rooms.insert(room.clone());
+                        }
+                        Some(_) => {
+                            restored_rooms.insert(room.clone());
+                        }
+                    }
+                }
+            }
+            if !rewrites.is_empty() {
+                tokio::select! {
+                    _ = stop.changed() => return false,
+                    res = self.store.presence_set_many(&rewrites, self.ttl_secs) => {
+                        if let Err(e) = res {
+                            warn!(error = %e, "presence: cannot rewrite raced restored entries");
+                        }
+                    }
+                }
+            }
+            if !deletes.is_empty() {
+                tokio::select! {
+                    _ = stop.changed() => return false,
+                    _ = futures_util::stream::iter(deletes)
+                        .for_each_concurrent(16, |(room, conn_str)| async move {
+                            let _ = self.store.presence_del(&room, &conn_str).await;
+                        }) => {}
+                }
+            }
+        }
+        let to_refresh: Vec<Room> = restored_rooms.into_iter().collect();
+        if to_refresh.is_empty() {
+            return !*stop.borrow();
+        }
+        if *stop.borrow() {
+            return false;
+        }
+        tokio::select! {
+            _ = stop.changed() => return false,
+            _ = self.announce_many(&to_refresh) => {}
+        }
+        if *stop.borrow() {
+            return false;
+        }
+        tokio::select! {
+            _ = stop.changed() => return false,
+            _ = futures_util::stream::iter(to_refresh)
+                .for_each_concurrent(16, |room| async move {
+                    self.refresh(&room, None).await;
+                }) => {}
+        }
+        !*stop.borrow()
     }
 
     /// Keeps this instance's fields alive and notices entries that expired elsewhere.
@@ -551,6 +765,9 @@ impl Presence {
                 let mut tick = tokio::time::interval(every);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
+                    if *stop.borrow() {
+                        return;
+                    }
                     tokio::select! {
                         _ = tick.tick() => {}
                         _ = stop.changed() => return,
@@ -560,7 +777,11 @@ impl Presence {
                         continue;
                     }
                     match this.store.presence_touch(&rooms, this.ttl_secs).await {
-                        Ok(missing) if !missing.is_empty() => this.restore_missing(missing).await,
+                        Ok(missing) if !missing.is_empty() => {
+                            if !this.restore_missing(missing, &mut stop).await {
+                                return;
+                            }
+                        }
                         Ok(_) => {}
                         Err(e) => warn!(error = %e, "presence: heartbeat failed"),
                     }
@@ -577,6 +798,9 @@ impl Presence {
                     tokio::time::interval_at(tokio::time::Instant::now() + every / 2, every);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
+                    if *stop.borrow() {
+                        return;
+                    }
                     tokio::select! {
                         _ = tick.tick() => {}
                         _ = stop.changed() => return,
@@ -600,82 +824,142 @@ impl Presence {
     }
 
     /// Reacts to changes announced by other instances.
-    pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
-        let channel = self.store.presence_channel();
-        let mut retry_delay = Duration::from_millis(250);
-        let mut reopened = false;
-        loop {
-            let mut sub =
-                match Listener::open(&cfg.valkey, "presence", channel.clone(), &mut stop).await {
-                    ListenerOpen::Connected(sub) => sub,
-                    ListenerOpen::Stopped | ListenerOpen::NoPerm => return,
-                };
-            let connected_at = std::time::Instant::now();
-            if reopened {
-                metrics::counter!("rt_pubsub_reconnects_total", "listener" => "presence")
-                    .increment(1);
-                if !self.store.wait_ready(&mut stop).await {
-                    sub.quit().await;
-                    return;
-                }
-                for room in self.all_rooms() {
-                    self.refresh(&room, None).await;
-                }
-            }
-            let mut closed = false;
-            loop {
-                let text = tokio::select! {
-                    _ = stop.changed() => break,
-                    m = sub.recv() => match m {
-                        Received::Message(text) => text,
-                        // Changes may have been missed: wait for command pool, then re-read rooms.
-                        Received::Gap => {
-                            if !self.store.wait_ready(&mut stop).await {
-                                break;
-                            }
-                            for room in self.all_rooms() {
-                                self.refresh(&room, None).await;
-                            }
+    /// Decouples pub/sub message ingestion from Valkey refreshes via a coalescing dirty room
+    /// set so `sub.rx` is always drained without falling into lag livelocks.
+    pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, stop: watch::Receiver<bool>) {
+        let dirty: Arc<Mutex<HashSet<Room>>> = Arc::default();
+        let gap = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(Notify::new());
+
+        let reader = {
+            let this = Arc::clone(&self);
+            let cfg = Arc::clone(&cfg);
+            let mut stop = stop.clone();
+            let dirty = Arc::clone(&dirty);
+            let gap = Arc::clone(&gap);
+            let done = Arc::clone(&done);
+            let notify = Arc::clone(&notify);
+            async move {
+                let channel = this.store.presence_channel();
+                let mut retry_delay = Duration::from_millis(250);
+                let mut reopened = false;
+                loop {
+                    let mut sub =
+                        match Listener::open(&cfg.valkey, "presence", channel.clone(), &mut stop)
+                            .await
+                        {
+                            ListenerOpen::Connected(sub) => sub,
+                            ListenerOpen::Stopped | ListenerOpen::NoPerm => break,
+                        };
+                    let connected_at = std::time::Instant::now();
+                    if reopened {
+                        metrics::counter!("rt_pubsub_reconnects_total", "listener" => "presence")
+                            .increment(1);
+                        gap.store(true, Ordering::Release);
+                        notify.notify_one();
+                    }
+                    let mut closed = false;
+                    loop {
+                        let text = tokio::select! {
+                            _ = stop.changed() => break,
+                            m = sub.recv() => match m {
+                                Received::Message(text) => text,
+                                Received::Gap => {
+                                    gap.store(true, Ordering::Release);
+                                    notify.notify_one();
+                                    continue;
+                                }
+                                Received::Closed => {
+                                    closed = true;
+                                    break;
+                                }
+                            },
+                        };
+                        let Ok(c) = serde_json::from_str::<Changed>(&text) else {
+                            continue;
+                        };
+                        if c.from == this.instance {
                             continue;
                         }
-                        Received::Closed => {
-                            closed = true;
-                            break;
+                        let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes)
+                        else {
+                            continue;
+                        };
+                        if this.has_room(&room) {
+                            debug!(%room, "presence: remote change");
+                            dirty.lock().expect("presence dirty poisoned").insert(room);
+                            notify.notify_one();
                         }
-                    },
-                };
-                let Ok(c) = serde_json::from_str::<Changed>(&text) else {
-                    continue;
-                };
-                if c.from == self.instance {
-                    continue;
+                    }
+                    sub.quit().await;
+                    if !closed || *stop.borrow() {
+                        break;
+                    }
+                    reopened = true;
+                    if connected_at.elapsed() >= Duration::from_secs(5) {
+                        retry_delay = Duration::from_millis(250);
+                    }
+                    warn!(
+                        retry_in_ms = retry_delay.as_millis() as u64,
+                        "presence listener closed, reconnecting"
+                    );
+                    tokio::select! {
+                        _ = stop.changed() => break,
+                        _ = tokio::time::sleep(retry_delay) => {}
+                    }
+                    retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
                 }
-                let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes) else {
-                    continue;
-                };
-                if self.has_room(&room) {
-                    debug!(%room, "presence: remote change");
-                    self.refresh(&room, None).await;
+                done.store(true, Ordering::Release);
+                notify.notify_one();
+            }
+        };
+
+        let worker = {
+            let this = Arc::clone(&self);
+            let mut stop = stop;
+            async move {
+                loop {
+                    if *stop.borrow() {
+                        return;
+                    }
+                    let had_gap = gap.swap(false, Ordering::AcqRel);
+                    if had_gap {
+                        if !this.store.wait_ready(&mut stop).await {
+                            return;
+                        }
+                        let mut d = dirty.lock().expect("presence dirty poisoned");
+                        for room in this.all_rooms() {
+                            d.insert(room);
+                        }
+                    }
+                    let batch: Vec<Room> = {
+                        let mut d = dirty.lock().expect("presence dirty poisoned");
+                        d.drain().collect()
+                    };
+                    if !batch.is_empty() {
+                        tokio::select! {
+                            _ = stop.changed() => return,
+                            _ = futures_util::stream::iter(batch)
+                                .for_each_concurrent(16, |room| {
+                                    let this = Arc::clone(&this);
+                                    async move { this.refresh(&room, None).await }
+                                }) => {}
+                        }
+                        continue;
+                    }
+                    if done.load(Ordering::Acquire) || *stop.borrow() {
+                        return;
+                    }
+                    tokio::select! {
+                        _ = stop.changed() => return,
+                        _ = notify.notified() => {}
+                    }
                 }
             }
-            sub.quit().await;
-            if !closed || *stop.borrow() {
-                return;
-            }
-            reopened = true;
-            if connected_at.elapsed() >= Duration::from_secs(5) {
-                retry_delay = Duration::from_millis(250);
-            }
-            warn!(
-                retry_in_ms = retry_delay.as_millis() as u64,
-                "presence listener closed, reconnecting"
-            );
-            tokio::select! {
-                _ = stop.changed() => return,
-                _ = tokio::time::sleep(retry_delay) => {}
-            }
-            retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
-        }
+        };
+
+        tokio::join!(reader, worker);
     }
 }
 
@@ -887,5 +1171,107 @@ mod tests {
             vec![c2],
             "stale member c1 must not leak via watchers and live member c2 must not get duplicates"
         );
+    }
+
+    #[test]
+    fn aggregate_caps_large_rooms_prioritizing_composing_and_active() {
+        let mut entries = Vec::new();
+        // 300 inactive early viewers (uid 1..=300)
+        for uid in 1..=300u64 {
+            entries.push(e(uid, &format!("idle-{uid}"), uid));
+        }
+        // 1 late active viewer (uid 900) and 1 late composing viewer (uid 901)
+        let mut active_user = e(900, "active", 900);
+        active_user.active = true;
+        entries.push(active_user);
+        let mut composing_user = e(901, "composing", 901);
+        composing_user.composing = Some("followup".into());
+        entries.push(composing_user);
+
+        let users = aggregate(entries);
+        assert!(
+            users.len() <= 250,
+            "presence list must be capped for large rooms, got {}",
+            users.len()
+        );
+        assert!(
+            users.iter().any(|u| u.id == 900),
+            "active user must be prioritized over idle viewers"
+        );
+        assert!(
+            users.iter().any(|u| u.id == 901),
+            "composing user must be prioritized over idle viewers"
+        );
+        assert!(
+            users
+                .windows(2)
+                .all(|w| (w[0].since, w[0].id) <= (w[1].since, w[1].id)),
+            "capped output must remain stably ordered by (since, id)"
+        );
+    }
+
+    #[tokio::test]
+    async fn watch_many_serializes_behind_refresh_locks() {
+        let registry = Registry::new(10, 100);
+        let presence = Presence::new(Store::disconnected(), registry, 30);
+        let room = Room::parse("Ticket:105", &["Ticket".into()]).unwrap();
+        let watcher = Uuid::new_v4();
+        let (tx, mut rx) = mpsc::channel(4);
+
+        // Pre-populate cached `last_sent` and hold the room's refresh lock (simulating an
+        // in-flight `refresh()`).
+        presence.rooms().entry(room.clone()).or_default().last_sent = Some(vec![]);
+        let inflight_guard = presence.refresh_locks.lock(&room).await;
+
+        let watch_fut = presence.watch_many(
+            std::slice::from_ref(&room),
+            watcher,
+            tx,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut pinned = Box::pin(watch_fut);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), &mut pinned)
+                .await
+                .is_err(),
+            "watch_many must wait for in-flight refresh_locks before delivering cached presence"
+        );
+        // Simulate in-flight refresh updating `last_sent` before releasing the lock.
+        presence.rooms().get_mut(&room).unwrap().last_sent = Some(vec![PresenceUser {
+            id: 42,
+            name: "Fresh".into(),
+            since: 10,
+            active: true,
+            avatar: None,
+            composing: None,
+            anon: None,
+        }]);
+        drop(inflight_guard);
+        pinned.await;
+
+        let frame = rx.try_recv().expect("watcher must receive fresh presence");
+        let Message::Text(text) = frame else {
+            panic!("expected text frame");
+        };
+        assert!(
+            text.contains("\"Fresh\""),
+            "watcher must receive the post-refresh presence, not stale snapshot: {text}"
+        );
+        assert!(presence.refresh_locks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn restore_missing_returns_false_when_stop_is_already_set() {
+        let registry = Registry::new(10, 100);
+        let presence = Presence::new(Store::disconnected(), registry, 30);
+        let room = Room::parse("Ticket:106", &["Ticket".into()]).unwrap();
+        let (stop_tx, mut stop_rx) = watch::channel(true);
+        assert!(
+            !presence
+                .restore_missing(vec![(room, vec![Uuid::new_v4().to_string()])], &mut stop_rx)
+                .await,
+            "restore_missing must exit immediately returning false when stop is true"
+        );
+        drop(stop_tx);
     }
 }

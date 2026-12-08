@@ -39,8 +39,13 @@ pub(super) async fn serve(
         Quota::per_second(nz(limits.messages_per_second)).allow_burst(nz(limits.burst)),
     );
     let active = Arc::new(AtomicBool::new(true));
-    app.hub
-        .add_user(session.uid, reg.id, ev_tx.clone(), Arc::clone(&active));
+    app.hub.add_user(
+        session.uid,
+        reg.id,
+        ev_tx.clone(),
+        Arc::clone(&active),
+        out.anon_view(),
+    );
     let mut conn = Connection {
         conn: reg.id.to_string(),
         app,
@@ -135,7 +140,13 @@ impl Connection {
                     None,
                 )
             }
-            Message::Ping(_) | Message::Pong(_) | Message::Close(_) => Ok(()),
+            Message::Ping(_) | Message::Pong(_) => {
+                if let Some(flow) = self.check_rate_limit() {
+                    return flow;
+                }
+                Ok(())
+            }
+            Message::Close(_) => Ok(()),
         }
     }
 
@@ -153,6 +164,40 @@ impl Connection {
                 Some(Err(End::Bye(ByeReason::Policy)))
             } else {
                 Some(self.error(ErrorCode::RateLimited, "slow down", None))
+            }
+        }
+    }
+
+    /// Charges additional rate-limit tokens for high-fan-out messages (`watch`, `activity`)
+    /// beyond the 1 token already consumed by [`on_frame`], preventing 50×–200× amplification.
+    pub(super) fn charge_extra_tokens(&mut self, extra: u32, id: Option<u32>) -> Option<Flow> {
+        if extra == 0 {
+            return None;
+        }
+        // Cap per-message extra cost at `burst.saturating_sub(1)` so a single legitimate
+        // large watch/activity frame succeeds on a fresh bucket, while repeated floods still
+        // drain the bucket proportionally and trip RateLimited / Policy immediately.
+        let conn_cost = extra.min(self.app.cfg.limits.burst.saturating_sub(1));
+        let user_cost = extra.min(self.app.cfg.limits.user_burst.saturating_sub(1));
+        let allowed = (conn_cost == 0
+            || self
+                .limiter
+                .check_n(nz(conn_cost))
+                .is_ok_and(|res| res.is_ok()))
+            && (user_cost == 0
+                || self
+                    .app
+                    .user_limiter
+                    .check_key_n(&self.session.uid, nz(user_cost))
+                    .is_ok_and(|res| res.is_ok()));
+        if allowed {
+            None
+        } else {
+            self.violations += 1;
+            if self.violations > self.app.cfg.limits.max_violations {
+                Some(Err(End::Bye(ByeReason::Policy)))
+            } else {
+                Some(self.error(ErrorCode::RateLimited, "slow down", id))
             }
         }
     }
@@ -271,17 +316,31 @@ impl Connection {
 
     /// `activity`: shown in this connection's presence in every room it joined.
     async fn set_active(&mut self, active: bool) -> Flow {
-        if self.active.swap(active, Ordering::Relaxed) == active {
+        if self.active.load(Ordering::Relaxed) == active {
             return Ok(());
         }
-        for (room, j) in &self.rooms {
-            let mask = if j.stale_until.is_some() {
-                0
-            } else {
-                crate::drafts::allowed_kinds_mask(&j.grant)
-            };
-            let entry = self.entry(j.since, j.composing.clone(), Some(mask));
-            self.app.presence.update(room, self.reg.id, entry).await;
+        let extra = (self.rooms.len().div_ceil(10)).saturating_sub(1) as u32;
+        if let Some(flow) = self.charge_extra_tokens(extra, None) {
+            return flow;
+        }
+        self.active.store(active, Ordering::Relaxed);
+        let updates: Vec<_> = self
+            .rooms
+            .iter()
+            .map(|(room, j)| {
+                let mask = if j.stale_until.is_some() {
+                    0
+                } else {
+                    crate::drafts::allowed_kinds_mask(&j.grant)
+                };
+                (
+                    room.clone(),
+                    self.entry(j.since, j.composing.clone(), Some(mask)),
+                )
+            })
+            .collect();
+        self.app.presence.update_many(updates, self.reg.id).await;
+        for room in self.rooms.keys() {
             self.app.drafts.writer_left(room, &self.conn, false).await;
         }
         Ok(())
@@ -301,6 +360,7 @@ impl Connection {
             self.app.hub.leave(&room, self.reg.id);
             if !self.app.hub.has_room(&room) {
                 self.app.locks.forget(&room);
+                self.app.drafts.forget_room(&room);
             }
             self.app.presence.detach_local(&room, self.reg.id);
             self.app.drafts.unwatch_all(&room, self.reg.id);

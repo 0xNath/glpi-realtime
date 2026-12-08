@@ -42,6 +42,19 @@ pub struct Actor {
     pub anon: Option<crate::avatar::Anon>,
 }
 
+impl Actor {
+    /// Returns a view of this actor with `anon` stripped (and applied when `anon_view` is true).
+    pub fn for_view(&self, anon_view: bool) -> Self {
+        let mut out = self.clone();
+        if let Some(a) = out.anon.take()
+            && anon_view
+        {
+            out.name = a.name;
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ItemRef {
     #[serde(rename = "type")]
@@ -230,24 +243,31 @@ pub enum Delivery {
 struct UserConn {
     tx: mpsc::Sender<Delivery>,
     active: Arc<AtomicBool>,
+    anon_view: Arc<AtomicBool>,
+}
+
+struct RoomConn {
+    tx: mpsc::Sender<Delivery>,
+    anon_view: Arc<AtomicBool>,
 }
 
 type Targets = Vec<(Uuid, mpsc::Sender<Delivery>)>;
+type ViewTargets = Vec<(Uuid, mpsc::Sender<Delivery>, bool)>;
 
 /// Local connections by room.
 #[derive(Default)]
-struct ByRoom(Mutex<HashMap<Room, HashMap<Uuid, mpsc::Sender<Delivery>>>>);
+struct ByRoom(Mutex<HashMap<Room, HashMap<Uuid, RoomConn>>>);
 
 impl ByRoom {
-    fn lock(&self) -> MutexGuard<'_, HashMap<Room, HashMap<Uuid, mpsc::Sender<Delivery>>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<Room, HashMap<Uuid, RoomConn>>> {
         self.0.lock().expect("hub poisoned")
     }
 
-    fn add(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>) {
+    fn add(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>, anon_view: Arc<AtomicBool>) {
         self.lock()
             .entry(room.clone())
             .or_default()
-            .insert(conn, tx);
+            .insert(conn, RoomConn { tx, anon_view });
     }
 
     fn remove(&self, room: &Room, conn: Uuid) {
@@ -264,7 +284,19 @@ impl ByRoom {
     fn targets(&self, room: &Room) -> Targets {
         self.lock()
             .get(room)
-            .map(|m| m.iter().map(|(id, tx)| (*id, tx.clone())).collect())
+            .map(|m| m.iter().map(|(id, c)| (*id, c.tx.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    /// The connections in `room` with their current `anon_view` flag snapshot.
+    fn view_targets(&self, room: &Room) -> ViewTargets {
+        self.lock()
+            .get(room)
+            .map(|m| {
+                m.iter()
+                    .map(|(id, c)| (*id, c.tx.clone(), c.anon_view.load(Ordering::Acquire)))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -273,8 +305,8 @@ impl ByRoom {
 pub struct Hub {
     registry: Arc<Registry>,
     rooms: ByRoom,
-    /// Current grant of each local room member (for draft handoff authorization).
-    grants: Mutex<HashMap<(Room, Uuid), Grant>>,
+    /// Current grant of each local room member (for draft handoff & DraftInfo authorization).
+    grants: Mutex<HashMap<Room, HashMap<Uuid, Grant>>>,
     /// Connections of list pages following an item (`watch`): told it `changed`, no more.
     watchers: ByRoom,
     users: Mutex<HashMap<u64, HashMap<Uuid, UserConn>>>,
@@ -308,11 +340,16 @@ impl Hub {
         conn: Uuid,
         tx: mpsc::Sender<Delivery>,
         active: Arc<AtomicBool>,
+        anon_view: Arc<AtomicBool>,
     ) {
-        self.users()
-            .entry(uid)
-            .or_default()
-            .insert(conn, UserConn { tx, active });
+        self.users().entry(uid).or_default().insert(
+            conn,
+            UserConn {
+                tx,
+                active,
+                anon_view,
+            },
+        );
     }
 
     pub fn remove_user(&self, uid: u64, conn: Uuid) {
@@ -328,31 +365,46 @@ impl Hub {
     /// Registers `conn` in `room` *before* reading its grant from Valkey so any concurrent
     /// `regrant` published while `read_grant` is in flight queues on `tx` instead of being lost.
     /// Does not store a grant (draft handoffs stay blocked until [`Hub::update_grant`]).
-    pub fn join_pending(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>) {
-        self.rooms.add(room, conn, tx);
+    pub fn join_pending(
+        &self,
+        room: &Room,
+        conn: Uuid,
+        tx: mpsc::Sender<Delivery>,
+        anon_view: Arc<AtomicBool>,
+    ) {
+        self.rooms.add(room, conn, tx, anon_view);
     }
 
+    #[cfg(test)]
     pub fn join(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>, grant: Grant) {
-        self.rooms.add(room, conn, tx);
+        self.rooms
+            .add(room, conn, tx, Arc::new(AtomicBool::new(false)));
         self.grants
             .lock()
             .expect("hub poisoned")
-            .insert((room.clone(), conn), grant);
+            .entry(room.clone())
+            .or_default()
+            .insert(conn, grant);
     }
 
     pub fn update_grant(&self, room: &Room, conn: Uuid, grant: Grant) {
         self.grants
             .lock()
             .expect("hub poisoned")
-            .insert((room.clone(), conn), grant);
+            .entry(room.clone())
+            .or_default()
+            .insert(conn, grant);
     }
 
     /// Clears a room member's cached grant while a `regrant` is pending (blocks draft handoffs).
     pub fn clear_room_grant(&self, room: &Room, conn: Uuid) {
-        self.grants
-            .lock()
-            .expect("hub poisoned")
-            .remove(&(room.clone(), conn));
+        let mut grants = self.grants.lock().expect("hub poisoned");
+        if let Some(m) = grants.get_mut(room) {
+            m.remove(&conn);
+            if m.is_empty() {
+                grants.remove(room);
+            }
+        }
     }
 
     pub fn has_room_member(&self, room: &Room, conn: Uuid) -> bool {
@@ -362,19 +414,25 @@ impl Hub {
             .is_some_and(|m| m.contains_key(&conn))
     }
 
+    pub fn room_member_anon_view(&self, room: &Room, conn: Uuid) -> Option<bool> {
+        self.rooms
+            .lock()
+            .get(room)
+            .and_then(|m| m.get(&conn))
+            .map(|c| c.anon_view.load(Ordering::Acquire))
+    }
+
     pub fn leave(&self, room: &Room, conn: Uuid) {
         self.rooms.remove(room, conn);
-        self.grants
-            .lock()
-            .expect("hub poisoned")
-            .remove(&(room.clone(), conn));
+        self.clear_room_grant(room, conn);
     }
 
     pub fn room_member_grant(&self, room: &Room, conn: Uuid) -> Option<Grant> {
         self.grants
             .lock()
             .expect("hub poisoned")
-            .get(&(room.clone(), conn))
+            .get(room)
+            .and_then(|m| m.get(&conn))
             .cloned()
     }
 
@@ -385,7 +443,7 @@ impl Hub {
             .rooms
             .lock()
             .get(room)
-            .and_then(|m| m.get(&conn).cloned());
+            .and_then(|m| m.get(&conn).map(|c| c.tx.clone()));
         if let Some(tx) = tx {
             self.deliver(conn, &tx, d);
             true
@@ -396,7 +454,8 @@ impl Hub {
 
     /// A list page follows `room` (its grant has `read`).
     pub fn watch(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>) {
-        self.watchers.add(room, conn, tx);
+        self.watchers
+            .add(room, conn, tx, Arc::new(AtomicBool::new(false)));
     }
 
     pub fn unwatch(&self, room: &Room, conn: Uuid) {
@@ -412,25 +471,56 @@ impl Hub {
         self.rooms.lock().keys().cloned().collect()
     }
 
-    /// An encoded frame to every local member of a room (gated on non-stale membership).
-    pub fn broadcast(&self, room: &Room, text: &str) {
-        let targets = self.rooms.targets(room);
+    /// Encodes a room-scoped frame at most once per visibility class (`plain` vs `anon_view`)
+    /// and delivers it to every local member (gated on non-stale membership).
+    pub fn broadcast_pair(&self, room: &Room, encode: impl Fn(bool) -> String) {
+        let targets = self.rooms.view_targets(room);
         if targets.is_empty() {
             return;
         }
-        let text = Arc::new(text.to_owned());
-        for (id, tx) in targets {
-            self.deliver(id, &tx, Delivery::RoomText(room.clone(), Arc::clone(&text)));
+        let mut plain: Option<Arc<String>> = None;
+        let mut anon: Option<Arc<String>> = None;
+        for (id, tx, is_anon) in targets {
+            let text = if is_anon {
+                Arc::clone(anon.get_or_insert_with(|| Arc::new(encode(true))))
+            } else {
+                Arc::clone(plain.get_or_insert_with(|| Arc::new(encode(false))))
+            };
+            self.deliver(id, &tx, Delivery::RoomText(room.clone(), text));
         }
     }
 
-    /// A `draft_info` to every local member; each connection checks it may follow that
-    /// kind of draft, private or not.
-    pub fn broadcast_info(&self, room: &Room, msg: &ServerMsg, kind: Kind) {
-        let text = Arc::new(protocol::encode(msg, None));
-        for (id, tx) in self.rooms.targets(room) {
-            let d = Delivery::DraftFrame(room.clone(), Arc::clone(&text), kind);
-            self.deliver(id, &tx, d);
+    /// A `draft_info` to local members whose current grant allows `kind`, pre-encoded once
+    /// per visibility class (`plain` vs `anon_view`). Connections still re-verify their grant
+    /// in FIFO order on delivery.
+    pub fn broadcast_info(&self, room: &Room, kind: Kind, encode: impl Fn(bool) -> String) {
+        let targets: ViewTargets = {
+            let rooms = self.rooms.lock();
+            let Some(members) = rooms.get(room) else {
+                return;
+            };
+            let grants = self.grants.lock().expect("hub poisoned");
+            let Some(room_grants) = grants.get(room) else {
+                return;
+            };
+            members
+                .iter()
+                .filter(|(id, _)| room_grants.get(*id).is_some_and(|g| kind.allows(g)))
+                .map(|(id, c)| (*id, c.tx.clone(), c.anon_view.load(Ordering::Acquire)))
+                .collect()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let mut plain: Option<Arc<String>> = None;
+        let mut anon: Option<Arc<String>> = None;
+        for (id, tx, is_anon) in targets {
+            let text = if is_anon {
+                Arc::clone(anon.get_or_insert_with(|| Arc::new(encode(true))))
+            } else {
+                Arc::clone(plain.get_or_insert_with(|| Arc::new(encode(false))))
+            };
+            self.deliver(id, &tx, Delivery::DraftFrame(room.clone(), text, kind));
         }
     }
 
@@ -509,23 +599,10 @@ impl Hub {
 
     /// Every tab of each recipient refreshes its bell; the active ones (or all of them
     /// when none is active) are told to alert (sound). A sync never alerts and reaches
-    /// the author's own tabs.
+    /// the author's own tabs. Pre-encoded at most once per `(alert, anon_view)` class so
+    /// 1,000-recipient fan-outs avoid per-connection JSON DOM parsing.
     fn notify(&self, item: String, by: &Actor, n: &Notify) {
-        let nid = Uuid::new_v4().to_string();
-        let encode = |alert: bool| {
-            protocol::encode(
-                &ServerMsg::Notification {
-                    nid: nid.clone(),
-                    kind: n.kind.clone(),
-                    room: item.clone(),
-                    by: by.clone(),
-                    alert,
-                },
-                None,
-            )
-        };
-        let (loud, quiet) = (encode(true), encode(false));
-        let targets: Vec<(Uuid, mpsc::Sender<Delivery>, bool)> = {
+        let targets: Vec<(Uuid, mpsc::Sender<Delivery>, bool, bool)> = {
             let users = self.users();
             n.to.iter()
                 .filter(|uid| n.sync || **uid != by.id)
@@ -534,14 +611,50 @@ impl Hub {
                     let any_active = conns.values().any(|c| c.active.load(Ordering::Relaxed));
                     conns.iter().map(move |(id, c)| {
                         let alert = !n.sync && (!any_active || c.active.load(Ordering::Relaxed));
-                        (*id, c.tx.clone(), alert)
+                        (
+                            *id,
+                            c.tx.clone(),
+                            alert,
+                            c.anon_view.load(Ordering::Acquire),
+                        )
                     })
                 })
                 .collect()
         };
-        for (id, tx, alert) in targets {
+        if targets.is_empty() {
+            return;
+        }
+        let nid = Uuid::new_v4().to_string();
+        let encode = |alert: bool, anon_view: bool| {
+            protocol::encode(
+                &ServerMsg::Notification {
+                    nid: nid.clone(),
+                    kind: n.kind.clone(),
+                    room: item.clone(),
+                    by: by.for_view(anon_view),
+                    alert,
+                },
+                None,
+            )
+        };
+        let mut loud_plain: Option<String> = None;
+        let mut loud_anon: Option<String> = None;
+        let mut quiet_plain: Option<String> = None;
+        let mut quiet_anon: Option<String> = None;
+        for (id, tx, alert, is_anon) in targets {
             metrics::counter!("rt_notifications_total", "alert" => if alert { "yes" } else { "no" }).increment(1);
-            let text = if alert { loud.clone() } else { quiet.clone() };
+            let text = match (alert, is_anon) {
+                (true, false) => loud_plain
+                    .get_or_insert_with(|| encode(true, false))
+                    .clone(),
+                (true, true) => loud_anon.get_or_insert_with(|| encode(true, true)).clone(),
+                (false, false) => quiet_plain
+                    .get_or_insert_with(|| encode(false, false))
+                    .clone(),
+                (false, true) => quiet_anon
+                    .get_or_insert_with(|| encode(false, true))
+                    .clone(),
+            };
             self.deliver(id, &tx, Delivery::Text(text));
         }
     }
@@ -859,7 +972,7 @@ mod tests {
         let conn = Uuid::new_v4();
         let (tx, mut rx) = mpsc::channel(4);
 
-        hub.join_pending(&room, conn, tx);
+        hub.join_pending(&room, conn, tx, Arc::new(AtomicBool::new(false)));
         assert!(
             hub.room_member_grant(&room, conn).is_none(),
             "pending member must not expose a grant for handoffs before update_grant"
@@ -879,5 +992,45 @@ mod tests {
         }
         hub.leave(&room, conn);
         assert!(!hub.has_room_member(&room, conn));
+    }
+
+    #[test]
+    fn broadcast_info_skips_unauthorized_members() {
+        let reg = Registry::new(10, 10);
+        let hub = Hub::new(reg);
+        let room = Room::parse("Ticket:10", &types()).unwrap();
+        let tech = Uuid::new_v4();
+        let self_service = Uuid::new_v4();
+        let (tx_tech, mut rx_tech) = mpsc::channel(4);
+        let (tx_ss, mut rx_ss) = mpsc::channel(4);
+
+        hub.join(
+            &room,
+            tech,
+            tx_tech,
+            grant(&["read", "add_followup", "see_private_followup"]),
+        );
+        hub.join(&room, self_service, tx_ss, grant(&["read"]));
+
+        let msg = ServerMsg::DraftInfo {
+            room: room.to_string(),
+            kind: Kind::Followup,
+            draft_id: "default".into(),
+            writer: None,
+            private: false,
+            updated: None,
+            away: false,
+            rev: 0,
+        };
+        hub.broadcast_info(&room, Kind::Followup, |_| protocol::encode(&msg, None));
+
+        assert!(
+            rx_tech.try_recv().is_ok(),
+            "authorized tech member must receive DraftInfo"
+        );
+        assert!(
+            rx_ss.try_recv().is_err(),
+            "unauthorized member must not be woken by broadcast_info"
+        );
     }
 }

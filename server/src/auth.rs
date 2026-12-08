@@ -22,6 +22,43 @@ pub fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
+/// Extracts every matching cookie value from one or more raw `Cookie` header byte slices,
+/// in order. Operates at the byte level so an unrelated cookie containing non-UTF-8
+/// `obs-text` bytes in the same `Cookie` header never discards a valid ASCII token.
+pub fn cookie_values_bytes<'a, 'b, I>(
+    headers: I,
+    name: &'b str,
+) -> impl Iterator<Item = &'a str> + use<'a, 'b, I>
+where
+    I: IntoIterator<Item = &'a [u8]>,
+{
+    let target = name.as_bytes();
+    headers
+        .into_iter()
+        .flat_map(|h| h.split(|&b| b == b';'))
+        .filter_map(move |pair| {
+            let trimmed = pair.trim_ascii();
+            let eq = trimmed.iter().position(|&b| b == b'=')?;
+            let key = &trimmed[..eq];
+            if key != target {
+                return None;
+            }
+            let val = trimmed[eq + 1..].trim_ascii();
+            let val = trim_quotes(val);
+            std::str::from_utf8(val).ok()
+        })
+}
+
+fn trim_quotes(mut s: &[u8]) -> &[u8] {
+    while let Some((&b'"', rest)) = s.split_first() {
+        s = rest;
+    }
+    while let Some((&b'"', rest)) = s.split_last() {
+        s = rest;
+    }
+    s
+}
+
 /// Extracts every matching cookie value from one or more `Cookie` header values, in order.
 pub fn cookie_values<'a, 'b, I>(
     headers: I,
@@ -30,12 +67,7 @@ pub fn cookie_values<'a, 'b, I>(
 where
     I: IntoIterator<Item = &'a str>,
 {
-    headers
-        .into_iter()
-        .flat_map(|h| h.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
-        .filter(move |(k, _)| *k == name)
-        .map(|(_, v)| v.trim().trim_matches('"'))
+    cookie_values_bytes(headers.into_iter().map(str::as_bytes), name)
 }
 
 /// Extracts the first cookie value matching `name` from one or more `Cookie` header values.
@@ -97,6 +129,9 @@ mod tests {
         )
         .collect();
         assert_eq!(all, vec!["first", "second", "third"]);
+        let raw_with_obs: [&[u8]; 1] = [b"legacy=caf\xe9; glpi_rt=ascii_ok; tail=\xff"];
+        let parsed: Vec<_> = cookie_values_bytes(raw_with_obs, "glpi_rt").collect();
+        assert_eq!(parsed, vec!["ascii_ok"]);
     }
 
     #[test]

@@ -62,15 +62,11 @@ pub async fn handler(
         return reject(StatusCode::FORBIDDEN, "origin");
     }
 
-    let cookies: Vec<&str> = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .collect();
+    let cookies = headers.get_all(header::COOKIE).iter().map(|v| v.as_bytes());
     // Accept up to 4 distinct valid-format session tokens in case a sibling subdomain or
     // older path tossed a stale/malformed cookie of the same name ahead of ours.
     let mut seen_tokens: Vec<&str> = Vec::new();
-    for raw in auth::cookie_values(cookies, &app.cfg.security.cookie_name) {
+    for raw in auth::cookie_values_bytes(cookies, &app.cfg.security.cookie_name) {
         if let Some(tok) = auth::valid_token(raw)
             && !seen_tokens.contains(&tok)
         {
@@ -86,14 +82,13 @@ pub async fn handler(
     }
 
     let lookup = tokio::time::timeout(Duration::from_secs(2), async {
-        for h in hashes {
-            match app.store.session(&h).await {
-                Ok(Some(s)) => return Ok(Some((h, s))),
-                Ok(None) => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(None)
+        let sessions = app.store.sessions(&hashes).await?;
+        Ok::<_, fred::prelude::Error>(
+            hashes
+                .into_iter()
+                .zip(sessions)
+                .find_map(|(h, s)| s.map(|s| (h, s))),
+        )
     })
     .await;
     let (hash, session) = match lookup {
@@ -130,6 +125,9 @@ pub async fn handler(
     } else {
         max
     };
+    // Keep the outbound write buffer ceiling large enough for 256 KiB pasted images and
+    // capped Presence frames even when an operator configures a smaller inbound `max_message_bytes`.
+    let max_write_buf = crate::drafts::MAX_IMAGE_FRAME_BYTES.max(wire_max) + 64 * 1024;
     // Small buffers: tungstenite's defaults (128 KiB read + 128 KiB write per socket)
     // cost ~3 GiB at 20 000 connections, while messages are small. The read buffer grows
     // when a larger message arrives (up to max_message_size).
@@ -137,7 +135,7 @@ pub async fn handler(
         .max_frame_size(wire_max)
         .read_buffer_size(4 * 1024)
         .write_buffer_size(0)
-        .max_write_buffer_size(wire_max + 1024)
+        .max_write_buffer_size(max_write_buf)
         .on_upgrade(move |socket| run::serve(app, registration, hash, session, socket))
 }
 

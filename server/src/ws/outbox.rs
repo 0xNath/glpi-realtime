@@ -112,4 +112,8 @@ impl Outbox {
     pub(super) fn anon_view(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.anon_view)
     }
+
+    pub(super) fn is_anon_view(&self) -> bool {
+        self.anon_view.load(Ordering::Acquire)
+    }
 }

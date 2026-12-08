@@ -143,7 +143,7 @@ async fn every_request_is_answered_during_the_outage() {
         assert_eq!(r["t"], "error", "{r}");
         assert_eq!(r["message"], "temporarily unavailable", "{r}");
     }
-    // Nothing to read: following the draft is refused, as for a draft that does not exist.
+    // Nothing to read: Valkey outage returns `internal` (temporarily unavailable), not `forbidden`.
     send(
         &mut ws,
         json!({"v":1,"id":14,"t":"draft_watch","room":"Ticket:5","kind":"followup","on":true}),
@@ -151,6 +151,7 @@ async fn every_request_is_answered_during_the_outage() {
     .await;
     let r = reply(&mut ws, 14, Duration::from_secs(5)).await.unwrap();
     assert_eq!(r["t"], "error", "{r}");
+    assert_eq!(r["code"], "internal", "{r}");
     // Requests without an answer of their own: logged, nothing sent, the connection stays.
     for msg in [
         json!({"v":1,"t":"activity","active":false}),
