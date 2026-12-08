@@ -93,6 +93,10 @@ export const MAX_META_VAL = 256;
 /** localStorage fallback limits. */
 export const LOCAL_MAX_BYTES = 48 * 1024;
 export const LOCAL_TTL_MS = 24 * 60 * 60 * 1000;
+export const LOCAL_MAX_KEYS = 25;
+const LOCAL_KEY_PREFIX = "glpi-rt-draft:";
+/** Maximum fixed-point passes before HTML pre-strippers fail closed to plain text. */
+const MAX_STRIP_PASSES = 4;
 
 const ALLOWED_IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const VALID_IMAGE_ID = /^[a-f0-9]{16,64}$/;
@@ -143,20 +147,30 @@ export async function hashImageId(mime: string, data: string): Promise<string> {
   return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0") + (h1 ^ h2).toString(16).padStart(8, "0") + bytes.length.toString(16).padStart(8, "0");
 }
 
-const DATA_IMG_TAG = /<img\b[^>]*\bsrc\s*=\s*(?:"(data:[^"]*)"|'(data:[^']*)'|(data:[^\s>]*))[^>]*>/gi;
+const DATA_IMG_TAG = /<img\b[^<>]*\bsrc\s*=\s*(?:"(data:[^"]*)"|'(data:[^']*)'|(data:[^\s<>]*))[^<>]*>/gi;
 const DATA_URL_B64 = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
+
+/** ASCII-only lowercasing preserving 1:1 UTF-16 code-unit lengths (safe for Turkish `İ`). */
+function asciiLower(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    out += c >= 0x41 && c <= 0x5a ? String.fromCharCode(c + 32) : s[i]!;
+  }
+  return out;
+}
 
 /**
  * Strips `<tag>...</tag>` blocks (including malformed closing tags such as `</script\t\n bar>`,
  * unclosed opening tags, and nested obfuscations like `<scr<script></script>ipt>`) in a
- * fixed-point loop without tag-filtering regular expressions.
+ * bounded fixed-point loop without tag-filtering regular expressions.
  */
-function stripTagBlocks(html: string, tag: string, replacement = ""): string {
+function stripTagBlocksPass(html: string, tag: string, replacement = ""): { html: string; converged: boolean } {
   const open = `<${tag}`;
   const close = `</${tag}`;
   let cur = html;
-  for (;;) {
-    const lower = cur.toLowerCase();
+  for (let pass = 0; pass < MAX_STRIP_PASSES; pass++) {
+    const lower = asciiLower(cur);
     let out = "";
     let pos = 0;
     let changed = false;
@@ -193,9 +207,15 @@ function stripTagBlocks(html: string, tag: string, replacement = ""): string {
       }
       pos = closedAt === -1 ? cur.length : closedAt;
     }
-    if (!changed) return out;
+    if (!changed) return { html: out, converged: true };
     cur = out;
   }
+  return { html: cur, converged: false };
+}
+
+function stripTagBlocks(html: string, tag: string, replacement = ""): string {
+  const res = stripTagBlocksPass(html, tag, replacement);
+  return res.converged ? res.html : escapeHtmlText(stripAllTags(res.html));
 }
 
 /**
@@ -247,7 +267,7 @@ export async function extractPastedImages(html: string): Promise<{ html: string;
   return { html: out, images };
 }
 
-const PLACEHOLDER_IMG_TAG = /<img\b[^>]*\bdata-glpi-rt-img\s*=\s*["']([a-f0-9]{16,64})["'][^>]*>/gi;
+const PLACEHOLDER_IMG_TAG = /<img\b[^<>]*\bdata-glpi-rt-img\s*=\s*["']([a-f0-9]{16,64})["'][^<>]*>/gi;
 
 /** Lists unique `image_id` placeholders present in shared draft HTML. */
 export function draftImageIds(html: string): string[] {
@@ -413,6 +433,62 @@ function defaultStorage(): Storage | null {
   }
 }
 
+/** Sweeps expired/corrupt `glpi-rt-draft:` entries and caps total keys (or evicts oldest on quota pressure). */
+function pruneLocalDrafts(storage: Storage, now: number, maxKeys: number, keepKey?: string, evictFraction = 0): number {
+  const live: { key: string; savedAt: number }[] = [];
+  let removed = 0;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k && k.startsWith(LOCAL_KEY_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) {
+      if (k === keepKey) continue;
+      let raw: string | null = null;
+      try {
+        raw = storage.getItem(k);
+      } catch {
+        continue;
+      }
+      if (!raw) {
+        storage.removeItem(k);
+        removed++;
+        continue;
+      }
+      try {
+        const p = JSON.parse(raw) as Partial<LocalDraft>;
+        const savedAt = typeof p?.savedAt === "number" && Number.isFinite(p.savedAt) ? p.savedAt : -1;
+        if (savedAt < 0 || now - savedAt > LOCAL_TTL_MS || savedAt > now + 60_000) {
+          storage.removeItem(k);
+          removed++;
+        } else {
+          live.push({ key: k, savedAt });
+        }
+      } catch {
+        storage.removeItem(k);
+        removed++;
+      }
+    }
+    const budget = Math.max(0, keepKey ? maxKeys - 1 : maxKeys);
+    let toDrop = Math.max(0, live.length - budget);
+    if (evictFraction > 0 && live.length > 0) {
+      toDrop = Math.max(toDrop, Math.max(1, Math.ceil(live.length * evictFraction)));
+    }
+    if (toDrop > 0) {
+      live.sort((a, b) => a.savedAt - b.savedAt);
+      const count = Math.min(toDrop, live.length);
+      for (let i = 0; i < count; i++) {
+        storage.removeItem(live[i]!.key);
+        removed++;
+      }
+    }
+  } catch {
+    /* storage iteration unavailable */
+  }
+  return removed;
+}
+
 export function saveLocalDraft(
   room: string,
   kind: DraftKind,
@@ -438,10 +514,22 @@ export function saveLocalDraft(
     savedAt: now,
   });
   if (utf8Bytes(payload) > LOCAL_MAX_BYTES) return false;
+  pruneLocalDrafts(storage, now, LOCAL_MAX_KEYS, key);
   try {
     storage.setItem(key, payload);
     return true;
   } catch {
+    // QuotaExceededError: evict half of the actually present live draft keys (at least 1) and retry.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const evicted = pruneLocalDrafts(storage, now, LOCAL_MAX_KEYS, key, 0.5);
+      if (evicted === 0) break;
+      try {
+        storage.setItem(key, payload);
+        return true;
+      } catch {
+        /* try evicting more */
+      }
+    }
     return false;
   }
 }
@@ -734,13 +822,16 @@ function escapeHtmlAttr(s: string): string {
   return escapeHtmlText(s).replace(/"/g, "&quot;");
 }
 
-/** Strips HTML comments (`<!--...-->`, `<!--...--!>`, `<!-->`, `<!--->`, unclosed `<!--`). */
-function stripHtmlComments(html: string): string {
+/** Strips HTML comments (`<!--...-->`, `<!--...--!>`, `<!-->`, `<!--->`, unclosed `<!--`) in O(N). */
+function stripHtmlCommentsPass(html: string): { html: string; converged: boolean } {
   let cur = html;
-  for (;;) {
+  for (let pass = 0; pass < MAX_STRIP_PASSES; pass++) {
     let out = "";
     let pos = 0;
     let changed = false;
+    // Monotonic search cursors prevent O(N^2) rescanning when one closing form is absent.
+    let nextStd = -2;
+    let nextBang = -2;
     while (pos < cur.length) {
       const idx = cur.indexOf("<!--", pos);
       if (idx === -1) {
@@ -759,21 +850,22 @@ function stripHtmlComments(html: string): string {
         continue;
       }
       const after = idx + 4;
-      const endStd = cur.indexOf("-->", after);
-      const endBang = cur.indexOf("--!>", after);
-      if (endStd === -1 && endBang === -1) {
+      if (nextStd !== -1 && nextStd < after) nextStd = cur.indexOf("-->", after);
+      if (nextBang !== -1 && nextBang < after) nextBang = cur.indexOf("--!>", after);
+      if (nextStd === -1 && nextBang === -1) {
         pos = cur.length;
         break;
       }
-      if (endStd !== -1 && (endBang === -1 || endStd < endBang)) {
-        pos = endStd + 3;
+      if (nextStd !== -1 && (nextBang === -1 || nextStd < nextBang)) {
+        pos = nextStd + 3;
       } else {
-        pos = endBang + 4;
+        pos = nextBang + 4;
       }
     }
-    if (!changed) return out;
+    if (!changed) return { html: out, converged: true };
     cur = out;
   }
+  return { html: cur, converged: false };
 }
 
 /**
@@ -939,16 +1031,31 @@ function stripAllTags(html: string): string {
  */
 export function sanitizeDraftHtml(html: string, domParser?: typeof DOMParser): string {
   if (!html) return "";
-  // Pre-strip rawtext/foreign blocks (to a global fixed point), HTML comments, and inline `on*`
-  // attributes before DOMParser runs so Chromium cannot hit `script-src-attr` CSP at parse time.
+  // Pre-strip rawtext/foreign blocks and HTML comments with bounded passes; fail closed to
+  // plain text on adversarial deeply nested payloads so sanitization stays strictly O(N).
   let pre = html;
-  for (;;) {
-    let next = stripHtmlComments(pre);
-    for (const tag of PRE_STRIP_BLOCKS) {
-      next = stripTagBlocks(next, tag);
+  let converged = false;
+  for (let pass = 0; pass < MAX_STRIP_PASSES; pass++) {
+    const cRes = stripHtmlCommentsPass(pre);
+    if (!cRes.converged) {
+      return escapeHtmlText(stripAllTags(cRes.html));
     }
-    if (next === pre) break;
+    let next = cRes.html;
+    for (const tag of PRE_STRIP_BLOCKS) {
+      const tRes = stripTagBlocksPass(next, tag);
+      if (!tRes.converged) {
+        return escapeHtmlText(stripAllTags(tRes.html));
+      }
+      next = tRes.html;
+    }
+    if (next === pre) {
+      converged = true;
+      break;
+    }
     pre = next;
+  }
+  if (!converged) {
+    return escapeHtmlText(stripAllTags(pre));
   }
   pre = stripInlineEventAttrs(pre);
   const DP = domParser ?? (typeof globalThis.DOMParser === "function" ? globalThis.DOMParser : undefined);
@@ -974,8 +1081,8 @@ const PREVIEW_ENTITIES: Record<string, string> = {
 export function draftPreview(html: string, maxLen = 100): string {
   if (!html) return "";
   const text = stripTagBlocks(stripTagBlocks(html, "script", " "), "style", " ")
-    .replace(/<img\b[^>]*>/gi, " [image] ")
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<img\b[^<>]*>/gi, " [image] ")
+    .replace(/<[^<>]+>/g, " ")
     .replace(/&(nbsp|amp|lt|gt|quot|#39|apos);/gi, (m, e: string) => PREVIEW_ENTITIES[e.toLowerCase()] ?? m)
     .replace(/\s+/g, " ")
     .trim();
@@ -999,7 +1106,7 @@ export function draftAge(
 
 /** Removes what must not be shared: pasted images (data URLs, huge) and scripts. */
 export function cleanHtml(html: string): string {
-  return stripTagBlocks(html.replace(/<img\b[^>]*\bsrc\s*=\s*["']?data:[^>]*>/gi, "[image]"), "script");
+  return stripTagBlocks(html.replace(/<img\b[^<>]*\bsrc\s*=\s*["']?data:[^<>]*>/gi, "[image]"), "script");
 }
 
 /**
@@ -1041,7 +1148,7 @@ const DOCUMENT_SRC = /^\/(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*\/)*front\/document\.s
 /** Same-origin image sources of a draft (documents uploaded to GLPI). */
 export function imageSources(html: string): string[] {
   const out = new Set<string>();
-  for (const [, raw = ""] of html.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) {
+  for (const [, raw = ""] of html.matchAll(/<img\b[^<>]*\bsrc\s*=\s*["']([^"'<>]+)["']/gi)) {
     const src = raw.replace(/&amp;/g, "&");
     if (DOCUMENT_SRC.test(src)) out.add(src);
   }
@@ -1170,6 +1277,9 @@ const TEXT = register("drafts", {
 export interface DraftClient {
   conn: string | null;
   user: { id: number } | null;
+  state?: string;
+  isJoined?(room: string): boolean;
+  onState?(cb: (s: string) => void): () => void;
   send(msg: ClientMsg): number;
   on<K extends ServerMsg["t"]>(type: K, h: (msg: ServerMsgOf<K>) => void): () => void;
 }
@@ -1285,6 +1395,14 @@ export class SharedDrafts {
     block: Element;
     shared: boolean;
     localSaved: boolean;
+    /** True once the draft exists on the server (sent via `draft` or taken over). */
+    serverLive?: boolean;
+    /** True while the local HTML exceeds `MAX_HTML` (cleared when shrunk back under limit). */
+    tooLarge?: boolean;
+    /** True while `continueWith` is populating TinyMCE/meta to suppress spurious `scheduleSave`. */
+    initializing?: boolean;
+    /** True while `handoff()` is flushing pending edits asynchronously before sending `draft_handoff`. */
+    handingOff?: boolean;
     lastSent?: LastSentDraft | null;
     inFlight?: number;
     timer?: ReturnType<typeof setTimeout> | undefined;
@@ -1320,6 +1438,7 @@ export class SharedDrafts {
     e.preventDefault();
     e.returnValue = "";
   };
+  private readonly offState: (() => void) | undefined;
   /** Called when placeholders must be drawn again (infos/watch/request changed). */
   onChange: () => void = () => {};
   /** Called when a draft is resumed/taken over into this tab's answer block. */
@@ -1391,11 +1510,12 @@ export class SharedDrafts {
       if (w && w.kind === m.kind && w.draftId === m.draft_id && w.shared && m.writer) {
         if (m.writer.conn !== client.conn) {
           w.shared = false;
+          w.tooLarge = false;
           w.lastSent = null;
           w.inFlight = 0;
           this.incomingRequests.clear();
           this.clearWriterUi(w.block);
-          this.note(w.block, TEXT[this.lang].taken(m.writer.name));
+          this.note(w.block, TEXT[this.lang].taken(m.writer.name), "taken");
         } else if (typeof m.rev === "number" && m.rev > 0) {
           const prevRev = was?.rev ?? 0;
           if (m.rev > prevRev && (w.inFlight ?? 0) > 0) {
@@ -1499,6 +1619,7 @@ export class SharedDrafts {
           const recoverable = m.code === "internal" || m.code === "bad_request" || m.code === "rate_limited";
           if (recoverable && cur && cur.block === handoff.block && draftKey(cur.kind, cur.draftId) === handoff.key) {
             cur.shared = true;
+            cur.serverLive = true;
             cur.lastSent = null;
             cur.block.querySelector(".glpi-rt-draft-note")?.remove();
             this.renderWriterBar(cur.block);
@@ -1536,33 +1657,52 @@ export class SharedDrafts {
       w.lastSent = null;
       if (m.code === "locked") {
         w.shared = false;
+        w.tooLarge = false;
         this.incomingRequests.clear();
         this.clearWriterUi(w.block);
-        this.note(w.block, TEXT[this.lang].shared(this.infos.get(key)?.writer?.name ?? "?"));
+        this.note(w.block, TEXT[this.lang].shared(this.infos.get(key)?.writer?.name ?? "?"), "shared");
       } else if (m.code === "forbidden") {
         // Not shared: only those who may see private answers share theirs (the form works as usual).
         w.shared = false;
+        w.tooLarge = false;
         this.incomingRequests.clear();
         this.clearWriterUi(w.block);
       } else if (m.code === "too_many_drafts") {
         w.shared = false;
+        w.tooLarge = false;
         this.incomingRequests.clear();
         this.clearWriterUi(w.block);
-        this.note(w.block, TEXT[this.lang].tooMany);
+        this.note(w.block, TEXT[this.lang].tooMany, "too-many");
       } else if (m.code === "too_large") {
-        this.note(w.block, TEXT[this.lang].tooLarge);
+        w.tooLarge = true;
+        this.note(w.block, TEXT[this.lang].tooLarge, "too-large");
       }
     });
 
     client.on("subscribed", (m) => {
-      // Reconnected: our draft is ours again only if nobody took it meanwhile.
-      if (m.room === room && this.writing) {
-        this.writing.lastSent = null;
-        this.writing.inFlight = 0;
-        this.renderWriterBar(this.writing.block);
-        if (this.writing.shared) void this.share();
+      // Reconnected: Valkey may have dropped pasted image keys while offline; re-upload on next share.
+      if (m.room === room) {
+        this.uploadedImages.clear();
+        this.pendingImagePuts.clear();
+        if (this.writing) {
+          this.writing.lastSent = null;
+          this.writing.inFlight = 0;
+          this.renderWriterBar(this.writing.block);
+          if (this.writing.shared && !this.writing.initializing) void this.share();
+        }
       }
     });
+
+    this.offState = client.onState?.(() => {
+      if (this.writing) this.renderWriterBar(this.writing.block);
+    });
+  }
+
+  private isOnline(): boolean {
+    if (!this.client.conn) return false;
+    if (this.client.state !== undefined && this.client.state !== "open") return false;
+    if (this.client.isJoined !== undefined && !this.client.isJoined(this.room)) return false;
+    return true;
   }
 
   /** Returns the DraftInfo for `(kind, draftId)`, or the first draft of `kind` if `draftId` is omitted. */
@@ -1633,12 +1773,19 @@ export class SharedDrafts {
   decorate(el: HTMLElement, info: DraftInfo): void {
     const body = el.querySelector(SEL.cardBody) ?? el;
     body.querySelector(".glpi-rt-draft-actions")?.remove();
-    body.querySelector(".glpi-rt-draft-view")?.remove();
     body.querySelector(".glpi-rt-draft-own-meta")?.remove();
+    const key = draftKey(info.kind, info.draftId);
+    const keepView =
+      info.writer?.conn !== this.client.conn &&
+      !this.isOwnOtherSession(info) &&
+      this.watching?.key === key &&
+      this.frames.has(key);
+    const existingView = body.querySelector(".glpi-rt-draft-view");
+    const keepExistingView = keepView && existingView !== null && existingView.contains(this.frames.get(key)!);
+    if (!keepExistingView) existingView?.remove();
     if (info.writer?.conn === this.client.conn) return;
 
     const t = TEXT[this.lang];
-    const key = draftKey(info.kind, info.draftId);
     const actions = h("div", { class: "glpi-rt-draft-actions" });
 
     if (this.isOwnOtherSession(info)) {
@@ -1676,15 +1823,17 @@ export class SharedDrafts {
     }
 
     if (this.watching?.key === key) {
-      const frame =
-        this.frames.get(key) ??
-        (h("iframe", {
-          sandbox: "",
-          title: KIND_NAME[this.lang][info.kind],
-          referrerpolicy: "no-referrer",
-        }) as HTMLIFrameElement);
-      this.frames.set(key, frame);
-      body.append(h("div", { class: "glpi-rt-draft-view" }, frame));
+      if (!keepExistingView) {
+        const frame =
+          this.frames.get(key) ??
+          (h("iframe", {
+            sandbox: "",
+            title: KIND_NAME[this.lang][info.kind],
+            referrerpolicy: "no-referrer",
+          }) as HTMLIFrameElement);
+        this.frames.set(key, frame);
+        body.append(h("div", { class: "glpi-rt-draft-view" }, frame));
+      }
       actions.append(
         h("button", {
           type: "button",
@@ -1769,7 +1918,28 @@ export class SharedDrafts {
 
   private handoff(toConn?: string, toName?: string): void {
     const w = this.writing;
-    if (!w?.shared) return;
+    if (!w?.shared || w.tooLarge || w.handingOff || !this.isOnline()) return;
+    if (w.timer !== undefined || this.pendingSync) {
+      // Flush pending local keystrokes before handing off so the recipient gets the latest text.
+      clearTimeout(w.timer);
+      w.timer = undefined;
+      w.handingOff = true;
+      void this.share()
+        .then(() => {
+          if (this.writing === w && w.shared && !w.tooLarge && this.isOnline()) {
+            this.finishHandoff(w, toConn, toName);
+          }
+        })
+        .finally(() => {
+          w.handingOff = false;
+        });
+      return;
+    }
+    this.finishHandoff(w, toConn, toName);
+  }
+
+  private finishHandoff(w: NonNullable<SharedDrafts["writing"]>, toConn?: string, toName?: string): void {
+    if (!this.isOnline() || w.tooLarge) return;
     clearTimeout(w.timer);
     w.timer = undefined;
     this.pendingSync = false;
@@ -1783,6 +1953,8 @@ export class SharedDrafts {
     }
     this.pendingHandoffs.set(reqId, { key: draftKey(w.kind, w.draftId), block: w.block });
     w.shared = false;
+    w.serverLive = false;
+    w.tooLarge = false;
     w.lastSent = null;
     w.inFlight = 0;
     this.incomingRequests.clear();
@@ -1791,7 +1963,7 @@ export class SharedDrafts {
     this.pendingPatches.clear();
     this.clearWriterUi(w.block);
     const t = TEXT[this.lang];
-    this.note(w.block, toName ? t.handedOffTo(toName) : t.handedOff);
+    this.note(w.block, toName ? t.handedOffTo(toName) : t.handedOff, "handed-off");
   }
 
   private blockOf(kind: DraftKind): Element | null {
@@ -1835,7 +2007,7 @@ export class SharedDrafts {
 
   private scheduleSave(markPending = true): void {
     const w = this.writing;
-    if (!w) return;
+    if (!w || w.initializing) return;
     clearTimeout(w.timer);
     if (markPending && !this.pendingSync) {
       this.pendingSync = true;
@@ -1851,7 +2023,7 @@ export class SharedDrafts {
     const resuming = this.writing?.block === block;
     if (!resuming) {
       if (this.writing) this.stopWriting();
-      this.writing = { kind, draftId: newDraftId(), block, shared: true, localSaved: false };
+      this.writing = { kind, draftId: newDraftId(), block, shared: true, localSaved: false, serverLive: false };
       this.incomingRequests.clear();
       this.renderWriterBar(block);
       if (!this.hasOwnServerDraft(kind)) {
@@ -1863,8 +2035,10 @@ export class SharedDrafts {
     const ed = await this.editorIn(block);
     if (!ed || this.writing?.block !== block) return;
     this.bindEditor(block, ed);
-    // What was typed (or prefilled by a GLPI template) before we listened is shared too.
-    if (!resuming) this.scheduleSave(false);
+    // What was typed (or prefilled by a GLPI template) before we listened is shared right away.
+    if (!resuming && ed.getContent().trim()) {
+      void this.share();
+    }
   }
 
   /** Fetches a pasted image by id, cached per `(kind, draftId, imageId)`. */
@@ -1915,26 +2089,42 @@ export class SharedDrafts {
   /** Sends our draft (uploading new pasted images once) and updates the localStorage fallback. */
   private async share(): Promise<void> {
     const w = this.writing;
-    if (!w) {
-      this.pendingSync = false;
+    if (!w || w.initializing) {
+      if (!w) this.pendingSync = false;
       return;
     }
     w.timer = undefined;
     const ed = await this.editorIn(w.block, 0);
     const { html, images } = await extractPastedImages(ed?.getContent() ?? "");
-    if (this.writing !== w) return;
+    if (this.writing !== w || w.initializing) return;
     const priv = !!w.block.querySelector<HTMLInputElement>(SEL.isPrivate)?.checked;
     const meta = captureMeta(w.block);
     const uid = this.localUserId();
     if (!html.trim()) {
       if (uid !== null) clearLocalDraft(this.room, w.kind, this.storage, uid);
       w.localSaved = false;
+      if (w.tooLarge) {
+        w.tooLarge = false;
+        this.clearNote(w.block, "too-large");
+      }
       if (!w.timer) this.pendingSync = false;
       this.renderWriterBar(w.block);
       return;
     }
+    if (utf8Bytes(html) > MAX_HTML) {
+      w.tooLarge = true;
+      w.localSaved = false;
+      if (w.shared) this.note(w.block, TEXT[this.lang].tooLarge, "too-large");
+      if (!w.timer) this.pendingSync = false;
+      this.renderWriterBar(w.block);
+      return;
+    }
+    if (w.tooLarge) {
+      w.tooLarge = false;
+      this.clearNote(w.block, "too-large");
+    }
     w.localSaved = uid !== null && saveLocalDraft(this.room, w.kind, { html, private: priv, meta }, this.storage, this.now(), uid);
-    if (w.shared && this.client.conn) {
+    if (w.shared && this.isOnline()) {
       const key = draftKey(w.kind, w.draftId);
       for (const img of images) {
         const imgKey = `${key}:${img.imageId}`;
@@ -1996,9 +2186,10 @@ export class SharedDrafts {
           });
           this.pending.set(id, key);
         }
+        w.serverLive = true;
         w.inFlight = (w.inFlight ?? 0) + 1;
         w.lastSent = {
-          conn: this.client.conn,
+          conn: this.client.conn!,
           html,
           priv,
           metaKey,
@@ -2033,6 +2224,7 @@ export class SharedDrafts {
     this.pendingSync = false;
     this.pendingImagePuts.clear();
     this.pendingHandoffs.clear();
+    this.offState?.();
     this.doc.defaultView?.removeEventListener("beforeunload", this.onBeforeUnload);
   }
 
@@ -2052,8 +2244,23 @@ export class SharedDrafts {
     body.querySelector(".glpi-rt-draft-local")?.remove();
     body.querySelector(".glpi-rt-draft-note")?.remove();
 
-    if (this.writing && this.writing.block !== block) this.stopWriting();
-    this.writing = { kind, draftId, block, shared: true, localSaved: false };
+    if (this.writing && (this.writing.block !== block || this.writing.draftId !== draftId)) {
+      this.stopWriting();
+    } else if (this.writing) {
+      clearTimeout(this.writing.timer);
+      this.writing.timer = undefined;
+      this.pendingSync = false;
+    }
+    const nextWriting: NonNullable<SharedDrafts["writing"]> = {
+      kind,
+      draftId,
+      block,
+      shared: true,
+      localSaved: false,
+      serverLive: true,
+      initializing: true,
+    };
+    this.writing = nextWriting;
     this.incomingRequests.clear();
     this.uploadedImages.clear();
     for (const imgId of draftImageIds(html)) {
@@ -2063,16 +2270,23 @@ export class SharedDrafts {
 
     const bs = globalThis.bootstrap;
     bs?.Collapse?.getOrCreateInstance?.(block, { toggle: false })?.show?.();
-    const [ed, resolvedHtml] = await Promise.all([
-      this.editorIn(block),
-      this.resolveDraftImages(kind, draftId, html),
-    ]);
-    if (!ed || this.writing?.block !== block || this.writing.draftId !== draftId) return;
-    this.bindEditor(block, ed);
-    ed.setContent(sanitizeDraftHtml(resolvedHtml));
-    restoreMeta(block, meta);
-    const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
-    if (box && box.checked !== priv) box.click();
+    let populated = false;
+    try {
+      const [ed, resolvedHtml] = await Promise.all([
+        this.editorIn(block),
+        this.resolveDraftImages(kind, draftId, html),
+      ]);
+      if (!ed || this.writing !== nextWriting) return;
+      this.bindEditor(block, ed);
+      ed.setContent(sanitizeDraftHtml(resolvedHtml));
+      restoreMeta(block, meta);
+      const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
+      if (box && box.checked !== priv) box.click();
+      populated = true;
+    } finally {
+      nextWriting.initializing = false;
+    }
+    if (!populated) return;
     // A solution taken over brings its locks along (same rules: the writer was away).
     if (kind === "solution") {
       this.client.send({ t: "lock", room: this.room, scope: "solution", force: true });
@@ -2085,7 +2299,11 @@ export class SharedDrafts {
     const body = block.querySelector(SEL.cardBody) ?? block;
     body.querySelector(".glpi-rt-draft-bar")?.remove();
     if (!this.writing || this.writing.block !== block) return;
-    const isShared = this.writing.shared && !!this.client.conn;
+    const isShared = this.writing.shared && this.isOnline();
+    const canHandoff =
+      isShared &&
+      !this.writing.tooLarge &&
+      (!!this.writing.serverLive || this.infos.has(draftKey(this.writing.kind, this.writing.draftId)));
     if (!isShared && !this.writing.localSaved && !this.pendingSync) return;
     const t = TEXT[this.lang];
     const status = this.pendingSync
@@ -2123,7 +2341,7 @@ export class SharedDrafts {
         ),
       );
     }
-    const bar = isShared
+    const bar = canHandoff
       ? h(
           "div",
           { class: "glpi-rt-draft-bar" },
@@ -2210,7 +2428,8 @@ export class SharedDrafts {
             banner.remove();
             void this.editorIn(block, 0).then((ed) => {
               if (!ed) return;
-              ed.setContent(sanitizeDraftHtml(local.html));
+              // Replace server-only pasted-image placeholders whose Valkey keys may have expired.
+              ed.setContent(sanitizeDraftHtml(local.html.replace(PLACEHOLDER_IMG_TAG, "[image]")));
               restoreMeta(block, local.meta);
               const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
               if (box && box.checked !== local.private) box.click();
@@ -2247,13 +2466,21 @@ export class SharedDrafts {
     body.querySelector(".glpi-rt-draft-requests")?.remove();
   }
 
-  private note(block: Element, text: string): void {
+  private note(block: Element, text: string, kind = ""): void {
     const body = block.querySelector(SEL.cardBody) ?? block;
     let el = body.querySelector<HTMLElement>(".glpi-rt-draft-note");
     if (!el) {
       el = h("div", { class: "glpi-rt-draft-note", role: "status" });
       body.prepend(el);
     }
+    if (kind) el.setAttribute("data-note-kind", kind);
+    else el.removeAttribute("data-note-kind");
     el.textContent = text;
+  }
+
+  private clearNote(block: Element, kind: string): void {
+    const body = block.querySelector(SEL.cardBody) ?? block;
+    const el = body.querySelector<HTMLElement>(".glpi-rt-draft-note");
+    if (el && el.getAttribute("data-note-kind") === kind) el.remove();
   }
 }

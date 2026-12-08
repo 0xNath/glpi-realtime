@@ -518,3 +518,35 @@ test("LiveTimeline detects solution takeover across reconnect and preserves pend
   assert.deepEqual(r2?.replaced, ["ITILFollowup:1"], "pending key preserved across failed refresh");
   assert.match(document.querySelector('[data-items-id="1"]')?.textContent ?? "", /edited-v2/);
 });
+
+test("Pass 3: LiveTimeline preserves watched draft iframe across repeated presence refreshes", async (t) => {
+  const { document, emit } = setup(t, []);
+
+  // Bob is composing a followup and shares a draft.
+  emit("presence", { room: ROOM, users: [ME, { ...BOB, composing: "followup" }] });
+  emit("draft_info", {
+    room: ROOM,
+    kind: "followup",
+    draft_id: "d-live",
+    writer: { id: BOB.id, name: BOB.name, conn: BOB.conn, since: 1 },
+    private: false,
+    updated: 1,
+    away: false,
+    rev: 1,
+  });
+
+  const joinBtn = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Join"));
+  assert.ok(joinBtn, "Join button rendered on Bob's composing placeholder");
+  joinBtn.click();
+
+  const iframe1 = document.querySelector(".glpi-rt-composing iframe");
+  assert.ok(iframe1, "watched draft iframe attached inside composing placeholder");
+
+  // Another presence update arrives (e.g., Carol joins the ticket): the watched iframe MUST stay in place!
+  emit("presence", {
+    room: ROOM,
+    users: [ME, { ...BOB, composing: "followup" }, { id: 3, name: "Carol", since: 2, active: true }],
+  });
+  const iframe2 = document.querySelector(".glpi-rt-composing iframe");
+  assert.equal(iframe2, iframe1, "LiveTimeline presence refresh must not detach/reload watched draft iframe");
+});

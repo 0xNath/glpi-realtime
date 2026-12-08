@@ -510,3 +510,163 @@ test("frameDoc sanitizes preview HTML (blocks meta-refresh CSP bypass, style, fo
   assert.ok(!out.includes("data:image/svg+xml"), `SVG must never be inlined: ${out}`);
   assert.ok(out.includes("data:image/png;base64,"), `PNG must be inlined cleanly: ${out}`);
 });
+
+test("Pass 3: sanitizeDraftHtml, comments, and image regexes stay strictly O(N) on 48 KiB adversarial payloads", async () => {
+  const { sanitizeDraftHtml, draftImageIds, extractPastedImages, draftPreview } = await import("../src/drafts.ts");
+  const { window } = page("<!doctype html><html><body></body></html>");
+  // Deeply nested `<scr<scr...<script></script>...ipt>` (2500 levels, ~30 KiB) — bounded passes fail closed in O(N).
+  const depth = 2500;
+  const nested = "<scr".repeat(depth) + "<script>alert(1)</script>" + "ipt>".repeat(depth);
+  const t0 = performance.now();
+  const out = sanitizeDraftHtml(nested, window.DOMParser);
+  const dt = performance.now() - t0;
+  assert.ok(!/<script/i.test(out) && !out.includes("<"), `deeply nested payload must fail closed without HTML tags: ${out.slice(0, 80)}`);
+  assert.ok(dt < 50, `expected bounded linear time (< 50 ms), took ${dt.toFixed(1)} ms`);
+
+  // O(N) comment stripping when one closing delimiter (`--!>` or `-->`) is absent.
+  const t1 = performance.now();
+  assert.equal(sanitizeDraftHtml("<!---->".repeat(7000) + "<p>ok</p>", window.DOMParser), "<p>ok</p>");
+  assert.equal(sanitizeDraftHtml("<!----!>".repeat(6144) + "<p>ok</p>", window.DOMParser), "<p>ok</p>");
+  assert.ok(performance.now() - t1 < 50, "49 KiB comment floods must finish in < 50 ms");
+
+  // O(N) unclosed <img> backtracking guards in draftImageIds / extractPastedImages / draftPreview.
+  const t2 = performance.now();
+  assert.deepEqual(draftImageIds('<img data-glpi-rt-img="0123456789abcdef" '.repeat(800)), []);
+  await extractPastedImages("<img src=data:a ".repeat(400));
+  draftPreview("<img ".repeat(5000));
+  assert.ok(performance.now() - t2 < 50, "unclosed <img> floods must finish in < 50 ms");
+});
+
+test("Pass 3: drafts pre-check MAX_HTML, hide Hand off on blank form, preserve watched iframe, prune localStorage, and clean old draft on continueWith", async () => {
+  const { MAX_HTML } = await import("../src/drafts.ts");
+  const { document } = page();
+  const sent: any[] = [];
+  const handlers = new Map<string, ((m: any) => void)[]>();
+  const client: DraftClient = {
+    conn: "c-me",
+    user: { id: 1 },
+    send: (m) => (sent.push(m), sent.length),
+    on: (t, h) => (handlers.set(t, [...(handlers.get(t) ?? []), h]), () => {}),
+  };
+  const emit = (t: string, m: any) => (handlers.get(t) ?? []).forEach((h) => h(m));
+  const storage = fakeStorage();
+
+  // 1. localStorage prunes expired and oldest keys above cap (25) and recovers from QuotaExceededError even with < 12 keys.
+  for (let i = 0; i < 30; i++) {
+    saveLocalDraft(`Ticket:${i + 1}`, "followup", { html: `<p>d${i}</p>`, private: false, meta: {} }, storage, 10_000 + i * 1000, 1);
+  }
+  assert.ok(storage.length <= 25, `localStorage keys must be capped at <= 25 (got ${storage.length})`);
+
+  const quotaMap = new Map<string, string>();
+  const quotaStorage: Storage = {
+    get length() {
+      return quotaMap.size;
+    },
+    clear: () => quotaMap.clear(),
+    getItem: (k: string) => quotaMap.get(k) ?? null,
+    key: (i: number) => [...quotaMap.keys()][i] ?? null,
+    removeItem: (k: string) => {
+      quotaMap.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      if (!quotaMap.has(k) && quotaMap.size >= 3) throw new Error("QuotaExceededError");
+      quotaMap.set(k, String(v));
+    },
+  };
+  saveLocalDraft("Ticket:1", "followup", { html: "<p>old1</p>", private: false, meta: {} }, quotaStorage, 1_000, 1);
+  saveLocalDraft("Ticket:2", "followup", { html: "<p>old2</p>", private: false, meta: {} }, quotaStorage, 2_000, 1);
+  saveLocalDraft("Ticket:3", "followup", { html: "<p>old3</p>", private: false, meta: {} }, quotaStorage, 3_000, 1);
+  const recovered = saveLocalDraft("Ticket:4", "followup", { html: "<p>new4</p>", private: false, meta: {} }, quotaStorage, 4_000, 1);
+  assert.equal(recovered, true, "QuotaExceededError with only 3 draft keys must evict oldest keys and succeed");
+  assert.equal(loadLocalDraft("Ticket:4", "followup", quotaStorage, 4_500, 1)?.html, "<p>new4</p>");
+  assert.equal(loadLocalDraft("Ticket:1", "followup", quotaStorage, 4_500, 1), null, "oldest draft evicted on quota pressure");
+
+  const drafts = new SharedDrafts(document, client, "Ticket:99", "en", { storage, now: () => 50_000 });
+  const block = document.createElement("div");
+  block.id = "new-ITILFollowup-block";
+  block.innerHTML = `<div class="card-body"><form><textarea name="content" id="c_p3"></textarea></form></div>`;
+  document.body.append(block);
+
+  let htmlContent = "";
+  let onCb: (() => void) | null = null;
+  (globalThis as any).tinymce = {
+    get: (id: string) =>
+      id === "c_p3"
+        ? {
+            initialized: true,
+            getContent: () => htmlContent,
+            setContent(v: string) {
+              htmlContent = v;
+              onCb?.();
+            },
+            on(_ev: string, fn: () => void) {
+              onCb = fn;
+            },
+          }
+        : null,
+  };
+
+  // 2. Opening a blank form must NOT render "Hand off" until a draft exists on the server.
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  const handOffBlank = [...block.querySelectorAll("button")].find((b) => b.textContent === "Hand off");
+  assert.equal(handOffBlank, undefined, "blank newly opened block must not show Hand off button");
+
+  // 3. Oversized HTML (> MAX_HTML) must NOT upload pasted images or send oversized draft frame.
+  const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  htmlContent = `<p>${"a".repeat(MAX_HTML + 100)}</p><img src="data:image/png;base64,${tinyPng}">`;
+  await (drafts as any).share();
+  assert.equal(sent.filter((m) => m.t === "draft_image_put" || m.t === "draft").length, 0, "oversized draft must not upload images or send draft");
+  assert.ok(block.querySelector(".glpi-rt-draft-note")?.textContent?.includes("too large"), "oversized draft displays tooLarge note");
+
+  // Shrinking back under MAX_HTML clears tooLarge note and shares cleanly.
+  htmlContent = "<p>ok now</p>";
+  await (drafts as any).share();
+  assert.equal(sent.filter((m) => m.t === "draft").length, 1, "valid draft sent after shrinking");
+  assert.equal(block.querySelector(".glpi-rt-draft-note"), null, "tooLarge note cleared once back under MAX_HTML");
+
+  // 4. Taking over a DIFFERENT draftId in the same block must end the old draft on server first.
+  const oldDraftId = sent.find((m) => m.t === "draft").draft_id;
+  emit("draft", {
+    room: "Ticket:99",
+    kind: "followup",
+    draft_id: "other-draft",
+    draft: { html: "<p>taken</p>", writer: { id: 1, name: "Me", conn: "c-me", since: 1 }, private: false, updated: 1, rev: 1 },
+  });
+  await tick();
+  assert.ok(
+    sent.some((m) => m.t === "draft_end" && m.draft_id === oldDraftId),
+    "continueWith for a different draftId in the same block must send draft_end for old draft",
+  );
+
+  // 5. Watched draft iframe is preserved in place across repeated decorate() calls (presence updates).
+  emit("draft_info", { room: "Ticket:99", kind: "task", draft_id: "d-watch", writer: { id: 2, name: "Bob", conn: "c-bob", since: 1 }, private: false, updated: 1, away: false, rev: 1 });
+  const card = document.createElement("div");
+  document.body.append(card);
+  drafts.decorate(card, drafts.info("task", "d-watch")!);
+  [...card.querySelectorAll("button")].find((b) => b.textContent?.includes("Join"))!.click();
+  drafts.decorate(card, drafts.info("task", "d-watch")!);
+  const wrap1 = card.querySelector(".glpi-rt-draft-view");
+  const frame1 = card.querySelector("iframe");
+  assert.ok(wrap1 && frame1);
+  // Second decorate() (simulating a presence refresh) must keep the exact same .glpi-rt-draft-view & iframe without detaching.
+  drafts.decorate(card, drafts.info("task", "d-watch")!);
+  assert.equal(card.querySelector(".glpi-rt-draft-view"), wrap1, "watched draft view wrapper must stay attached across presence updates");
+  assert.equal(card.querySelector("iframe"), frame1, "watched iframe must not be detached/reloaded");
+
+  // 6. Local draft restore must strip unresolved <img data-glpi-rt-img="..."> placeholders.
+  saveLocalDraft("Ticket:99", "solution", { html: '<p>Hi <img data-glpi-rt-img="0123456789abcdef" alt="image"></p>', private: false, meta: {} }, storage, 49_000, 1);
+  const solBlock = document.createElement("div");
+  solBlock.id = "new-ITILSolution-block";
+  solBlock.innerHTML = `<div class="card-body"><form><textarea name="content" id="c_sol"></textarea></form></div>`;
+  document.body.append(solBlock);
+  let restoredHtml = "";
+  (globalThis as any).tinymce = {
+    get: (id: string) => (id === "c_sol" ? { initialized: true, getContent: () => restoredHtml, setContent: (v: string) => (restoredHtml = v), on() {} } : null),
+  };
+  solBlock.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  [...solBlock.querySelectorAll("button")].find((b) => b.textContent === "Restore")!.click();
+  await tick();
+  assert.ok(!restoredHtml.includes("data-glpi-rt-img") && restoredHtml.includes("[image]"), `local restore must replace unresolved placeholders with [image]: ${restoredHtml}`);
+});

@@ -489,3 +489,25 @@ test("heartbeat missed-pong watchdog closes with valid WHATWG code and prunes ol
   assert.equal(ws1.closed, true);
   assert.equal(closedCode, 4008, "used valid WHATWG private close code");
 });
+
+test("Pass 3: RealtimeClient.send ignores non-open socket and swallows WebSocket.send throws", () => {
+  FakeWs.all = [];
+  const c = new RealtimeClient({ url: "wss://x/ws", WebSocket: FakeWs as unknown as typeof WebSocket });
+  c.start();
+  const ws = FakeWs.all[0]!;
+  // State is still "connecting" (before hello): send() must not transmit.
+  c.send({ t: "ping" });
+  assert.equal(ws.sent.length, 0, "send() must not transmit before hello (state !== open)");
+
+  ws.serverSays({ t: "hello", conn: "c1", user: { id: 1, name: "A" }, ping_interval: 30, lock_ttl: 30 });
+  // Simulate WebSocket closing (readyState = 2 CLOSING) or throwing InvalidStateError.
+  (ws as unknown as { readyState: number }).readyState = 2;
+  c.send({ t: "ping" });
+  assert.equal(ws.sent.length, 0, "send() must not transmit when readyState !== OPEN (1)");
+
+  (ws as unknown as { readyState: number }).readyState = 1;
+  ws.send = () => {
+    throw new Error("InvalidStateError");
+  };
+  assert.doesNotThrow(() => c.send({ t: "ping" }), "send() must catch WebSocket.send throws cleanly");
+});
