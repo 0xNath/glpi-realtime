@@ -25,7 +25,7 @@ use crate::config::Config;
 use crate::drafts::Kind;
 use crate::protocol::{self, ByeReason, Room, ServerMsg};
 use crate::registry::Registry;
-use crate::store::{Grant, Listener, ListenerOpen, Received, Store};
+use crate::store::{Grant, Listener, ListenerEvent, ListenerExit, Store};
 
 pub const MAX_EVENTS_PER_BATCH: usize = 64;
 pub const MAX_FIELDS: usize = 64;
@@ -671,84 +671,62 @@ impl Hub {
         store: Store,
         mut stop: watch::Receiver<bool>,
     ) {
-        let mut retry_delay = std::time::Duration::from_millis(250);
-        let mut reopened = false;
-        loop {
-            let mut sub = match Listener::open(
-                &cfg.valkey,
-                "events",
-                store.events_channel(),
-                &mut stop,
-            )
-            .await
-            {
-                ListenerOpen::Connected(sub) => sub,
-                ListenerOpen::Stopped => return,
-                ListenerOpen::NoPerm => {
-                    self.events_listener_failed.store(true, Ordering::Release);
-                    return;
-                }
-            };
-            let connected_at = std::time::Instant::now();
-            info!("listening to item events");
-            if reopened {
-                metrics::counter!("rt_pubsub_reconnects_total", "listener" => "events")
-                    .increment(1);
-                if !store.wait_ready(&mut stop).await {
-                    sub.quit().await;
-                    return;
-                }
-                self.resync();
-            }
-            let mut closed = false;
-            loop {
-                let text = tokio::select! {
-                    _ = stop.changed() => break,
-                    m = sub.recv() => match m {
-                        Received::Message(text) => text,
-                        // Events nobody can replay: wait for command pool, then resync every tab.
-                        Received::Gap => {
-                            if !store.wait_ready(&mut stop).await {
-                                break;
+        let wait_stop = stop.clone();
+        let exit = Listener::run(
+            &cfg.valkey,
+            "events",
+            store.events_channel(),
+            &mut stop,
+            |ev| {
+                let this = Arc::clone(&self);
+                let cfg = Arc::clone(&cfg);
+                let store = store.clone();
+                let mut wait_stop = wait_stop.clone();
+                async move {
+                    match ev {
+                        ListenerEvent::Connected { reopened } => {
+                            info!("listening to item events");
+                            if reopened {
+                                if !store.wait_ready(&mut wait_stop).await {
+                                    return false;
+                                }
+                                this.resync();
                             }
-                            self.resync();
-                            continue;
                         }
-                        Received::Closed => {
-                            closed = true;
-                            break;
+                        // Events nobody can replay: wait for command pool, then resync every tab.
+                        ListenerEvent::Gap => {
+                            if !store.wait_ready(&mut wait_stop).await {
+                                return false;
+                            }
+                            this.resync();
                         }
-                    },
-                };
-                match Batch::parse(&text, &cfg.security.allowed_itemtypes) {
-                    Some((room, batch)) => {
-                        metrics::counter!("rt_events_total").increment(batch.events.len() as u64);
-                        debug!(room = ?room.as_ref().map(Room::to_string), events = batch.events.len(), regrant = batch.regrant, "events: batch");
-                        self.dispatch(room.as_ref(), batch);
+                        ListenerEvent::Message(text) => {
+                            match Batch::parse(&text, &cfg.security.allowed_itemtypes) {
+                                Some((room, batch)) => {
+                                    metrics::counter!("rt_events_total")
+                                        .increment(batch.events.len() as u64);
+                                    debug!(
+                                        room = ?room.as_ref().map(Room::to_string),
+                                        events = batch.events.len(),
+                                        regrant = batch.regrant,
+                                        "events: batch"
+                                    );
+                                    this.dispatch(room.as_ref(), batch);
+                                }
+                                None => {
+                                    metrics::counter!("rt_events_rejected_total").increment(1);
+                                    warn!("events: malformed batch dropped");
+                                }
+                            }
+                        }
                     }
-                    None => {
-                        metrics::counter!("rt_events_rejected_total").increment(1);
-                        warn!("events: malformed batch dropped");
-                    }
+                    true
                 }
-            }
-            sub.quit().await;
-            if !closed || *stop.borrow() {
-                return;
-            }
-            reopened = true;
-            if connected_at.elapsed() >= std::time::Duration::from_secs(5) {
-                retry_delay = std::time::Duration::from_millis(250);
-            }
-            warn!(
-                retry_in_ms = retry_delay.as_millis() as u64,
-                "events listener closed, reconnecting"
-            );
-            tokio::select! {
-                _ = stop.changed() => return,
-                _ = tokio::time::sleep(retry_delay) => {}
-            }
-            retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(5));
+            },
+        )
+        .await;
+        if exit == ListenerExit::NoPerm {
+            self.events_listener_failed.store(true, Ordering::Release);
         }
     }
 

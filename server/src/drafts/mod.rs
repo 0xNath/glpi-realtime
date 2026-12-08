@@ -45,7 +45,7 @@ use crate::events::{Delivery, Hub};
 use crate::locks::Holder;
 use crate::presence::{Entry, now};
 use crate::protocol::{self, Room, ServerMsg};
-use crate::store::{Grant, Listener, ListenerOpen, Received, Store};
+use crate::store::{Grant, Listener, ListenerEvent, Store};
 
 use lua::{END, WRITE};
 
@@ -1423,42 +1423,15 @@ impl Drafts {
             let notify = Arc::clone(&notify);
             async move {
                 let channel = this.channel();
-                let mut retry_delay = std::time::Duration::from_millis(250);
-                let mut reopened = false;
-                loop {
-                    let mut sub =
-                        match Listener::open(&cfg.valkey, "drafts", channel.clone(), &mut stop)
-                            .await
-                        {
-                            ListenerOpen::Connected(sub) => sub,
-                            ListenerOpen::Stopped | ListenerOpen::NoPerm => break,
-                        };
-                    let connected_at = std::time::Instant::now();
-                    if reopened {
-                        metrics::counter!("rt_pubsub_reconnects_total", "listener" => "drafts")
-                            .increment(1);
+                Listener::run_sync(&cfg.valkey, "drafts", channel, &mut stop, |ev| match ev {
+                    ListenerEvent::Connected { reopened: false } => {}
+                    ListenerEvent::Connected { reopened: true } | ListenerEvent::Gap => {
                         gap.store(true, Ordering::Release);
                         notify.notify_one();
                     }
-                    let mut closed = false;
-                    loop {
-                        let text = tokio::select! {
-                            _ = stop.changed() => break,
-                            m = sub.recv() => match m {
-                                Received::Message(text) => text,
-                                Received::Gap => {
-                                    gap.store(true, Ordering::Release);
-                                    notify.notify_one();
-                                    continue;
-                                }
-                                Received::Closed => {
-                                    closed = true;
-                                    break;
-                                }
-                            },
-                        };
+                    ListenerEvent::Message(text) => {
                         let Ok(msg) = serde_json::from_str::<BusMsg>(&text) else {
-                            continue;
+                            return;
                         };
                         match msg {
                             BusMsg::Changed {
@@ -1469,12 +1442,12 @@ impl Drafts {
                                 info_only,
                             } => {
                                 if from == this.instance {
-                                    continue;
+                                    return;
                                 }
                                 let Some(room) =
                                     Room::parse(&room, &cfg.security.allowed_itemtypes)
                                 else {
-                                    continue;
+                                    return;
                                 };
                                 if this.hub.has_room(&room) && valid_draft_id(&draft_id) {
                                     debug!(%room, %draft_id, "drafts: remote change");
@@ -1502,18 +1475,18 @@ impl Drafts {
                                 from,
                             } => {
                                 if from == this.instance {
-                                    continue;
+                                    return;
                                 }
                                 let Some(room) =
                                     Room::parse(&room, &cfg.security.allowed_itemtypes)
                                 else {
-                                    continue;
+                                    return;
                                 };
                                 let Ok(target_uuid) = Uuid::parse_str(&to_conn) else {
-                                    continue;
+                                    return;
                                 };
                                 if !valid_draft_id(&draft_id) {
-                                    continue;
+                                    return;
                                 }
                                 let frame = Utf8Bytes::from(protocol::encode(
                                     &ServerMsg::DraftRequest {
@@ -1538,18 +1511,18 @@ impl Drafts {
                                 from,
                             } => {
                                 if from == this.instance {
-                                    continue;
+                                    return;
                                 }
                                 let Some(room) =
                                     Room::parse(&room, &cfg.security.allowed_itemtypes)
                                 else {
-                                    continue;
+                                    return;
                                 };
                                 let Ok(target_uuid) = Uuid::parse_str(&to_conn) else {
-                                    continue;
+                                    return;
                                 };
                                 if !valid_draft_id(&draft_id) {
-                                    continue;
+                                    return;
                                 }
                                 if this.hub.has_room_member(&room, target_uuid) {
                                     let mut q =
@@ -1566,24 +1539,8 @@ impl Drafts {
                             }
                         }
                     }
-                    sub.quit().await;
-                    if !closed || *stop.borrow() {
-                        break;
-                    }
-                    reopened = true;
-                    if connected_at.elapsed() >= std::time::Duration::from_secs(5) {
-                        retry_delay = std::time::Duration::from_millis(250);
-                    }
-                    warn!(
-                        retry_in_ms = retry_delay.as_millis() as u64,
-                        "drafts listener closed, reconnecting"
-                    );
-                    tokio::select! {
-                        _ = stop.changed() => break,
-                        _ = tokio::time::sleep(retry_delay) => {}
-                    }
-                    retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(5));
-                }
+                })
+                .await;
                 done.store(true, Ordering::Release);
                 notify.notify_one();
             }

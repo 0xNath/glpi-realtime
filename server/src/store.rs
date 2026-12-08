@@ -168,6 +168,23 @@ pub enum Received {
     Closed,
 }
 
+/// Outcome of [`Listener::run`] when the pub/sub loop terminates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenerExit {
+    Stopped,
+    NoPerm,
+}
+
+/// Event yielded by [`Listener::run`] to its consumer callback.
+pub enum ListenerEvent {
+    /// Subscribed to the channel (`reopened == true` after a reconnect).
+    Connected { reopened: bool },
+    /// Pub/sub gap (buffer lag or reconnect): state may have been missed.
+    Gap,
+    /// One text message published on the channel.
+    Message(String),
+}
+
 /// One pub/sub channel, followed across Valkey reconnections. Valkey keeps nothing for
 /// an absent or slow subscriber: every possible loss is reported as [`Received::Gap`],
 /// counted and logged, never silent.
@@ -286,6 +303,94 @@ impl Listener {
 
     pub async fn quit(self) {
         let _ = self.sub.quit().await;
+    }
+
+    /// Follows `channel` across disconnects with bounded exponential backoff (250 ms → 5 s,
+    /// reset after 5 s of healthy uptime), invoking `on_event` for each connect, gap, and
+    /// message. Stops cleanly on `stop`, `NOPERM`, or when `on_event` returns `false`.
+    pub async fn run<F, Fut>(
+        cfg: &ValkeyConfig,
+        what: &'static str,
+        channel: String,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+        mut on_event: F,
+    ) -> ListenerExit
+    where
+        F: FnMut(ListenerEvent) -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let mut retry_delay = std::time::Duration::from_millis(250);
+        let mut reopened = false;
+        loop {
+            let mut sub = match Self::open(cfg, what, channel.clone(), stop).await {
+                ListenerOpen::Connected(sub) => sub,
+                ListenerOpen::Stopped => return ListenerExit::Stopped,
+                ListenerOpen::NoPerm => return ListenerExit::NoPerm,
+            };
+            let connected_at = std::time::Instant::now();
+            if reopened {
+                metrics::counter!("rt_pubsub_reconnects_total", "listener" => what).increment(1);
+            }
+            if !on_event(ListenerEvent::Connected { reopened }).await {
+                sub.quit().await;
+                return ListenerExit::Stopped;
+            }
+            let mut closed = false;
+            loop {
+                let ev = tokio::select! {
+                    _ = stop.changed() => break,
+                    m = sub.recv() => match m {
+                        Received::Message(text) => ListenerEvent::Message(text),
+                        Received::Gap => ListenerEvent::Gap,
+                        Received::Closed => {
+                            closed = true;
+                            break;
+                        }
+                    },
+                };
+                if !on_event(ev).await {
+                    sub.quit().await;
+                    return ListenerExit::Stopped;
+                }
+            }
+            sub.quit().await;
+            if !closed || *stop.borrow() {
+                return ListenerExit::Stopped;
+            }
+            reopened = true;
+            if connected_at.elapsed() >= std::time::Duration::from_secs(5) {
+                retry_delay = std::time::Duration::from_millis(250);
+            }
+            tracing::warn!(
+                what,
+                retry_in_ms = retry_delay.as_millis() as u64,
+                "pub/sub listener closed, reconnecting"
+            );
+            tokio::select! {
+                _ = stop.changed() => return ListenerExit::Stopped,
+                _ = tokio::time::sleep(retry_delay) => {}
+            }
+            retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(5));
+        }
+    }
+
+    /// Convenience wrapper over [`Self::run`] for synchronous consumers (coalescing dirty-set
+    /// readers in presence, locks, and drafts).
+    pub async fn run_sync<F>(
+        cfg: &ValkeyConfig,
+        what: &'static str,
+        channel: String,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+        mut on_event: F,
+    ) -> ListenerExit
+    where
+        F: FnMut(ListenerEvent),
+    {
+        Self::run(cfg, what, channel, stop, |ev| {
+            on_event(ev);
+            std::future::ready(true)
+        })
+        .await
     }
 }
 
@@ -671,4 +776,22 @@ async fn timed<T>(op: &'static str, fut: impl std::future::Future<Output = T>) -
     metrics::histogram!("rt_valkey_duration_seconds", "op" => op)
         .record(start.elapsed().as_secs_f64());
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn listener_run_returns_stopped_immediately_when_already_stopped() {
+        let cfg = ValkeyConfig::default();
+        let (_tx, mut stop) = tokio::sync::watch::channel(true);
+        let mut called = false;
+        let exit = Listener::run_sync(&cfg, "test", "rt:test".into(), &mut stop, |_| {
+            called = true;
+        })
+        .await;
+        assert_eq!(exit, ListenerExit::Stopped);
+        assert!(!called);
+    }
 }
