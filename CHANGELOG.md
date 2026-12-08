@@ -4,7 +4,7 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 1.1.0 (2026-12-08)
 
 No configuration changes are required when upgrading from `1.0.1` (existing `config.toml`,
 `valkey.conf`, and web-server vhosts continue to work unchanged; if you enforce a strict
