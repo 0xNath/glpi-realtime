@@ -890,3 +890,122 @@ test("SharedHub prevents in-flight sibling lock hijack and preserves sibling dra
   p1.close();
   p2.close();
 });
+
+test("SharedHub lock/draft edge cases: remote holder not masked, failed lock unlocks sibling, synthetic keeps reason, remote handoff & failed draft_take preserve watchers", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((u) => new FakeUpstream(u));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-edge", ping_interval: 30, lock_ttl: 30 });
+  p2.open();
+
+  p1.send({ id: 1, t: "sub", room: "Ticket:71" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:71" });
+  p2.send({ id: 2, t: "sub", room: "Ticket:71" });
+
+  // 1. Remote holder (Bob) must NOT be masked as sibling p1 while p1 has a forced lock in flight.
+  ws.serverSays({ t: "lock", room: "Ticket:71", scope: "fields", holder: { conn: "bob-conn", id: 8, name: "Bob", since: 10 } });
+  p1.send({ id: 10, t: "lock", room: "Ticket:71", scope: "fields", force: true });
+  const forcedWireId = ws.sent.at(-1)!.id!;
+  p2.send({ id: 11, t: "lock", room: "Ticket:71", scope: "fields", force: false });
+  const p2RemoteReply = p2.messages.at(-1) as { id?: number; t?: string; holder?: { conn?: string; name?: string } | null };
+  assert.equal(p2RemoteReply?.t, "lock");
+  assert.equal(p2RemoteReply?.id, 11);
+  assert.equal(p2RemoteReply?.holder?.conn, "bob-conn", "cached remote holder Bob must be reported, not fabricated as sibling p1");
+  // Resolve p1's forced lock with Bob keeping it.
+  ws.serverSays({ id: forcedWireId, t: "lock", room: "Ticket:71", scope: "fields", holder: { conn: "bob-conn", id: 8, name: "Bob", since: 10 } });
+
+  // 2. Synthetic in-flight lock preserves `reason` AND rolls back sibling p2 on upstream lock error!
+  ws.serverSays({ t: "lock", room: "Ticket:71", scope: "fields", holder: null });
+  p1.send({ id: 12, t: "lock", room: "Ticket:71", scope: "fields", force: false, reason: "pending" });
+  const pendingLockWireId = ws.sent.at(-1)!.id!;
+  p2.send({ id: 13, t: "lock", room: "Ticket:71", scope: "fields", force: false });
+  const p2PendingReply = p2.messages.at(-1) as { id?: number; t?: string; holder?: { conn?: string; reason?: string } | null };
+  assert.equal(p2PendingReply?.holder?.conn, `srv-edge:${p1.id}`);
+  assert.equal(p2PendingReply?.holder?.reason, "pending", "synthetic in-flight holder must preserve lock reason");
+
+  // Upstream rejects p1's lock (e.g. forbidden): p2 MUST receive a rollback lock frame (holder: null) so its fields unlock.
+  ws.serverSays({ id: pendingLockWireId, t: "error", code: "forbidden", message: "cannot edit this item" });
+  const p2AfterErr = p2.messages.at(-1) as { t?: string; room?: string; scope?: string; holder?: unknown };
+  assert.equal(p2AfterErr?.t, "lock", "sibling tab that saw synthetic in-flight lock must receive rollback lock frame on error");
+  assert.equal(p2AfterErr?.room, "Ticket:71");
+  assert.equal(p2AfterErr?.scope, "fields");
+  assert.equal(p2AfterErr?.holder, null, "rollback lock frame must clear fabricated holder");
+
+  // 3. Failed draft_take restores p2 in draftWatchers so p2 keeps receiving live updates while p1 also watches.
+  ws.serverSays({
+    t: "draft_info",
+    room: "Ticket:71",
+    kind: "followup",
+    draft_id: "d-fail",
+    writer: { conn: "bob-conn", id: 8, name: "Bob", since: 10 },
+    private: false,
+    updated: 10,
+    away: false,
+    rev: 1,
+  });
+  p1.send({ id: 20, t: "draft_watch", room: "Ticket:71", kind: "followup", draft_id: "d-fail", on: true });
+  p2.send({ id: 21, t: "draft_watch", room: "Ticket:71", kind: "followup", draft_id: "d-fail", on: true });
+  p2.send({ id: 22, t: "draft_take", room: "Ticket:71", kind: "followup", draft_id: "d-fail" });
+  const failedTakeId = ws.sent.find((m) => m.t === "draft_take" && m.draft_id === "d-fail")!.id!;
+  ws.serverSays({ id: failedTakeId, t: "error", code: "locked", message: "the writer is still there" });
+  const p2DraftsBefore = p2.messages.filter((m) => m.t === "draft" && m.draft_id === "d-fail").length;
+  ws.serverSays({
+    t: "draft",
+    room: "Ticket:71",
+    kind: "followup",
+    draft_id: "d-fail",
+    draft: { writer: { conn: "bob-conn", id: 8, name: "Bob", since: 10 }, html: "<p>bob still typing</p>", private: false, updated: 11, rev: 2 },
+  });
+  const p2DraftsAfter = p2.messages.filter((m) => m.t === "draft" && m.draft_id === "d-fail").length;
+  assert.equal(
+    p2DraftsAfter,
+    p2DraftsBefore + 1,
+    "failed draft_take must restore p2 into draftWatchers so p2 continues receiving live draft frames",
+  );
+
+  // 4. Remote draft_handoff to p2 while sibling p1 is watching must re-register upstream draft_watch(on:true).
+  ws.serverSays({
+    t: "draft_info",
+    room: "Ticket:71",
+    kind: "followup",
+    draft_id: "d-remote-ho",
+    writer: { conn: "bob-conn", id: 8, name: "Bob", since: 20 },
+    private: false,
+    updated: 20,
+    away: false,
+    rev: 1,
+  });
+  p1.send({ id: 30, t: "draft_watch", room: "Ticket:71", kind: "followup", draft_id: "d-remote-ho", on: true });
+  p2.send({ id: 31, t: "draft_request", room: "Ticket:71", kind: "followup", draft_id: "d-remote-ho" });
+  const watchesBeforeRemoteHandoff = ws.sent.filter((m) => m.t === "draft_watch" && m.draft_id === "d-remote-ho" && m.on === true).length;
+  // Bob accepts handoff on the server (server unwatches srv-edge and pushes draft + draft_info to srv-edge).
+  ws.serverSays({
+    t: "draft",
+    room: "Ticket:71",
+    kind: "followup",
+    draft_id: "d-remote-ho",
+    draft: { writer: { conn: "srv-edge", id: 7, name: "Alice", since: 21 }, html: "<p>handed off</p>", private: false, updated: 21, rev: 2 },
+  });
+  ws.serverSays({
+    t: "draft_info",
+    room: "Ticket:71",
+    kind: "followup",
+    draft_id: "d-remote-ho",
+    writer: { conn: "srv-edge", id: 7, name: "Alice", since: 21 },
+    private: false,
+    updated: 21,
+    away: false,
+    rev: 2,
+  });
+  const watchesAfterRemoteHandoff = ws.sent.filter((m) => m.t === "draft_watch" && m.draft_id === "d-remote-ho" && m.on === true).length;
+  assert.equal(
+    watchesAfterRemoteHandoff,
+    watchesBeforeRemoteHandoff + 1,
+    "remote handoff to p2 must re-register upstream draft_watch(on:true) once when sibling p1 is still watching",
+  );
+  p1.close();
+  p2.close();
+});

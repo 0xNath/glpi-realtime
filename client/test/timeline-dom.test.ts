@@ -708,3 +708,32 @@ test("Pass 3 review: in-flight refresh does not roll back replaced timeline with
   t.mock.timers.tick(10_500);
   assert.equal(sent.includes("lock solution"), true, "writer keeps renewing solution lock after reconnect snapshot null");
 });
+
+test("late-mounted LiveTimeline seeds initial presence, fields lock, and solution lock from client cache", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { document } = page(`<!doctype html><html lang="en"><head></head><body>
+    <a data-bs-target="#tab-main" data-glpi-ajax-content="/ajax/timeline.php?id=5">Ticket</a>
+    <div class="tab-pane" id="tab-main"><div class="itil-timeline">
+      ${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}
+      <div id="new-ITILFollowup-block"><form><textarea name="content"></textarea></form></div>
+      <div id="new-ITILSolution-block"><div class="card-body"><form><button type="submit">Add</button></form></div></div>
+    </div></div>
+    <button data-bs-target="#new-ITILSolution-block" id="solution-btn">Solution</button></body></html>`);
+  const client: TimelineClient & { send: (m: unknown) => number } = {
+    send: () => 0,
+    conn: ME.conn,
+    user: { id: ME.id, name: ME.name },
+    lockTtl: 30,
+    lock: () => {},
+    unlock: () => {},
+    compose: () => {},
+    on: () => () => {},
+    presenceOf: () => [{ id: BOB.id, name: BOB.name, since: 1, active: true, composing: "followup" }],
+    lockOf: (_room, scope = "fields") => (scope === "solution" ? { ...BOB, since: 2 } : null),
+  };
+  new LiveTimeline(document, client, ROOM, "en");
+  const btn = document.getElementById("solution-btn")!;
+  assert.equal(btn.classList.contains("disabled"), true, "Solution button must start disabled when solution lock arrived before timeline mounted");
+  assert.match(btn.title, /Bob/, "Solution button tooltip must name the cached solution lock holder");
+  assert.ok(document.querySelector(".glpi-rt-composing[data-uid='2']"), "cached composing user must render immediately on late mount");
+});

@@ -215,6 +215,8 @@ export interface TimelineClient extends DraftClient {
   lock(room: string, force?: boolean, scope?: "fields" | "solution", reason?: "solution" | "pending"): void;
   unlock(room: string, scope?: "fields" | "solution"): void;
   compose(room: string, kind: string | null): void;
+  lockOf?(room: string, scope?: "fields" | "solution"): Holder | null;
+  presenceOf?(room: string): PresenceUser[] | null;
 }
 
 export interface LiveTimelineOptions {
@@ -283,6 +285,23 @@ export class LiveTimeline {
     this.onSharedTimeline = options.onSharedTimeline ?? null;
     this.timelineEl = this.timeline();
     this.lastTimelineEl = this.timelineEl;
+    const cachedPresence = client.presenceOf?.(room);
+    if (cachedPresence) this.users = cachedPresence;
+    if (this.locksEnabled) {
+      const cachedFields = client.lockOf?.(room, "fields") ?? null;
+      if (cachedFields) {
+        this.fieldsHolder = cachedFields;
+        if (cachedFields.conn === client.conn && (cachedFields.reason === "solution" || cachedFields.reason === "pending")) {
+          this.heldFor = cachedFields.reason;
+        }
+      }
+      const cachedSolution = client.lockOf?.(room, "solution") ?? null;
+      if (cachedSolution) {
+        this.solutionHolder = cachedSolution;
+        this.solutionMine = cachedSolution.conn === client.conn && !!client.conn;
+        this.solutionConn = this.solutionMine ? client.conn : null;
+      }
+    }
     this.tabs?.onTimeline((msg) => {
       if (msg.room !== room) return;
       const timeline = this.timeline();
@@ -328,6 +347,8 @@ export class LiveTimeline {
       doc.addEventListener("change", (e) => this.onPending(e.target as Element), true);
       doc.addEventListener("click", (e) => this.onClick(e), true);
     }
+    if (this.timelineEl && this.users.length > 0) this.renderComposing();
+    if (this.locksEnabled && (this.fieldsHolder || this.solutionHolder)) this.applySolution();
 
     // Bootstrap's collapse events bubble: GLPI's answer blocks open and close.
     doc.addEventListener("shown.bs.collapse", (e) => this.onAnswer(e.target as Element, true));
