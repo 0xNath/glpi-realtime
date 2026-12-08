@@ -265,3 +265,33 @@ async fn runs_logs_in_json_and_stops_on_sigterm() {
         .unwrap_or_default();
     assert!(first.starts_with('{'), "JSON logs: {first}");
 }
+
+#[tokio::test]
+async fn healthcheck_ipv6_wildcard_connects_to_ipv6_loopback() {
+    let Ok(l) = tokio::net::TcpListener::bind("[::1]:0").await else {
+        return eprintln!("IPv6 loopback unavailable: test skipped");
+    };
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        if let Ok((mut s, _)) = l.accept().await {
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf).await;
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await;
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let file = config_file(
+        dir.path(),
+        &format!("[listen]\ntype = \"tcp\"\naddr = \"[::]:{port}\"\n"),
+    );
+    let (ok, out, err) = tokio::task::spawn_blocking(move || {
+        run(&["--config", file.to_str().unwrap(), "--healthcheck"])
+    })
+    .await
+    .unwrap();
+    assert!(ok, "IPv6 wildcard healthcheck must connect to [::1]: {err}");
+    assert_eq!(out.trim(), "healthy");
+}

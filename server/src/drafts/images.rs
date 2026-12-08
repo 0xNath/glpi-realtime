@@ -188,6 +188,7 @@ impl Drafts {
             MAX_IMAGES_PER_DRAFT.to_string(),
             Self::index_field(kind, draft_id),
             super::MAX_DRAFTS_PER_ROOM.to_string(),
+            self.image_key_prefix(room, kind, draft_id),
         ];
         let res: String = self
             .store

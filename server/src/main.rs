@@ -53,6 +53,21 @@ async fn main() -> anyhow::Result<()> {
         .await
 }
 
+/// Resolves wildcard bind addresses (`0.0.0.0`, `[::]`) to their matching loopback address
+/// so `--healthcheck` works identically on IPv4 and IPv6 listeners.
+fn healthcheck_target(mut addr: std::net::SocketAddr) -> std::net::SocketAddr {
+    match addr.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => {
+            addr.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+        }
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => {
+            addr.set_ip(std::net::Ipv6Addr::LOCALHOST.into());
+        }
+        _ => {}
+    }
+    addr
+}
+
 /// GET /health on the server's own listener; an error unless it answers 200.
 async fn healthcheck(cfg: &Config) -> anyhow::Result<()> {
     use glpi_realtime::config::Listen;
@@ -63,11 +78,7 @@ async fn healthcheck(cfg: &Config) -> anyhow::Result<()> {
     let io = async {
         match &cfg.listen {
             Listen::Tcp { addr } => {
-                // A wildcard address is reached on the loopback.
-                let mut target = *addr;
-                if target.ip().is_unspecified() {
-                    target.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
-                }
+                let target = healthcheck_target(*addr);
                 let mut s = tokio::net::TcpStream::connect(target).await?;
                 s.write_all(request).await?;
                 s.read_to_end(&mut answer).await?;
@@ -86,4 +97,29 @@ async fn healthcheck(cfg: &Config) -> anyhow::Result<()> {
     anyhow::ensure!(line.contains(" 200 "), "unhealthy: {line}");
     println!("healthy");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn healthcheck_target_preserves_address_family_for_wildcards() {
+        assert_eq!(
+            healthcheck_target("0.0.0.0:8080".parse().unwrap()),
+            "127.0.0.1:8080".parse().unwrap()
+        );
+        assert_eq!(
+            healthcheck_target("[::]:8080".parse().unwrap()),
+            "[::1]:8080".parse().unwrap()
+        );
+        assert_eq!(
+            healthcheck_target("10.0.0.5:9000".parse().unwrap()),
+            "10.0.0.5:9000".parse().unwrap()
+        );
+        assert_eq!(
+            healthcheck_target("[::1]:9000".parse().unwrap()),
+            "[::1]:9000".parse().unwrap()
+        );
+    }
 }

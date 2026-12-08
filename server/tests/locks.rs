@@ -462,3 +462,133 @@ async fn requester_with_only_add_followup_cannot_hold_fields_for_pending() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn preexisting_lock_on_other_instance_expires_via_sweep() {
+    use fred::prelude::*;
+
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.locks.sweep_secs = 1;
+    let (srv, addr) = start(cfg).await;
+    let bob = session(&vk, 76, "Bob").await;
+    grant(&vk, &bob, "Ticket:90", EDIT).await;
+
+    // Seed a pre-existing fields lock (as if held on another crashed instance) with 2 s TTL.
+    let holder_json = json!({
+        "conn": "dead-remote-conn",
+        "id": 99,
+        "name": "GhostEditor",
+        "since": 1
+    })
+    .to_string();
+    let _: () = vk
+        .client
+        .set(
+            "rt:l:Ticket:90",
+            holder_json,
+            Some(Expiration::EX(2)),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let mut b = connect(addr, Some(ORIGIN), Some(&bob)).await.unwrap();
+    recv(&mut b).await; // hello
+    send(&mut b, json!({"v":1,"t":"sub","room":"Ticket:90"})).await;
+    assert_eq!(recv(&mut b).await["t"], "subscribed");
+    assert_eq!(
+        recv_lock(&mut b, "Ticket:90").await["holder"]["id"],
+        99,
+        "Bob sees pre-existing lock on subscribe"
+    );
+    assert_eq!(
+        recv_lock_scope(&mut b, "Ticket:90", "solution").await["holder"],
+        serde_json::Value::Null
+    );
+
+    // Once the 2 s TTL expires, Locks::sweep must detect expiry and push holder: null.
+    let expired = recv_matching(&mut b, Duration::from_secs(6), |m| {
+        m["t"] == "lock"
+            && m["room"] == "Ticket:90"
+            && m["scope"] == "fields"
+            && m["holder"].is_null()
+    })
+    .await;
+    assert!(
+        expired.is_some(),
+        "Locks::sweep must detect TTL expiry of pre-existing lock seeded via state()"
+    );
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn state_seeding_does_not_suppress_refresh_broadcast() {
+    use fred::prelude::*;
+
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 77, "Alice").await;
+    let bob = session(&vk, 78, "Bob").await;
+    grant(&vk, &alice, "Ticket:91", EDIT).await;
+    grant(&vk, &bob, "Ticket:91", EDIT).await;
+
+    // 1. Alice joins while Ticket:91 is unlocked (`known` has no entry for Ticket:91).
+    let mut a = connect(addr, Some(ORIGIN), Some(&alice)).await.unwrap();
+    recv(&mut a).await;
+    send(&mut a, json!({"v":1,"t":"sub","room":"Ticket:91"})).await;
+    assert_eq!(recv(&mut a).await["t"], "subscribed");
+    assert!(recv_lock(&mut a, "Ticket:91").await["holder"].is_null());
+    assert!(recv_lock_scope(&mut a, "Ticket:91", "solution").await["holder"].is_null());
+
+    // 2. A remote instance writes a fields lock in Valkey before its `rt:lc` notification arrives.
+    let holder_json = json!({
+        "conn": "remote-editor-conn",
+        "id": 99,
+        "name": "RemoteEditor",
+        "since": 1
+    })
+    .to_string();
+    let _: () = vk
+        .client
+        .set(
+            "rt:l:Ticket:91",
+            holder_json,
+            Some(Expiration::EX(30)),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    // 3. Bob joins and triggers `locks.state()`, seeding `Known::Seeded` (NOT `Known::Broadcast`).
+    let mut b = connect(addr, Some(ORIGIN), Some(&bob)).await.unwrap();
+    recv(&mut b).await;
+    send(&mut b, json!({"v":1,"t":"sub","room":"Ticket:91"})).await;
+    assert_eq!(recv(&mut b).await["t"], "subscribed");
+    assert_eq!(recv_lock(&mut b, "Ticket:91").await["holder"]["id"], 99);
+
+    // 4. Now the remote `rt:lc` change notification arrives, invoking `locks.refresh()`.
+    //    `Known::Seeded` must NOT suppress the broadcast: Alice must receive Lock(99).
+    let _: () = vk
+        .client
+        .publish(
+            "rt:lc",
+            json!({"room":"Ticket:91","scope":"fields","from":"other-instance"}).to_string(),
+        )
+        .await
+        .unwrap();
+    let pushed = recv_matching(&mut a, Duration::from_secs(3), |m| {
+        m["t"] == "lock"
+            && m["room"] == "Ticket:91"
+            && m["scope"] == "fields"
+            && m["holder"]["id"] == 99
+    })
+    .await;
+    assert!(
+        pushed.is_some(),
+        "locks.state() seeding must not suppress refresh() broadcast to existing local members"
+    );
+    srv.stop().await.unwrap();
+}

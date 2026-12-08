@@ -290,8 +290,8 @@ impl Connection {
         for r in std::mem::take(&mut self.watched) {
             self.unwatch(&r);
         }
-        for room in std::mem::take(&mut self.rooms).into_keys() {
-            self.release(&room).await;
+        for (room, j) in std::mem::take(&mut self.rooms) {
+            self.release(&room, j.has_locked).await;
         }
         let reason = end.label();
         metrics::counter!("rt_disconnects_total", "reason" => reason).increment(1);

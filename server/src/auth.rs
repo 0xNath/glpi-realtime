@@ -22,14 +22,25 @@ pub fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-/// Extracts a cookie value from one or more `Cookie` header values.
-pub fn cookie_value<'a>(headers: impl IntoIterator<Item = &'a str>, name: &str) -> Option<&'a str> {
+/// Extracts every matching cookie value from one or more `Cookie` header values, in order.
+pub fn cookie_values<'a, 'b, I>(
+    headers: I,
+    name: &'b str,
+) -> impl Iterator<Item = &'a str> + use<'a, 'b, I>
+where
+    I: IntoIterator<Item = &'a str>,
+{
     headers
         .into_iter()
         .flat_map(|h| h.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(k, _)| *k == name)
+        .filter(move |(k, _)| *k == name)
         .map(|(_, v)| v.trim().trim_matches('"'))
+}
+
+/// Extracts the first cookie value matching `name` from one or more `Cookie` header values.
+pub fn cookie_value<'a>(headers: impl IntoIterator<Item = &'a str>, name: &str) -> Option<&'a str> {
+    cookie_values(headers, name).next()
 }
 
 /// Exact match against the allow-list (scheme and host are case-insensitive).
@@ -77,6 +88,15 @@ mod tests {
             Some("q")
         );
         assert_eq!(cookie_value(["a=1"], "glpi_rt"), None);
+        let all: Vec<_> = cookie_values(
+            [
+                "glpi_rt=first; other=0; glpi_rt=\"second\"",
+                " glpi_rtx=3; glpi_rt = nope; glpi_rt=third ",
+            ],
+            "glpi_rt",
+        )
+        .collect();
+        assert_eq!(all, vec!["first", "second", "third"]);
     }
 
     #[test]

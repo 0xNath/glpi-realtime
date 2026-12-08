@@ -1232,3 +1232,130 @@ async fn pre_draft_image_reservation_is_bound_to_uploader_and_promoted_on_write(
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn stale_orphaned_images_are_purged_not_promoted_by_new_draft() {
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.drafts.ttl_secs = 3600;
+    let (srv, addr) = start(cfg).await;
+    let bob = session(&vk, 95, "Bob").await;
+    grant(&vk, &bob, "Ticket:88", TECH).await;
+
+    // Seed an orphaned pasted image left behind after an earlier draft expired (no rt:d key,
+    // no `img:<bob_conn>` reservation in rt:dl:Ticket:88).
+    let orphan_img_key = "rt:di:Ticket:88:followup:default:0000000000000001";
+    let orphan_idx_key = "rt:dil:Ticket:88:followup:default";
+    let _: () = vk
+        .client
+        .set(
+            orphan_img_key,
+            r#"{"mime":"image/png","data":"iVBORw0KGgoA"}"#,
+            Some(Expiration::EX(60)),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let _: () = vk
+        .client
+        .hset(orphan_idx_key, ("0000000000000001", "1"))
+        .await
+        .unwrap();
+
+    // Bob creates a fresh default draft without having uploaded any pre-draft images.
+    let mut b = member(addr, &bob, "Ticket:88").await;
+    send(
+        &mut b,
+        json!({"v":1,"id":1,"t":"draft","room":"Ticket:88","kind":"followup","draft_id":"default","html":"<p>clean draft</p>"}),
+    )
+    .await;
+    next_t(&mut b, "draft_info").await.unwrap();
+
+    let exists: i64 = vk.client.exists(orphan_img_key).await.unwrap();
+    assert_eq!(
+        exists, 0,
+        "stale orphaned image from expired draft must be purged, not promoted to 3600s TTL"
+    );
+    let idx_exists: i64 = vk.client.exists(orphan_idx_key).await.unwrap();
+    assert_eq!(idx_exists, 0, "stale orphaned image index must be deleted");
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn pre_draft_image_put_purges_orphaned_images_and_respects_quota() {
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.drafts.ttl_secs = 3600;
+    let (srv, addr) = start(cfg).await;
+    let bob = session(&vk, 96, "Bob").await;
+    grant(&vk, &bob, "Ticket:89", TECH).await;
+
+    // Seed 8 orphaned images (full MAX_IMAGES_PER_DRAFT) plus a lingering `slot = '1'` in rt:dl
+    // as if an earlier draft expired slightly before its images and index field.
+    let orphan_idx_key = "rt:dil:Ticket:89:followup:default";
+    for i in 1..=8 {
+        let img_id = format!("{i:016x}");
+        let img_key = format!("rt:di:Ticket:89:followup:default:{img_id}");
+        let _: () = vk
+            .client
+            .set(
+                &img_key,
+                r#"{"mime":"image/png","data":"iVBORw0KGgoA"}"#,
+                Some(Expiration::EX(60)),
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        let _: () = vk.client.hset(orphan_idx_key, (img_id, "1")).await.unwrap();
+    }
+    let _: () = vk
+        .client
+        .hset("rt:dl:Ticket:89", ("followup:default", "1"))
+        .await
+        .unwrap();
+
+    // Bob pastes a new pre-draft image before writing any draft text: PUT_IMAGE must purge the
+    // 8 orphaned images instead of returning `too_many` or promoting them later on WRITE.
+    let mut b = member(addr, &bob, "Ticket:89").await;
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let fresh_id = "abcdef0123456789";
+    send(
+        &mut b,
+        json!({
+            "v": 1, "id": 1, "t": "draft_image_put",
+            "room": "Ticket:89", "kind": "followup", "draft_id": "default",
+            "image_id": fresh_id, "mime": "image/png", "data": png_b64
+        }),
+    )
+    .await;
+    let ok = recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 1)
+        .await
+        .unwrap();
+    assert_eq!(ok["t"], "draft_image_ok", "expected purge + ok, got {ok}");
+
+    // Follow with draft write: fresh image is promoted, all 8 orphans remain gone.
+    send(
+        &mut b,
+        json!({"v":1,"id":2,"t":"draft","room":"Ticket:89","kind":"followup","draft_id":"default","html":"<p>fresh</p>"}),
+    )
+    .await;
+    next_t(&mut b, "draft_info").await.unwrap();
+
+    let fresh_ttl: i64 = vk
+        .client
+        .ttl(format!("rt:di:Ticket:89:followup:default:{fresh_id}"))
+        .await
+        .unwrap();
+    assert!(
+        fresh_ttl > 60,
+        "fresh image must be promoted, got {fresh_ttl}"
+    );
+    for i in 1..=8 {
+        let orphan_key = format!("rt:di:Ticket:89:followup:default:{i:016x}");
+        let exists: i64 = vk.client.exists(&orphan_key).await.unwrap();
+        assert_eq!(exists, 0, "orphan {orphan_key} must have been purged");
+    }
+    srv.stop().await.unwrap();
+}

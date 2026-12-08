@@ -418,6 +418,11 @@ impl Hub {
         }
     }
 
+    /// Closes a slow connection that could not keep up with outbound frames.
+    pub fn close_slow(&self, conn: Uuid) {
+        self.registry.close_conn(conn, ByeReason::Slow);
+    }
+
     /// A connection that cannot keep up is closed rather than waited for.
     fn deliver(&self, conn: Uuid, tx: &mpsc::Sender<Delivery>, d: Delivery) {
         if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(d) {
