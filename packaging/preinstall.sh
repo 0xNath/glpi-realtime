@@ -7,6 +7,9 @@ if ! getent passwd glpi-realtime >/dev/null 2>&1; then
         systemd-sysusers --inline 'u glpi-realtime - "glpi-realtime WebSocket server" - -' 2>/dev/null &&
         getent passwd glpi-realtime >/dev/null 2>&1; then
         :
+    elif getent group glpi-realtime >/dev/null 2>&1; then
+        useradd --system -g glpi-realtime --no-create-home --home-dir / --shell /usr/sbin/nologin \
+            --comment "glpi-realtime WebSocket server" glpi-realtime
     else
         useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin \
             --comment "glpi-realtime WebSocket server" glpi-realtime

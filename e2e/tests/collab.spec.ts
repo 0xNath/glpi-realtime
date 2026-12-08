@@ -295,3 +295,78 @@ test("a live draft updates via incremental draft_patch and hands off cleanly to 
   await alice.context.close();
   await bob.context.close();
 });
+
+test("pasted draft images upload via draft_image_put, hydrate in follower preview, and clean up on draft_end", async ({ browser, ticket }) => {
+  const alice = await login(browser, "alice");
+  const bob = await login(browser, "bob");
+  await openTicketAsAllowed(alice, ticket);
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(alice, (f) => f.t === "subscribed" && f.room === ticket.room, "alice subscribed");
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "bob subscribed");
+
+  const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const marker = `pasted-img-e2e-${Date.now()}`;
+  await openAnswer(alice.page, "ITILFollowup");
+  await expect
+    .poll(() =>
+      alice.page.evaluate(() => {
+        const area = document.querySelector<HTMLTextAreaElement>("#new-ITILFollowup-block textarea[name='content']");
+        return !!(area && (window as any).tinymce?.get(area.id)?.initialized);
+      }),
+    )
+    .toBe(true);
+  await alice.page.evaluate(
+    ({ marker, png1x1 }) => {
+      const area = document.querySelector<HTMLTextAreaElement>("#new-ITILFollowup-block textarea[name='content']")!;
+      const ed = (window as any).tinymce.get(area.id);
+      ed.setContent(`<p>${marker}</p><p><img src="data:image/png;base64,${png1x1}" alt="dot"></p>`);
+      ed.dispatch("input");
+    },
+    { marker, png1x1 },
+  );
+
+  const putOk = await waitForFrame(
+    alice,
+    (f) => f.t === "draft_image_ok" && f.room === ticket.room && f.kind === "followup",
+    "alice draft_image_ok",
+  );
+  expect(alice.sent.some((f) => f.t === "draft_image_put" && f.image_id === putOk.image_id && f.mime === "image/png")).toBe(true);
+
+  const placeholder = bob.page.locator(".itil-timeline > .glpi-rt-composing:not(.glpi-rt-draft-left)");
+  await expect(placeholder).toContainText(/alice/i);
+  await placeholder.getByRole("button", { name: /rejoindre|join/i }).click();
+  const imgFrame = await waitForFrame(
+    bob,
+    (f) => f.t === "draft_image" && f.room === ticket.room && f.image_id === putOk.image_id && f.mime === "image/png",
+    "bob draft_image",
+  );
+  expect(imgFrame.data).toBe(png1x1);
+  const frame = placeholder.locator("iframe[sandbox]");
+  await expect(frame).toHaveAttribute("srcdoc", new RegExp(marker));
+  await expect(frame).toHaveAttribute("srcdoc", /data:image\/png;base64,/);
+
+  // Closing Alice's form sends draft_end and purges the pasted image from Valkey.
+  const bobBeforeEnd = bob.frames.length;
+  await closeAnswer(alice.page, "ITILFollowup");
+  await expect(placeholder).toHaveCount(0);
+  await expect
+    .poll(() =>
+      bob.frames
+        .slice(bobBeforeEnd)
+        .some((f) => f.t === "draft_info" && f.room === ticket.room && f.draft_id === putOk.draft_id && f.writer === null && !f.away),
+      { message: "bob received draft_end draft_info" },
+    )
+    .toBe(true);
+
+  const reqId = await bob.page.evaluate(
+    ({ room, draftId, imageId }) =>
+      (window as any).glpiRealtime.send({ t: "draft_image_get", room, kind: "followup", draft_id: draftId, image_id: imageId }),
+    { room: ticket.room, draftId: putOk.draft_id, imageId: putOk.image_id },
+  );
+  const gone = await waitForFrame(bob, (f) => f.t === "draft_image" && f.id === reqId, "bob purged draft_image");
+  expect(gone.data).toBeNull();
+  expect(gone.mime).toBeNull();
+
+  await alice.context.close();
+  await bob.context.close();
+});

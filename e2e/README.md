@@ -50,7 +50,7 @@ file, with the test's name (to look for deprecations against a newer GLPI). The 
 the spec files a pull request changes 5 times each (`--repeat-each=5`). Tests wait on
 conditions, never for a fixed time: `scripts/test-all.sh` refuses `waitForTimeout`.
 
-- `UPGRADE_FROM=v0.4.0`: installs that release's plugin first, creates data with it,
+- `UPGRADE_FROM=v0.9.1`: installs that release's plugin first, creates data with it,
   upgrades with `deploy/install.sh`, and checks that the plugin is active, at the new
   version, with its data kept.
 - `PLUGIN_MAX_GLPI=99.99.99`: lifts the plugin's newest GLPI, to try an unreleased one

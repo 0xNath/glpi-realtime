@@ -276,6 +276,11 @@ $claudeSkills = $collectSkills("$root/.claude/skills");
 $expect(count($agentSkills) >= 1 && $agentSkills === $claudeSkills, '.agents/skills/ and .claude/skills/ are identical (' . implode(', ', array_keys($agentSkills)) . ')');
 
 // --- Every shipped .po translation catalog has zero empty translations -------------------
+$potText = $read('plugin/locales/realtime.pot');
+$expect(
+    str_contains($potText, "#, php-format\nmsgid \"%1\$s: %2\$s not found"),
+    'plugin/locales/realtime.pot marks positional %1$s strings with #, php-format',
+);
 $poFiles = glob("$root/plugin/locales/*.po") ?: [];
 sort($poFiles);
 $expect(count($poFiles) >= 5, count($poFiles) . ' .po catalogs checked');
@@ -300,10 +305,14 @@ foreach ($poFiles as $poFile) {
 
 // --- Workflow security invariants (.github/workflows/claude.yml) -------------------------
 $claudeYml = $read('.github/workflows/claude.yml');
-preg_match('/^  triage:\R(.*?)(?=^  [a-z]+:|\z)/ms', $claudeYml, $triageBlock);
-preg_match('/^  review:\R(.*?)(?=^  [a-z]+:|\z)/ms', $claudeYml, $reviewBlock);
-$expect(str_contains($triageBlock[1] ?? '', 'persist-credentials: false'), 'claude.yml triage sets persist-credentials: false');
-$expect(!str_contains($triageBlock[1] ?? '', 'gh issue edit'), 'claude.yml triage does not grant gh issue edit');
+preg_match('/^  triage:\R(.*?)(?=^  [a-z_-]+:|\z)/ms', $claudeYml, $triageBlock);
+preg_match('/^  review:\R(.*?)(?=^  [a-z_-]+:|\z)/ms', $claudeYml, $reviewBlock);
+$triage = $triageBlock[1] ?? '';
+$expect(str_contains($triage, 'persist-credentials: false'), 'claude.yml triage sets persist-credentials: false');
+$expect(!str_contains($triage, 'issues: write'), 'claude.yml triage runs without issues: write permission');
+$expect(!str_contains($triage, 'gh issue edit'), 'claude.yml triage does not grant gh issue edit');
+$expect(!str_contains($triage, 'Bash('), 'claude.yml triage does not grant Bash tool to untrusted issue text');
+$expect(str_contains($triage, 'Read(docs/**)'), 'claude.yml triage restricts Read to docs/** allowlist');
 $expect(str_contains($reviewBlock[1] ?? '', 'persist-credentials: false'), 'claude.yml review sets persist-credentials: false');
 
 // --- Version parity across setup.php, server/Cargo.toml and docs/install.md --------------

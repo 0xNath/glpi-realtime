@@ -7,7 +7,7 @@
 #
 # Settings:
 #   GLPI_VERSION [12.0]      a tag of docker.io/glpi/glpi
-#   UPGRADE_FROM             a git ref (e.g. v0.4.0): install that plugin first, create data
+#   UPGRADE_FROM             a git ref (e.g. v0.9.1): install that plugin first, create data
 #                            with it, then upgrade with deploy/install.sh and check that the
 #                            plugin is active, at the new version, with its data kept
 #   PLUGIN_MAX_GLPI          overrides the plugin's newest GLPI (testing an unreleased GLPI)
@@ -102,21 +102,23 @@ if [[ -n "${UPGRADE_FROM:-}" ]]; then
     echo "==> Upgrade with deploy/install.sh"
     install_plugin
     old_version=$(sed -n "s/.*define('PLUGIN_REALTIME_VERSION', '\([^']*\)').*/\1/p" "$HERE/.old/plugin/setup.php")
-    new_version=$(sed -n "s/.*define('PLUGIN_REALTIME_VERSION', '\([^']*\)').*/\1/p" "$ROOT/plugin/setup.php")
+    new_setup="$ROOT/plugin/setup.php"
+    [[ -z "${RELEASE_ARCHIVE:-}" ]] || new_setup="$HERE/release/plugin/setup.php"
+    new_version=$(sed -n "s/.*define('PLUGIN_REALTIME_VERSION', '\([^']*\)').*/\1/p" "$new_setup")
     # Right after a release, the previous tag has the version being installed.
     if [[ "$old_version" == "$new_version" ]]; then
         expect_summary "^Reinstalled glpi-realtime ${new_version//./\\.}\\."
     else
         expect_summary "^Upgraded glpi-realtime from ${old_version//./\\.} to "
     fi
-    # The configuration notes of the versions in between (0.8.0 has one, for upgrades from
-    # 0.6.0 and older).
-    if [[ "$(printf '%s\n0.8.0\n' "$old_version" | sort -V | head -1)" == "$old_version" && "$old_version" != 0.8.0 ]]; then
+    # The configuration notes of the versions in between (0.10.0 has one, for upgrades from
+    # 0.9.1 and older).
+    if [[ "$(printf '%s\n0.10.0\n' "$old_version" | sort -V | head -1)" == "$old_version" && "$old_version" != 0.10.0 ]]; then
         expect_summary "^Configuration to edit yourself since $old_version"
     fi
     after=$(console plugins:rtseed:count)
     echo "   after:  $after"
-    python3 - "$before" "$after" "$(sed -n "s/define('PLUGIN_REALTIME_VERSION', '\(.*\)');/\1/p" "$ROOT/plugin/setup.php")" <<'PY' || die "upgrade"
+    python3 - "$before" "$after" "$new_version" <<'PY' || die "upgrade"
 import json, sys
 before, after, version = json.loads(sys.argv[1]), json.loads(sys.argv[2]), sys.argv[3]
 assert after["active"], "the plugin is not active after the upgrade"

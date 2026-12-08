@@ -11,6 +11,7 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: src/Health.php:369
+#, php-format
 msgid "%1$s: %2$s not found on %3$s (GLPI %4$s, %5$s)"
 msgstr "%1$s: %2$s nicht gefunden auf %3$s (GLPI %4$s, %5$s)"
 

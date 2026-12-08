@@ -89,20 +89,57 @@ test.describe(() => {
 
   test("notification preferences are saved", async ({ browser }) => {
     const alice = await login(browser, "alice");
-    const toggle = async (expected?: boolean) => {
+    const setSoundEnded = async (target?: boolean, expected?: boolean) => {
       const panel = await openBell(alice.page);
       await panel.getByRole("button", { name: /^(preferences|préférences)$/i }).click();
       const form = alice.page.locator(".glpi-rt-prefs");
       const box = form.locator("input[name='sound_ended']");
       const before = await box.isChecked();
       if (expected !== undefined) expect(before, "the saved value is shown").toBe(expected);
-      await box.setChecked(!before);
+      const next = target ?? !before;
+      await box.setChecked(next);
       await posted(alice.page, "preferences.php", () => form.getByRole("button", { name: /^(save|enregistrer)$/i }).click());
-      return !before;
+      return { before, next };
     };
-    const saved = await toggle();
-    await alice.page.reload();
-    await toggle(saved); // and back to how it was
+    const { before, next } = await setSoundEnded();
+    try {
+      await alice.page.reload();
+      await setSoundEnded(before, next);
+    } catch (err) {
+      await alice.page.reload().catch(() => {});
+      await setSoundEnded(before).catch(() => {});
+      throw err;
+    }
+  });
+
+  test("inbox cache returns X-GLPI-Realtime-Cache hit on repeat GET and invalidates immediately on mutation", async ({ browser, item }) => {
+    test.skip(!ownItems, "verifies Valkey inbox cache hit and invalidation (disposable environment only)");
+    const ticket = await item("notifiedTicket");
+    const alice = await login(browser, "alice");
+
+    const r1 = await alice.page.request.get("/plugins/realtime/ajax/inbox.php?read=0&full=0");
+    expect(r1.status()).toBe(200);
+    const body1 = await r1.json();
+    expect(body1.items.some((i: { key: string; is_read: boolean }) => i.key === ticket.room && !i.is_read)).toBe(true);
+
+    const r2 = await alice.page.request.get("/plugins/realtime/ajax/inbox.php?read=0&full=0");
+    expect(r2.status()).toBe(200);
+    expect(r2.headers()["x-glpi-realtime-cache"]).toBe("hit");
+
+    const panel = await openBell(alice.page);
+    const row = panel.locator(`.glpi-rt-n[data-key="${ticket.room}"]`);
+    await expect(row).toHaveClass(/is-unread/);
+    await posted(alice.page, "inbox.php", () => row.getByRole("button", { name: /^(mark as read|marquer comme lu)$/i }).click());
+    await expect(row).not.toHaveClass(/is-unread/);
+
+    const r3 = await alice.page.request.get("/plugins/realtime/ajax/inbox.php?read=0&full=0");
+    expect(r3.status()).toBe(200);
+    const body3 = await r3.json();
+    expect(body3.items.some((i: { key: string; is_read: boolean }) => i.key === ticket.room && !i.is_read)).toBe(false);
+
+    const r4 = await alice.page.request.get("/plugins/realtime/ajax/inbox.php?read=0&full=0");
+    expect(r4.status()).toBe(200);
+    expect(r4.headers()["x-glpi-realtime-cache"]).toBe("hit");
   });
 });
 

@@ -9,12 +9,13 @@ log=${3:-"$(cd "$(dirname "$0")/.." && pwd)/CHANGELOG.md"}
 [[ -f "$log" ]] || exit 0
 # newer A B: A > B (versions, "Unreleased" being the newest).
 newer() {
+    [[ "$1" == "$2" ]] && return 1
     [[ "$1" == Unreleased ]] && return 0
-    [[ "$2" == Unreleased || "$1" == "$2" ]] && return 1
+    [[ "$2" == Unreleased ]] && return 1
     [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]
 }
 awk '
-    /^## / { version = $2; next }
+    /^## / { version = $2; inpara = 0; next }
     /^Configuration:/ { inpara = 1 }
     inpara && /^$/ { inpara = 0; print ""; next }
     inpara { print version "\t" $0 }

@@ -14,7 +14,7 @@ or locks.
 | `Origin` header is in `security.allowed_origins` | `403` |
 | Cookie `glpi_rt` holds a 64-hex token whose `sha256` is a live `rt:s:{hash}` key | `401` |
 | Fewer than `max_connections_per_user` connections for this user | `429` |
-| Fewer than `max_connections` on this instance, Valkey reachable | `503` |
+| Fewer than `max_connections` on this instance, not draining, Valkey reachable | `503` |
 
 The cookie is set by the plugin (HttpOnly, Secure, SameSite=Strict, `Path=/ws`): the
 browser sends it automatically, JavaScript never reads it.
@@ -34,7 +34,7 @@ Every message carries `"v": 1`. A client may add an integer `"id"`, echoed in th
 | `lock` | `room`, `force?`, `scope?` (`fields`, `solution`), `reason?` (`solution`, `pending`) | `lock` (see [Single editor](#single-editor)) |
 | `unlock` | `room`, `scope?` | `lock` |
 | `draft` | `room`, `kind` (`followup`, `task`, `solution`), `draft_id?` (default `"default"`), `html`, `private?`, `meta?` | none, or `error` `locked` / `too_large` / `too_many_drafts` / `bad_request` / `forbidden` |
-| `draft_patch` | `room`, `kind`, `draft_id?`, `base_rev`, `prefix`, `suffix`, `insert`, `private?`, `meta?` | none, or `error` `bad_request` (stale `base_rev` or invalid UTF-8 offsets) / `locked` / `too_large` / `too_many_drafts` / `forbidden` |
+| `draft_patch` | `room`, `kind`, `draft_id?`, `base_rev`, `prefix`, `suffix`, `insert`, `private?`, `meta?` | none, or `error` `bad_request` (stale `base_rev` or invalid UTF-8 offsets) / `locked` / `too_large` / `forbidden` |
 | `draft_end` | `room`, `kind`, `draft_id?` | none |
 | `draft_watch` | `room`, `kind`, `draft_id?`, `on` | `draft` (current content) when `on` |
 | `draft_take` | `room`, `kind`, `draft_id?` | `draft` (now ours) or `error` `locked` |
@@ -86,8 +86,8 @@ client asks GLPI for grants on the displayed rows (`ajax/grants.php`, `READ` che
 item), then sends `watch`. It receives `presence` for those items without being listed in
 them, and without events, locks or drafts; instead, `changed{room}` when one of them changed
 in a way anyone who may read it sees (an event without `vis.right`: fields, status, actors,
-solution, document; not followups, tasks or approvals, whose visibility needs more than
-`read`; never on a regrant). The client marks the row and offers to refresh the list.
+solution, public documents; not followups, tasks, approvals, or GLPI 12 private documents,
+whose visibility needs more than `read`; never on a regrant). The client marks the row and offers to refresh the list.
 
 `presence` lists everyone currently subscribed to the room, **one entry per user**
 (several tabs count once), ordered by arrival (`since`, Unix seconds). It includes the
@@ -229,7 +229,7 @@ Multiple shared drafts per item, keyed by `kind` (`followup`, `task`, `solution`
 `draft_id` (1–32 ASCII `[A-Za-z0-9_-]`, optional on client messages and defaulting to
 `"default"`), up to 8 active drafts per room (`too_many_drafts` beyond). Written in
 GLPI's own editor (TinyMCE): the writer's client sends `draft` as they type (pasted
-images removed), with optional `meta` (at most 16 string pairs, keys ≤ 64 bytes, values
+images uploaded separately via `draft_image_put` and replaced with placeholders), with optional `meta` (at most 16 string pairs, keys ≤ 64 bytes, values
 ≤ 256 bytes); the first write makes it the writer and increments `rev`, others get
 `locked` and keep a personal draft. Once `draft_info` confirms `rev`, subsequent edits
 that keep a significant prefix/suffix unchanged may send an incremental `draft_patch`
@@ -308,11 +308,11 @@ in another tab, preferences saved) never alerts and reaches the author's own tab
 | `task_added` | public task: actors and "others"; private: assignees; always the task technician |
 | `solution` / `solution_refused` | actors and "others" / assigned technicians (replaces `status_changed`) |
 | `status_changed`, `updated` (`detail.fields`) | actors and "others" |
-| `validation_asked` / `validation_done` | approver (user or group members) / actors |
+| `validation_asked` / `validation_done` | approver (user or group members) / assigned technicians with validation rights and the validation requester |
 | `transferred` | entity changed: actors, or technicians of the new entity when unassigned |
-| `mentioned` (`detail.in`: `description`, `followup`, `task`, `solution`, `validation`) | users newly mentioned ("@name", GLPI's rich text mentions), whatever their role; the user's *When I am mentioned* preference |
+| `mentioned` (`detail.in`: `description`, `followup`, `task`, `solution`, `validation`) | users newly mentioned ("@name", GLPI's rich text mentions), subject to visibility rules (private followups require `followup` `SEEPRIVATE` on the item's entity; private tasks require `task` `SEEPRIVATE`, the task technician `users_id_tech`, or members of `groups_id_tech` with `task` `SEEPRIVATEGROUPS`; validations require the validation requester, target approver(s), or central `TicketValidation`/`ChangeValidation` rights on the item's entity); the user's *When I am mentioned* preference |
 | `actor_added` (`detail.role`: `requester`, `observer`) | the user added as requester or observer, members of the group added; not when the item was just created, assigned to them or mentions them (that says it) |
-| `document_added` | a document attached to the item itself (one in a followup is `commented`): actors and "others"; private (GLPI 12): assigned technicians; not when something else of the same request says it |
+| `document_added` | a document attached to the item itself (one in a followup is `commented`): actors and "others"; private (GLPI 12): assigned technicians with `document` `SEEPRIVATE` right; not when something else of the same request says it |
 | `pending_added` (`detail.reason`: its name) / `pending_removed` | pending reason set / lifted: actors and "others" (replaces `status_changed`; a reason replaced is `pending_added`, one lifted by a solution is `solution`) |
 | `followup_updated`, `followup_deleted`, `task_updated`, `task_deleted` | like a new followup or task (private: assigned technicians); a task's content, state, dates or duration; none when the item itself is purged; the user's *Followups and tasks edited or deleted* preference |
 | `planning_recall` (`detail.when`: Unix seconds, `detail.task`: `TicketTask:12`...) | GLPI's planning reminder of a task (ITIL tasks: on their item; project tasks), to whoever set it, once its time came (up to a day late), once; checked by the `slaalert` task, whether GLPI's own notifications are on or not; published with author 0 |
@@ -336,7 +336,8 @@ A folded row lists its authors in `detail.actors` (the latest 5). Never folded: 
 assignments, mentions, solutions, creations, transfers, reminders. A notification that
 cancels one is not pushed as such: the recipient's tabs refresh silently (`sync`).
 
-"Others": technicians with the STEAL right on the item's entity who enabled *Notify others*.
+"Others": technicians with the `STEAL` right on tickets (or `READALL` on changes and
+problems) on the item's entity who enabled *Notify others*.
 Queues are computed per reader: **New** (nobody assigned), **Mine**, **Team** (one of my
 groups), **Observed**, **Requested**, **Others**, **Resolved**, **Closed** (or one
 **Ended** tab). Opening an item marks
@@ -379,7 +380,7 @@ cannot load.
 | `policy` | 1008 | Too many rate-limit violations. Reconnect with backoff. |
 | `idle` | 1001 | No traffic (including pongs) for `idle_timeout_secs`. Reconnect. |
 | `slow` | 1013 | Client too slow to read (its outgoing queue is full): dropped; the `bye` usually cannot reach it. Reconnect. |
-| (none) | 1009 | Message larger than `max_message_bytes`. |
+| (none) | 1009 | Message larger than the wire limit (`max(max_message_bytes, 384 KiB)` when `max_message_bytes >= 64 KiB`, to allow `draft_image_put`; non-image frames between `max_message_bytes` and the wire limit receive `error` `too_large` while keeping the socket open). |
 
 Reconnection delay: exponential from 0.5 s to 30 s with jitter (`client/src/backoff.ts`).
 

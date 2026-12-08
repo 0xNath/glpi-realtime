@@ -14,7 +14,7 @@
 
 ## Build and test
 
-Requirements: Rust ≥ 1.85, Node ≥ 22.6, `valkey-server` ≥ 9.0 (integration tests),
+Requirements: Rust ≥ 1.89, Node ≥ 22.6, `valkey-server` ≥ 9.0 (integration tests),
 `php` (8.4) with the `redis` extension (plugin and interop tests; the test scripts use
 `PHP` if set, otherwise `php-legacy` — e.g. on Arch Linux — then `php`), and optionally
 `composer` (PHPStan, the plugin's static analysis against GLPI 11's and 12's sources;

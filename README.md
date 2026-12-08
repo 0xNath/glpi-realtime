@@ -3,7 +3,7 @@
 [![CI](https://github.com/0xNath/glpi-realtime/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/0xNath/glpi-realtime/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/0xNath/glpi-realtime)](https://github.com/0xNath/glpi-realtime/releases/latest)
 ![GLPI 11 | 12](https://img.shields.io/badge/GLPI-11%20%7C%2012-2f6feb)
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](#license)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 [![Container image](https://img.shields.io/badge/ghcr.io-glpi--realtime-2496ed)](https://github.com/0xNath/glpi-realtime/pkgs/container/glpi-realtime)
 [![Rust server](https://img.shields.io/badge/Rust-server-dea584)](server/)
 [![PHP >= 8.2](https://img.shields.io/badge/PHP-%E2%89%A58.2-777bb4)](plugin/)

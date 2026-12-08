@@ -10,7 +10,7 @@ if [[ -z "${COMPOSE:-}" ]]; then
 fi
 LOG=/var/glpi/logs/php-errors.log
 # shellcheck disable=SC2086
-content="$($COMPOSE -f "$HERE/compose.yaml" exec -T glpi cat "$LOG")"
+content="$($COMPOSE -f "$HERE/compose.yaml" exec -T glpi sh -c 'if [ -f "$1" ]; then cat "$1"; fi' _ "$LOG")"
 if [[ -n "${1:-}" ]]; then
     mkdir -p "$(dirname "$1")"
     printf '%s\n' "$content" > "$1"

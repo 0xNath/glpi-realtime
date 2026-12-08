@@ -61,13 +61,13 @@ browser's network tab on the `/ws` request.
 | Status | Cause | Fix |
 |---|---|---|
 | 404 | The vhost has no `/ws` location: GLPI answers | Add it ([install](install.md#5-web-server-once)), reload the web server. |
-| 400 | The proxy does not pass the upgrade | nginx: `proxy_http_version 1.1` and the `Upgrade`/`Connection` headers; Apache: `upgrade=websocket` on the `ProxyPass`. |
+| 400 | The proxy does not pass the upgrade | nginx: `proxy_http_version 1.1` and the `Upgrade`/`Connection` headers; Apache: `upgrade=websocket` on the `ProxyPassMatch` (or `ProxyPass`). |
 | 401 | No session token for this GLPI session | See [HTTP 401](#http-401). |
 | 403 | The browser's origin is not allowed | See [HTTP 403](#http-403). |
 | 429 | The web server's rate limit (nginx `limit_req` on `/ws` or `login.php`) | Raise its `burst`: browsers normally share one WebSocket per profile via `SharedWorker` (or one per tab in direct fallback) and reconnect after a server restart. |
 | 429, server log `user_full` | The user has `[limits] max_connections_per_user` tabs (10) | Close tabs, or raise the limit. |
 | 502, 504 | The web server cannot reach the server's socket | See [HTTP 502](#http-502-504). |
-| 503 | The web server cannot reach the socket, or the server refuses (log: `unavailable`, `instance_full`) | No Valkey: see [Valkey](#valkey); full: raise `[limits] max_connections` (25 000) or add an instance. |
+| 503 | The web server cannot reach the socket, or the server refuses (log: `unavailable`, `instance_full`, `draining`) | No Valkey: see [Valkey](#valkey); full: raise `[limits] max_connections` (25 000) or add an instance; `draining`: server shutting down (clients reconnect automatically). |
 
 #### HTTP 401
 

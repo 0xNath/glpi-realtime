@@ -82,8 +82,8 @@ item type).
   search is disabled) in both vertical and horizontal layouts, with a floating minimizable
   fallback on headerless pages.
 - **Filter tabs with counts & tooltips**: *All*, *New* (unassigned), *Mine*, *Team*,
-  *Observed*, *Requested*, *Others* (`STEAL` right), and *Resolved* / *Closed* (or
-  combined *Ended*).
+  *Observed*, *Requested*, *Others* (`STEAL` right on tickets, `READALL` on changes and
+  problems), and *Resolved* / *Closed* (or combined *Ended*).
 - **Complete event coverage**: creation, assignment, followups, tasks, solutions and
   refusals, status and watched field changes, approvals and reminders, `@mentions`,
   time-to-resolve SLA alerts (`ttr_soon` / `ttr_late`), planning recalls, documents,
