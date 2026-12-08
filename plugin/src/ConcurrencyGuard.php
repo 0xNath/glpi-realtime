@@ -212,7 +212,7 @@ final class ConcurrencyGuard
      */
     public static function onPreActorMutation(mixed $actor): void
     {
-        if (!$actor instanceof CommonDBTM || $actor->input === false) {
+        if (!$actor instanceof CommonDBTM || !is_array($actor->input)) {
             return;
         }
         $meta = self::ACTOR_PARENTS[$actor::class] ?? null;
@@ -223,7 +223,7 @@ final class ConcurrencyGuard
         if (!in_array($parentClass, Settings::enabledItemtypes(), true)) {
             return;
         }
-        $fromInput = is_array($actor->input) ? (int) ($actor->input[$fk] ?? 0) : 0;
+        $fromInput = (int) ($actor->input[$fk] ?? 0);
         $parentId = $fromInput > 0 ? $fromInput : (int) ($actor->fields[$fk] ?? 0);
         if ($parentId <= 0) {
             return;
