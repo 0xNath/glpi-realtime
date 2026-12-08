@@ -41,6 +41,9 @@ $dir->actors['Ticket:5'] = [
     23 => ['channel' => 'group', 'types' => [R]],   // requester group
 ];
 $dir->others[0] = [30, 13];
+$dir->privateViewers['followup:0'] = [13, 21];
+$dir->privateViewers['task:0'] = [13, 21];
+$dir->privateViewers['validation:Ticket:0'] = [13, 21];
 
 /** Runs one "request": the hooks, then the end-of-request flush. Returns [rows, pushes]. */
 function request(callable $hooks): array
@@ -455,8 +458,8 @@ check(InboxView::wanted($row, ['notify_mentions' => false, 'notify_ticket_direct
 $privMentioned = array_values(array_filter(summary($rows), fn($r) => str_contains($r, 'mentioned')));
 check($privMentioned === ['13:mentioned:direct'], 'private followup mention notifies technician/assignee only, never requester or observer');
 
-// Validation @mentions must NOT notify plain requester (11) or observer (12); only validation requester, target, assignees, or validation viewers.
-$dir->privateViewers['validation:Ticket:0'] = [45];
+// Validation @mentions must NOT notify plain requester (11) or observer (12); only validation requester, target, or validation viewers.
+$dir->privateViewers['validation:Ticket:0'] = [13, 45];
 [$rows] = request(fn() => Events::onAdd(new TicketValidation([
     'id' => 19, 'tickets_id' => 5, 'users_id' => 14, 'itemtype_target' => 'User', 'items_id_target' => 72,
     'comment_submission' => '<p>' . $mention(11, 'Req') . ' ' . $mention(12, 'Obs') . ' ' . $mention(13, 'Tech') . ' ' . $mention(45, 'ValViewer') . '</p>',
@@ -546,5 +549,46 @@ GlpiPlugin\Realtime\Settings::reset();
 check($bellOffRows === [], 'feature_bell=0 short-circuits InboxRecorder::record()');
 Config::$values = [];
 GlpiPlugin\Realtime\Settings::reset();
+
+// --- Pass 3: Assigned technicians lacking SEEPRIVATE/validation rights must not receive private/validation bell notifications ---
+$dir->actors['Ticket:5'][14] = ['channel' => 'direct', 'types' => [A]]; // assigned tech WITHOUT SEEPRIVATE / validation rights
+$dir->privateViewers['followup:0'] = [13, 21];
+$dir->privateViewers['task:0'] = [13, 21];
+$dir->privateViewers['validation:Ticket:0'] = [13, 45];
+[$rows] = request(fn() => Events::onAdd(new ITILFollowup(['id' => 201, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1])));
+check(summary($rows) === ['13:commented:direct'], 'private followup excludes assigned tech without followup:SEEPRIVATE');
+[$rows] = request(fn() => Events::onAdd(new TicketTask(['id' => 202, 'tickets_id' => 5, 'is_private' => 1, 'users_id_tech' => 50])));
+check(summary($rows) === ['13:task_added:direct', '50:task_added:direct'], 'private task excludes assigned tech without task:SEEPRIVATE while keeping task technician');
+// Private task groups_id_tech mention requires task_groups (SEEPRIVATEGROUPS) — never notifies plain group member (14).
+$dir->groups[33] = [14, 55];
+$dir->privateViewers['task_groups:0'] = [55];
+[$rows] = request(fn() => Events::onAdd(new TicketTask(['id' => 206, 'tickets_id' => 5, 'is_private' => 1, 'groups_id_tech' => 33,
+    'content' => '<p>' . $mention(14, 'NoGrpPriv') . ' ' . $mention(55, 'GrpPriv') . '</p>'])));
+$taskGrpMentioned = array_values(array_filter(summary($rows), fn($r) => str_contains($r, 'mentioned')));
+check($taskGrpMentioned === ['55:mentioned:direct'], 'private task groups_id_tech mention requires SEEPRIVATEGROUPS (task_groups)');
+unset($dir->groups[33], $dir->privateViewers['task_groups:0']);
+[$rows] = request(fn() => Events::onUpdate(new TicketValidation(['id' => 203, 'tickets_id' => 5, 'users_id' => 16, 'status' => CommonITILValidation::ACCEPTED], ['status'])));
+check(summary($rows) === ['13:validation_done:direct', '16:validation_done:direct'], 'validation_done excludes assigned tech without validation right while keeping validation requester');
+[$rows] = request(fn() => Events::onAdd(new ITILFollowup(['id' => 204, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1,
+    'content' => '<p>' . $mention(14, 'NoPrivTech') . ' ' . $mention(13, 'PrivTech') . '</p>'])));
+$privMentioned2 = array_values(array_filter(summary($rows), fn($r) => str_contains($r, 'mentioned')));
+check($privMentioned2 === ['13:mentioned:direct'], 'private followup mention excludes assigned tech without followup:SEEPRIVATE');
+[$rows] = request(fn() => Events::onAdd(new TicketValidation([
+    'id' => 205, 'tickets_id' => 5, 'users_id' => 16, 'itemtype_target' => 'User', 'items_id_target' => 72,
+    'comment_submission' => '<p>' . $mention(14, 'NoValTech') . ' ' . $mention(45, 'ValViewer') . '</p>',
+])));
+$valMentioned2 = array_values(array_filter(summary($rows), fn($r) => str_contains($r, 'mentioned')));
+check($valMentioned2 === ['45:mentioned:direct'], 'validation mention excludes assigned tech without validation right');
+unset($dir->actors['Ticket:5'][14]);
+
+// --- Pass 3: ajax/assign.php & bell endpoints enforce entity write access & feature_bell ---
+$assignSrc = (string) file_get_contents(dirname(__DIR__) . '/ajax/assign.php');
+$inboxAjaxSrc = (string) file_get_contents(dirname(__DIR__) . '/ajax/inbox.php');
+$prefsAjaxSrc = (string) file_get_contents(dirname(__DIR__) . '/ajax/preferences.php');
+$notifFrontSrc = (string) file_get_contents(dirname(__DIR__) . '/front/notifications.php');
+check(str_contains($assignSrc, 'Session::haveAccessToEntity($item->getEntityID())'), 'ajax/assign.php checks Session::haveAccessToEntity before assigning');
+check(str_contains($inboxAjaxSrc, "Settings::featureEnabled('bell')"), 'ajax/inbox.php enforces feature_bell');
+check(str_contains($prefsAjaxSrc, "Settings::featureEnabled('bell')"), 'ajax/preferences.php enforces feature_bell');
+check(str_contains($notifFrontSrc, "Settings::featureEnabled('bell')"), 'front/notifications.php enforces feature_bell');
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

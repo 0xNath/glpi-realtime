@@ -12,6 +12,7 @@ use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\GlpiDirectory;
 use GlpiPlugin\Realtime\InboxCache;
 use GlpiPlugin\Realtime\Request;
+use GlpiPlugin\Realtime\Settings;
 
 Session::checkLoginUser();
 Session::checkCentralAccess();
@@ -23,6 +24,10 @@ $reply = static function (bool $ok, string $message, int $code = 200): void {
     http_response_code($code);
     echo json_encode(['ok' => $ok, 'message' => $message]);
 };
+if (!Settings::featureEnabled('bell')) {
+    $reply(false, __("You don't have permission to perform this action."), 403);
+    return;
+}
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     $reply(false, 'POST only', 405);
     return;
@@ -44,7 +49,7 @@ if (!$item->getFromDB($id) || !$item->can($id, READ)) {
     $reply(false, __('Item not found'), 404);
     return;
 }
-if (!$item->canAssignToMe()) {
+if (!$item->canAssignToMe() || !Session::haveAccessToEntity($item->getEntityID())) {
     $reply(false, __("You don't have permission to perform this action."), 403);
     return;
 }

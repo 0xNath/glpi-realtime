@@ -8,9 +8,13 @@
  */
 
 use GlpiPlugin\Realtime\Access;
+use GlpiPlugin\Realtime\Settings;
 
 Session::checkLoginUser();
 Access::check();
+if (!Settings::featureEnabled('bell')) {
+    throw new \Glpi\Exception\Http\AccessDeniedHttpException('Realtime bell is disabled');
+}
 
 $helpdesk = Session::getCurrentInterface() === 'helpdesk';
 if ($helpdesk) {

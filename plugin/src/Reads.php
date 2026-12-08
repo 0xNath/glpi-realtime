@@ -82,21 +82,51 @@ final class Reads
         };
         $byItem = ['itemtype' => $type, 'items_id' => $id];
         $limit = ['LIMIT' => self::MAX];
-        // Private entries only for who may see them: even their ids say something. (GLPI 11's
-        // Session::haveRight() returns the profile's bits, an int: hence the casts.)
+        // Private and public visibility match GLPI's own canViewItem()/canView() rules so even
+        // raw entry IDs are never leaked to users who lack the corresponding rights.
+        // (GLPI 11's Session::haveRight() returns the profile's bits, an int: hence the casts.)
         $private = static fn(bool $canSee) => $canSee ? [] : ['is_private' => 0];
-        $add('ITILFollowup', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilfollowups', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others] + $private((bool) Session::haveRight('followup', \ITILFollowup::SEEPRIVATE))] + $limit));
+        $isCentral = Session::getCurrentInterface() === 'central';
+        $myGroups = array_values(array_unique(array_filter(
+            array_map('intval', (array) ($_SESSION['glpigroups'] ?? [])),
+            static fn(int $g): bool => $g > 0
+        )));
+
+        $canSeePrivateFollowup = (bool) Session::haveRight('followup', \ITILFollowup::SEEPRIVATE);
+        $canSeePublicFollowup = (bool) Session::haveRight('followup', \ITILFollowup::SEEPUBLIC);
+        if ($canSeePrivateFollowup || $canSeePublicFollowup) {
+            $add('ITILFollowup', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilfollowups', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others] + $private($canSeePrivateFollowup)] + $limit));
+        }
+
         $add('ITILSolution', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilsolutions', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others]] + $limit));
+
         // Documents are private only from GLPI 12 on.
         $docPrivate = $DB->fieldExists('glpi_documents_items', 'is_private')
             ? $private(defined('Document_Item::SEEPRIVATE') && Session::haveRight('document', constant('Document_Item::SEEPRIVATE')))
             : [];
         $add('Document_Item', $DB->request(['SELECT' => ['documents_id'], 'FROM' => 'glpi_documents_items', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others] + $docPrivate] + $limit), 'documents_id');
+
         $task = "{$type}Task";
-        $add($task, $DB->request(['SELECT' => ['id'], 'FROM' => $task::getTable(), 'WHERE' => [$fk => $id, 'date_creation' => $after, 'users_id' => $others] + $private((bool) Session::haveRight('task', \CommonITILTask::SEEPRIVATE))] + $limit));
+        $canSeePrivateTask = (bool) Session::haveRight('task', \CommonITILTask::SEEPRIVATE);
+        $canSeePublicTask = (bool) Session::haveRight('task', \CommonITILTask::SEEPUBLIC);
+        if ($canSeePrivateTask) {
+            $add($task, $DB->request(['SELECT' => ['id'], 'FROM' => $task::getTable(), 'WHERE' => [$fk => $id, 'date_creation' => $after, 'users_id' => $others]] + $limit));
+        } elseif ($canSeePublicTask) {
+            $taskVis = [['is_private' => 0]];
+            if ($isCentral) {
+                $taskVis[] = ['users_id_tech' => $uid];
+                if ($myGroups !== [] && (bool) Session::haveRight('task', \CommonITILTask::SEEPRIVATEGROUPS)) {
+                    $taskVis[] = ['groups_id_tech' => $myGroups];
+                }
+            }
+            $taskWhere = [$fk => $id, 'date_creation' => $after, 'users_id' => $others];
+            $taskWhere[] = count($taskVis) === 1 ? $taskVis[0] : ['OR' => $taskVis];
+            $add($task, $DB->request(['SELECT' => ['id'], 'FROM' => $task::getTable(), 'WHERE' => $taskWhere] + $limit));
+        }
+
         $validation = "{$type}Validation";
-        // Approvals: technicians' business (the self-service timeline does not list them).
-        if (class_exists($validation) && Session::getCurrentInterface() === 'central') {
+        // Approvals: technicians' business (GLPI's timeline gates them on $validation::canView()).
+        if (class_exists($validation) && is_a($validation, \CommonITILValidation::class, true) && $isCentral && $validation::canView()) {
             $table = $validation::getTable();
             $add($validation, $DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => [$fk => $id, 'submission_date' => $after, 'users_id' => $others]] + $limit), 'id', ':validation-request');
             $add($validation, $DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => [$fk => $id, 'validation_date' => $after, 'users_id_validate' => $others]] + $limit), 'id', ':validation-answer');

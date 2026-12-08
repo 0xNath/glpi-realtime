@@ -45,6 +45,28 @@ final class RightsWatch
                 if ($action === 'update' && array_key_exists('users_id', $item->oldvalues)) {
                     $uids[] = (int) $item->oldvalues['users_id'];
                 }
+                $uids = array_values(array_unique(array_filter($uids, static fn(int $u): bool => $u > 0)));
+                if ($uids === []) {
+                    return;
+                }
+                if (in_array($action, ['delete', 'purge', 'update'], true)) {
+                    $stillAllowed = self::usersStillAllowed($uids);
+                    if ($stillAllowed !== null) {
+                        $allowedMap = array_flip($stillAllowed);
+                        $revoke = [];
+                        $regrant = [];
+                        foreach ($uids as $uid) {
+                            if (!isset($allowedMap[$uid])) {
+                                $revoke[] = $uid;
+                            } else {
+                                $regrant[] = $uid;
+                            }
+                        }
+                        self::revoke($revoke);
+                        self::regrant($regrant);
+                        return;
+                    }
+                }
                 self::regrant($uids);
                 return;
             case 'Group_User':
@@ -98,6 +120,26 @@ final class RightsWatch
                     self::revoke([(int) $f['id']]);
                 }
                 return;
+        }
+    }
+
+    /**
+     * Subset of `$uids` that still hold access to the plugin, or null when neither
+     * a test directory nor GLPI's database is available.
+     *
+     * @param list<int> $uids
+     * @return list<int>|null
+     */
+    private static function usersStillAllowed(array $uids): ?array
+    {
+        global $DB;
+        if (Inbox::$directory === null && !isset($DB)) {
+            return null;
+        }
+        try {
+            return Inbox::dir()->withAccess($uids);
+        } catch (\Throwable) {
+            return [];
         }
     }
 

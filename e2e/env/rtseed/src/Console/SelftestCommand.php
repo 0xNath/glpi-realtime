@@ -107,20 +107,47 @@ final class SelftestCommand extends AbstractCommand
             // --- Timeline: what is new since the last visit ------------------------------------
             $t = $tickets[] = $this->ticket('reads');
             $at = date('Y-m-d H:i:s', time() - 30);
+            $DB->insert('glpi_groups', ['name' => 'selftest: task-group', 'entities_id' => 0, 'is_recursive' => 1, 'groups_id' => 0]);
+            $taskGroup = $groups[] = (int) $DB->insertId();
+            $DB->insert('glpi_groups_users', ['groups_id' => $taskGroup, 'users_id' => $alice]);
             $DB->insert('glpi_itilfollowups', ['itemtype' => 'Ticket', 'items_id' => $t, 'users_id' => $glpi, 'content' => 'public', 'is_private' => 0, 'date' => $at, 'date_creation' => $at]);
             $public = (int) $DB->insertId();
             $DB->insert('glpi_itilfollowups', ['itemtype' => 'Ticket', 'items_id' => $t, 'users_id' => $glpi, 'content' => 'private', 'is_private' => 1, 'date' => $at, 'date_creation' => $at]);
             $private = (int) $DB->insertId();
+            $DB->insert('glpi_tickettasks', ['tickets_id' => $t, 'users_id' => $glpi, 'users_id_tech' => $carol, 'content' => 'public task', 'is_private' => 0, 'date' => $at, 'date_creation' => $at]);
+            $publicTask = (int) $DB->insertId();
+            $DB->insert('glpi_tickettasks', ['tickets_id' => $t, 'users_id' => $glpi, 'users_id_tech' => $carol, 'groups_id_tech' => $taskGroup, 'content' => 'private group task', 'is_private' => 1, 'date' => $at, 'date_creation' => $at]);
+            $privateGroupTask = (int) $DB->insertId();
             $DB->insert('glpi_ticketvalidations', ['tickets_id' => $t, 'entities_id' => 0, 'users_id' => $glpi, 'itemtype_target' => 'User', 'items_id_target' => $alice, 'users_id_validate' => $alice, 'status' => \CommonITILValidation::WAITING, 'submission_date' => $at]);
             $validation = (int) $DB->insertId();
-            // Without rights (self-service): neither private entries nor approvals.
-            $_SESSION['glpiactiveprofile'] = ['interface' => 'helpdesk', 'followup' => 0, 'task' => 0];
+            $_SESSION['glpigroups'] = [$taskGroup];
+            // Self-service with SEEPUBLIC followup and no task right: only the public followup.
+            $_SESSION['glpiactiveprofile'] = ['interface' => 'helpdesk', 'followup' => \ITILFollowup::SEEPUBLIC, 'task' => 0, 'ticketvalidation' => 0];
             $keys = Reads::newEntries($alice, 'Ticket', $t, date('Y-m-d H:i:s', time() - 3600));
-            $this->check($keys === ["ITILFollowup:$public"], 'self-service: only the public followup, not the ids of private ones nor approvals (' . json_encode($keys) . ')');
-            // A technician who may see private followups: both, and the approval.
-            $_SESSION['glpiactiveprofile'] = ['interface' => 'central', 'followup' => \ITILFollowup::SEEPRIVATE | \ITILFollowup::SEEPUBLIC, 'task' => 0];
+            $this->check($keys === ["ITILFollowup:$public"], 'self-service: only the public followup, not private entries, tasks nor approvals (' . json_encode($keys) . ')');
+            // Without followup or task view rights at all: nothing leaked.
+            $_SESSION['glpiactiveprofile'] = ['interface' => 'helpdesk', 'followup' => 0, 'task' => 0, 'ticketvalidation' => 0];
             $keys = Reads::newEntries($alice, 'Ticket', $t, date('Y-m-d H:i:s', time() - 3600));
-            $this->check(in_array("ITILFollowup:$private", $keys, true) && in_array("TicketValidation:$validation:validation-request", $keys, true), 'technician with the right: private followups and approvals too');
+            $this->check($keys === [], 'no followup/task rights: zero entry IDs leaked (' . json_encode($keys) . ')');
+            // Central technician with private followup + public task only (no SEEPRIVATEGROUPS, no ticketvalidation):
+            // sees followups and public task, NOT private group task or validations.
+            $_SESSION['glpiactiveprofile'] = ['interface' => 'central', 'followup' => \ITILFollowup::SEEPRIVATE | \ITILFollowup::SEEPUBLIC, 'task' => \CommonITILTask::SEEPUBLIC, 'ticketvalidation' => 0];
+            $keys = Reads::newEntries($alice, 'Ticket', $t, date('Y-m-d H:i:s', time() - 3600));
+            $this->check(
+                in_array("ITILFollowup:$private", $keys, true)
+                    && in_array("TicketTask:$publicTask", $keys, true)
+                    && !in_array("TicketTask:$privateGroupTask", $keys, true)
+                    && !in_array("TicketValidation:$validation:validation-request", $keys, true),
+                'technician without SEEPRIVATEGROUPS/ticketvalidation: private group task and validations hidden (' . json_encode($keys) . ')'
+            );
+            // Central technician with SEEPRIVATEGROUPS and ticketvalidation right: sees private group task and validations too.
+            $_SESSION['glpiactiveprofile'] = ['interface' => 'central', 'followup' => \ITILFollowup::SEEPRIVATE | \ITILFollowup::SEEPUBLIC, 'task' => \CommonITILTask::SEEPUBLIC | \CommonITILTask::SEEPRIVATEGROUPS, 'ticketvalidation' => \TicketValidation::VALIDATEINCIDENT];
+            $keys = Reads::newEntries($alice, 'Ticket', $t, date('Y-m-d H:i:s', time() - 3600));
+            $this->check(
+                in_array("TicketTask:$privateGroupTask", $keys, true)
+                    && in_array("TicketValidation:$validation:validation-request", $keys, true),
+                'technician with SEEPRIVATEGROUPS and ticketvalidation: private group task and validations included (' . json_encode($keys) . ')'
+            );
             // A visit recorded in the second an entry was written (the live timeline showed it):
             // not new again.
             $keys = Reads::newEntries($alice, 'Ticket', $t, $at);

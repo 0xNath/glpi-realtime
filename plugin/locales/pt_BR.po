@@ -90,7 +90,9 @@ msgstr ""
 #: front/config.php:146
 msgid ""
 "Advisory field lock while editing, plus server-side conflict protection."
-msgstr "Bloqueio orientativo de campos durante a edição, mais proteção contra conflitos no servidor."
+msgstr ""
+"Bloqueio orientativo de campos durante a edição, mais proteção contra "
+"conflitos no servidor."
 
 #: front/config.php:176
 msgid "Allowed groups"
@@ -223,7 +225,11 @@ msgid ""
 "Delete shared drafts untouched for this many minutes via the \"draftpurge\" "
 "automatic action (5 to 43200, default 1440 = 24 hours). Set to 0 to disable "
 "and rely only on the server's Valkey TTL."
-msgstr "Exclui rascunhos compartilhados sem alterações por esse número de minutos por meio da ação automática \"draftpurge\" (5 a 43200, padrão 1440 = 24 horas). Defina como 0 para desativar e depender apenas do TTL do Valkey do servidor."
+msgstr ""
+"Exclui rascunhos compartilhados sem alterações por esse número de minutos "
+"por meio da ação automática \"draftpurge\" (5 a 43200, padrão 1440 = 24 "
+"horas). Defina como 0 para desativar e depender apenas do TTL do Valkey do "
+"servidor."
 
 #: src/Console/CheckCommand.php:36
 msgid "Do not request GLPI's URL (web server checks)"
@@ -237,7 +243,9 @@ msgstr "Expiração de rascunhos (minutos)"
 msgid ""
 "Draft expiration (minutes): 0 to disable, or a number from 5 to 43200 (30 "
 "days)."
-msgstr "Expiração de rascunhos (minutos): 0 para desativar, ou um número de 5 a 43200 (30 dias)."
+msgstr ""
+"Expiração de rascunhos (minutos): 0 para desativar, ou um número de 5 a "
+"43200 (30 dias)."
 
 #: src/EntityTab.php:46
 msgid "Each user's choice (their preference)"
@@ -260,7 +268,9 @@ msgstr ""
 msgid ""
 "Enable or disable individual modules for all users. Changes take effect on "
 "the next page load."
-msgstr "Ativa ou desativa módulos individuais para todos os usuários. As alterações entram em vigor no próximo carregamento da página."
+msgstr ""
+"Ativa ou desativa módulos individuais para todos os usuários. As alterações "
+"entram em vigor no próximo carregamento da página."
 
 #: src/HealthValkey.php:301
 msgid ""
@@ -310,7 +320,9 @@ msgstr "Filtrar tipos de item…"
 #: front/config.php:154
 msgid ""
 "Follow and take over answer drafts in progress (requires Live timeline)."
-msgstr "Acompanhar e assumir rascunhos de resposta em andamento (requer Linha do tempo ao vivo)."
+msgstr ""
+"Acompanhar e assumir rascunhos de resposta em andamento (requer Linha do "
+"tempo ao vivo)."
 
 #: src/HealthValkey.php:318
 msgid ""
@@ -408,7 +420,9 @@ msgstr ""
 msgid ""
 "In-app notification bell, inbox page, desktop alerts, and self-service "
 "toasts."
-msgstr "Sino de notificações no app, página de caixa de entrada, alertas na área de trabalho e avisos de autoatendimento."
+msgstr ""
+"Sino de notificações no app, página de caixa de entrada, alertas na área de "
+"trabalho e avisos de autoatendimento."
 
 #: front/config.php:53 src/Console/CheckCommand.php:67
 msgid "Info"
@@ -493,7 +507,9 @@ msgstr "Linha do tempo ao vivo e marcadores de não lidos"
 #: front/config.php:150
 msgid ""
 "Live updates, typing indicators, one-solution guard, and unread markers."
-msgstr "Atualizações ao vivo, indicadores de digitação, proteção de solução única e marcadores de não lidos."
+msgstr ""
+"Atualizações ao vivo, indicadores de digitação, proteção de solução única e "
+"marcadores de não lidos."
 
 #: src/Health.php:382
 msgid ""
@@ -606,7 +622,11 @@ msgid ""
 "addition to the profile right). Leave all unchecked to allow every user "
 "whose profile has the Realtime right. Useful for progressive rollouts and "
 "pilots."
-msgstr "Opcional: restringe o plugin aos membros dos grupos GLPI selecionados (além da permissão do perfil). Deixe todos desmarcados para permitir todos os usuários cujo perfil tenha a permissão Realtime. Útil para implantações progressivas e pilotos."
+msgstr ""
+"Opcional: restringe o plugin aos membros dos grupos GLPI selecionados (além "
+"da permissão do perfil). Deixe todos desmarcados para permitir todos os "
+"usuários cujo perfil tenha a permissão Realtime. Útil para implantações "
+"progressivas e pilotos."
 
 #: src/Console/CheckCommand.php:35
 msgid "Output format: text or json"
@@ -650,7 +670,8 @@ msgstr ""
 
 #: src/DraftPurge.php:31
 msgid "Purge shared drafts older than the configured expiration"
-msgstr "Limpar rascunhos compartilhados mais antigos que a expiração configurada"
+msgstr ""
+"Limpar rascunhos compartilhados mais antigos que a expiração configurada"
 
 #: src/HealthProbe.php:103
 msgid "Rate-limited by the web server (HTTP 429): try again in a minute."
@@ -1137,7 +1158,7 @@ msgstr ""
 "Nome de usuário ou senha incorretos: verifique valkey_username e "
 "valkey_password em valkey.conf."
 
-#: ajax/assign.php:55
+#: ajax/assign.php:60
 msgid "You are already assigned to this item."
 msgstr "Você já está atribuído a este item."
 

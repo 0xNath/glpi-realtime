@@ -1168,7 +1168,7 @@ msgstr ""
 "Nom d'utilisateur ou mot de passe incorrect : vérifiez valkey_username et "
 "valkey_password par rapport à valkey.conf."
 
-#: ajax/assign.php:55
+#: ajax/assign.php:60
 msgid "You are already assigned to this item."
 msgstr "Vous êtes déjà attribué à cet élément."
 

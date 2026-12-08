@@ -101,20 +101,28 @@ final class InboxRecorder
         if ($mentioned === []) {
             return;
         }
-        // Private followup/task mentions & validation mentions: never notify plain requesters/observers
-        // who cannot view private entries or GLPI approvals.
+        // Private followup/task mentions & validation mentions: only notify users who can
+        // actually view that private entry or GLPI approval (never plain requesters/observers
+        // or technicians who lack SEEPRIVATE / validation rights).
         $private = ($where === 'followup' || $where === 'task') && !empty($f['is_private']);
         if ($private || $where === 'validation') {
             $allowed = [];
-            foreach (Inbox::dir()->actors($type, $id) as $auid => $a) {
-                if (in_array(CommonITILActor::ASSIGN, $a['types'], true)) {
-                    $allowed[$auid] = true;
-                }
-            }
+            $entity = Inbox::dir()->entityOf($type, $id);
             if ($private) {
-                $tech = (int) ($f['users_id_tech'] ?? 0);
-                if ($tech > 0) {
-                    $allowed[$tech] = true;
+                if ($where === 'task') {
+                    $tech = (int) ($f['users_id_tech'] ?? 0);
+                    if ($tech > 0) {
+                        $allowed[$tech] = true;
+                    }
+                    $groupTech = (int) ($f['groups_id_tech'] ?? 0);
+                    if ($groupTech > 0 && $entity >= 0) {
+                        $groupViewers = array_flip(Inbox::dir()->privateViewers('task_groups', $entity));
+                        foreach (Inbox::dir()->groupMembers($groupTech) as $guid) {
+                            if (isset($groupViewers[$guid])) {
+                                $allowed[$guid] = true;
+                            }
+                        }
+                    }
                 }
             } else {
                 // Validation requester and target approver(s) can always see their approval.
@@ -125,16 +133,16 @@ final class InboxRecorder
                 }
                 $target = (int) ($f['items_id_target'] ?? 0);
                 if ($target > 0) {
-                    if (($f['itemtype_target'] ?? 'User') === 'Group') {
+                    $targetType = (string) ($f['itemtype_target'] ?? 'User');
+                    if ($targetType === 'Group') {
                         foreach (Inbox::dir()->groupMembers($target) as $guid) {
                             $allowed[$guid] = true;
                         }
-                    } else {
+                    } elseif ($targetType === 'User') {
                         $allowed[$target] = true;
                     }
                 }
             }
-            $entity = Inbox::dir()->entityOf($type, $id);
             if ($entity >= 0) {
                 $viewerKey = $where === 'validation' ? 'validation:' . $type : $where;
                 foreach (Inbox::dir()->privateViewers($viewerKey, $entity) as $tuid) {
@@ -232,9 +240,18 @@ final class InboxRecorder
         if ($event === null) {
             return;
         }
-        // Private: technicians assigned only, never requesters or observers.
+        // Private: assigned technicians holding followup::SEEPRIVATE (plus the author on edits/deletions).
         $private = !empty($f['is_private']);
-        self::toActors($type, $id, $event, [], $f, assigneesOnly: $private, others: !$private);
+        $allowUids = null;
+        if ($private) {
+            $entity = Inbox::dir()->entityOf($type, $id);
+            $allowUids = $entity >= 0 ? array_flip(Inbox::dir()->privateViewers('followup', $entity)) : [];
+            $author = (int) ($f['users_id'] ?? 0);
+            if ($author > 0) {
+                $allowUids[$author] = true;
+            }
+        }
+        self::toActors($type, $id, $event, [], $f, assigneesOnly: $private, others: !$private, allowUids: $allowUids);
     }
 
     private static function onTask(string $type, array $f, string $action, array $updates): void
@@ -243,12 +260,33 @@ final class InboxRecorder
         $id = (int) ($f[$fk] ?? 0);
         $tech = (int) ($f['users_id_tech'] ?? 0);
         $private = !empty($f['is_private']);
+        $allowUids = null;
+        if ($private) {
+            $entity = Inbox::dir()->entityOf($type, $id);
+            $allowUids = $entity >= 0 ? array_flip(Inbox::dir()->privateViewers('task', $entity)) : [];
+            $author = (int) ($f['users_id'] ?? 0);
+            if ($author > 0) {
+                $allowUids[$author] = true;
+            }
+            if ($tech > 0) {
+                $allowUids[$tech] = true;
+            }
+            $groupTech = (int) ($f['groups_id_tech'] ?? 0);
+            if ($groupTech > 0 && $entity >= 0) {
+                $groupViewers = array_flip(Inbox::dir()->privateViewers('task_groups', $entity));
+                foreach (Inbox::dir()->groupMembers($groupTech) as $guid) {
+                    if (isset($groupViewers[$guid])) {
+                        $allowUids[$guid] = true;
+                    }
+                }
+            }
+        }
         if ($action === 'add') {
-            self::toActors($type, $id, Inbox::TASK_ADDED, [], $f, assigneesOnly: $private, others: !$private);
+            self::toActors($type, $id, Inbox::TASK_ADDED, [], $f, assigneesOnly: $private, others: !$private, allowUids: $allowUids);
         } elseif ($action === 'update' && array_intersect([...self::TASK_FIELDS, 'is_private'], $updates) !== []) {
-            self::toActors($type, $id, Inbox::TASK_UPDATED, [], $f, assigneesOnly: $private, others: !$private);
+            self::toActors($type, $id, Inbox::TASK_UPDATED, [], $f, assigneesOnly: $private, others: !$private, allowUids: $allowUids);
         } elseif ($action === 'purge') {
-            self::toActors($type, $id, Inbox::TASK_DELETED, [], $f, assigneesOnly: $private, others: !$private);
+            self::toActors($type, $id, Inbox::TASK_DELETED, [], $f, assigneesOnly: $private, others: !$private, allowUids: $allowUids);
         }
         // The technician of the task is always told, directly.
         if ($tech > 0 && ($action === 'add' || ($action === 'update' && in_array('users_id_tech', $updates, true)))) {
@@ -287,9 +325,11 @@ final class InboxRecorder
             }
         } elseif ($action === 'update' && in_array('status', $updates, true)
             && in_array($status, [CommonITILValidation::ACCEPTED, CommonITILValidation::REFUSED], true)) {
-            // Approvals are internal: notify assigned technicians and the validation requester,
-            // never plain self-service requesters or observers.
-            self::toActors($type, $id, Inbox::VALIDATION_DONE, ['status' => $status], $f, assigneesOnly: true, others: false);
+            // Approvals are internal: notify assigned technicians holding validation rights and
+            // the validation requester, never plain requesters/observers or techs without approval rights.
+            $entity = Inbox::dir()->entityOf($type, $id);
+            $allowUids = $entity >= 0 ? array_flip(Inbox::dir()->privateViewers('validation:' . $type, $entity)) : [];
+            self::toActors($type, $id, Inbox::VALIDATION_DONE, ['status' => $status], $f, assigneesOnly: true, others: false, allowUids: $allowUids);
             $requester = (int) ($f['users_id'] ?? 0);
             if ($requester > 0) {
                 InboxBuffer::add($requester, $type, $id, Inbox::VALIDATION_DONE, 'direct', ['status' => $status], $f);

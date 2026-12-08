@@ -318,13 +318,24 @@ Health::$version = '1.0.1';
 $srvChecks = HealthValkey::servers($rtGlpi);
 check(($srvChecks[0]['status'] ?? '') === Health::OK, 'HealthValkey::servers() (SCAN + GET) succeeds under rt-glpi ACL');
 
-// 2.3 SessionToken (HMSET, SADD, EXPIRE, DEL)
+// 2.3 SessionToken (HMSET, SADD, EXPIRE, DEL, plus scope-change grant revocation + PUBLISH)
 SessionToken::ensure(42);
 $hash = SessionToken::currentHash();
 check(is_string($hash) && strlen($hash) === 64, 'SessionToken::ensure() creates session under rt-glpi ACL');
 check($admin->exists(SessionToken::sessionKey((string) $hash)) === 1, 'session key written in Valkey');
 SessionToken::ensure(42); // slides TTL + syncs facts
 check($admin->ttl(SessionToken::sessionKey((string) $hash)) > 0, 'SessionToken slide/refresh succeeds under rt-glpi ACL');
+
+$tScope = new Ticket(['id' => 103]);
+check(Grants::write($tScope) === true, 'Grants::write() succeeds before scope switch');
+$_SESSION['glpiactiveprofile'] = ['id' => 5];
+SessionToken::ensure(42);
+check(
+    $admin->exists(Valkey::key("g:$hash:Ticket:103")) === 0 && $admin->exists(Valkey::key("gs:$hash")) === 0,
+    'SessionToken profile switch revokes grants and publishes regrant under rt-glpi ACL'
+);
+$_SESSION['glpiactiveprofile'] = ['id' => 4];
+SessionToken::ensure(42);
 
 // 2.4 Grants (single write, batch grantRooms, revokeItem, revokeSession)
 Ticket::$actors = [101 => [], 102 => []];

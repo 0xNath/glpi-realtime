@@ -183,6 +183,7 @@ final class GlpiDirectory implements Directory
         return match ($where) {
             'followup'          => $this->centralUsers($entities_id, \ITILFollowup::$rightname, \ITILFollowup::SEEPRIVATE),
             'task'              => $this->centralUsers($entities_id, \CommonITILTask::$rightname, \CommonITILTask::SEEPRIVATE),
+            'task_groups'       => $this->centralUsers($entities_id, \CommonITILTask::$rightname, \CommonITILTask::SEEPRIVATEGROUPS),
             'document'          => $docPrivate !== null ? $this->centralUsers($entities_id, 'document', $docPrivate) : [],
             'validation:Ticket' => $this->centralUsers($entities_id, \TicketValidation::$rightname, 0),
             'validation:Change' => $this->centralUsers($entities_id, \ChangeValidation::$rightname, 0),
