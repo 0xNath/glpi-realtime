@@ -30,7 +30,7 @@ RHEL, the [`.deb` and `.rpm` packages](#with-packages-deb-rpm) replace step 3 be
 From [Releases](https://github.com/0xNath/glpi-realtime/releases):
 
 ```bash
-VERSION=1.0.1 ARCH=$(uname -m)                 # x86_64 or aarch64
+VERSION=1.1.0 ARCH=$(uname -m)                 # x86_64 or aarch64
 BASE=https://github.com/0xNath/glpi-realtime/releases/download/v$VERSION
 curl -LO "$BASE/glpi-realtime-$VERSION-linux-$ARCH.tar.gz" -LO "$BASE/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
