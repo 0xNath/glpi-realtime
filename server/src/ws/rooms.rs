@@ -180,6 +180,9 @@ impl Connection {
 
     /// `watch`: presence of list rows, for items this session may read.
     pub(super) async fn watch(&mut self, rooms: &[String], id: Option<u32>) -> Flow {
+        // Re-read rt:s:{hash} so active-entity anon_view changes and session revocations take
+        // effect on list pages without waiting for a reconnect or revocation sweep.
+        let _ = self.refresh_session().await?;
         let max = self.app.cfg.limits.max_watched_rooms;
         let mut seen: HashSet<Room> = HashSet::with_capacity(rooms.len().min(max));
         let mut wanted: Vec<Room> = Vec::with_capacity(rooms.len().min(max));

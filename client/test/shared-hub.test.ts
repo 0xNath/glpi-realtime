@@ -516,3 +516,97 @@ test("createWebSocketFactory sends close on fallback and reconnects cleanly afte
   for (const fn of Array.from(listeners.get("pageshow") ?? [])) fn({ persisted: true });
   assert.deepEqual(closes, [1001], "pageshow(persisted) notifies RealtimeClient via onclose to reconnect");
 });
+
+test("createWebSocketFactory scopes SharedWorker name by user/profile and fails closed when scope is null", () => {
+  FakeUpstream.all = [];
+  const workerNames: Array<string | undefined> = [];
+  const fakeWin = {
+    WebSocket: FakeUpstream,
+    SharedWorker: class FakeWorker {
+      onerror: ((ev: unknown) => void) | null = null;
+      readonly port = {
+        onmessage: null as ((ev: { data: unknown }) => void) | null,
+        start() {
+          this.onmessage?.({ data: { type: "ready" } });
+        },
+        postMessage() {},
+        close() {},
+      };
+      constructor(_url: string, options?: { name?: string }) {
+        workerNames.push(options?.name);
+      }
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  } as unknown as Window;
+
+  const transports: string[] = [];
+  const WsCentral = createWebSocketFactory({
+    workerUrl: "/plugins/realtime/realtime-worker.js",
+    win: fakeWin,
+    scope: "u7:central:p4",
+    onTransport: (k) => transports.push(k),
+  });
+  const s1 = new WsCentral("wss://glpi.test/ws");
+  const WsHelpdesk = createWebSocketFactory({
+    workerUrl: "/plugins/realtime/realtime-worker.js",
+    win: fakeWin,
+    scope: "u7:helpdesk:p1",
+    onTransport: (k) => transports.push(k),
+  });
+  const s2 = new WsHelpdesk("wss://glpi.test/ws");
+  assert.deepEqual(
+    workerNames,
+    ["glpi-realtime:u7:central:p4:wss://glpi.test/ws", "glpi-realtime:u7:helpdesk:p1:wss://glpi.test/ws"],
+    "distinct profiles/users must get distinct SharedWorker names"
+  );
+
+  // Explicit null scope (missing user meta) fails closed to direct WS so tabs cannot share a worker across accounts.
+  const unscopedTransports: string[] = [];
+  const WsUnscoped = createWebSocketFactory({
+    workerUrl: "/plugins/realtime/realtime-worker.js",
+    win: fakeWin,
+    scope: null,
+    onTransport: (k) => unscopedTransports.push(k),
+  });
+  const s3 = new WsUnscoped("wss://glpi.test/ws");
+  assert.ok(unscopedTransports.length >= 1 && unscopedTransports.every((t) => t === "direct"), "null scope falls back to direct WS");
+  assert.equal(workerNames.length, 2, "null scope never instantiates SharedWorker");
+  assert.equal(FakeUpstream.all.length, 1, "null scope opened direct WebSocket");
+  s1.close();
+  s2.close();
+  s3.close();
+});
+
+test("SharedHub queues second-tab sub while regrantPort is refreshing grant", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((u) => new FakeUpstream(u));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  p2.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-rg", ping_interval: 30, lock_ttl: 30 });
+
+  p1.send({ id: 1, t: "sub", room: "Ticket:60" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:60" });
+
+  // Server triggers regrant; hub selects p1 to call ajax/grant.php.
+  ws.serverSays({ t: "regrant", room: "Ticket:60" });
+  assert.ok(p1.messages.some((m) => m.t === "regrant" && m.room === "Ticket:60"), "p1 received regrant");
+
+  // Before p1 completes ajax/grant.php, p2 sends sub for the same room.
+  const sentBefore = ws.sent.length;
+  p2.send({ id: 2, t: "sub", room: "Ticket:60" });
+  assert.equal(ws.sent.length, sentBefore, "p2 must NOT send premature upstream sub before p1 finishes regrant");
+
+  // Now p1 finishes ajax/grant.php and re-subscribes: both p1 and p2 receive subscribed.
+  p1.send({ id: 3, t: "sub", room: "Ticket:60" });
+  assert.equal(ws.sent.length, sentBefore + 1, "p1 sends the single regrant sub upstream");
+  const subId = ws.sent.at(-1)!.id as number;
+  ws.serverSays({ id: subId, t: "subscribed", room: "Ticket:60" });
+  assert.ok(p1.messages.some((m) => m.t === "subscribed" && m.id === 3), "p1 subscribed");
+  assert.ok(p2.messages.some((m) => m.t === "subscribed" && m.id === 2), "p2 also receives subscribed");
+  p1.close();
+  p2.close();
+});

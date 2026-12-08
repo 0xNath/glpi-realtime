@@ -139,7 +139,7 @@ impl Connection {
             .await
         {
             Ok(()) => Ok(()),
-            Err(DraftError::Locked(_)) => {
+            Err(DraftError::Locked(_) | DraftError::LockedImage) => {
                 self.error(ErrorCode::Locked, "someone else writes it", id)
             }
             Err(DraftError::TooLarge) => self.error(ErrorCode::TooLarge, "draft too large", id),
@@ -197,7 +197,7 @@ impl Connection {
             .await
         {
             Ok(()) => Ok(()),
-            Err(DraftError::Locked(_)) => {
+            Err(DraftError::Locked(_) | DraftError::LockedImage) => {
                 self.error(ErrorCode::Locked, "someone else writes it", id)
             }
             Err(DraftError::TooLarge) => self.error(ErrorCode::TooLarge, "draft too large", id),
@@ -373,7 +373,7 @@ impl Connection {
                 self.error(ErrorCode::Forbidden, "cannot hand off this draft", id)
             }
             Err(DraftError::NotFound) => self.error(ErrorCode::Forbidden, "no draft", id),
-            Err(DraftError::Locked(_)) => {
+            Err(DraftError::Locked(_) | DraftError::LockedImage) => {
                 self.error(ErrorCode::Locked, "someone else writes it", id)
             }
             Err(DraftError::InvalidTarget) => {

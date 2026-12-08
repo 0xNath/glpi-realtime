@@ -420,9 +420,9 @@ impl Drafts {
                     .await;
                 Ok(())
             }
-            Err(DraftError::Locked(cur)) => {
+            Err(e @ (DraftError::Locked(_) | DraftError::LockedImage)) => {
                 metrics::counter!("rt_drafts_total", "op" => "locked").increment(1);
-                Err(DraftError::Locked(cur))
+                Err(e)
             }
             Err(e) => Err(e),
         }
@@ -489,9 +489,9 @@ impl Drafts {
                     .await;
                 Ok(())
             }
-            Err(DraftError::Locked(cur)) => {
+            Err(e @ (DraftError::Locked(_) | DraftError::LockedImage)) => {
                 metrics::counter!("rt_drafts_total", "op" => "locked").increment(1);
-                Err(DraftError::Locked(cur))
+                Err(e)
             }
             Err(e) => Err(e),
         }
@@ -542,6 +542,7 @@ impl Drafts {
                 let cur: Draft = serde_json::from_str(raw).map_err(|_| DraftError::Unavailable)?;
                 Err(DraftError::Locked(Box::new(cur)))
             }
+            Some("locked_slot") => Err(DraftError::LockedImage),
             Some("too_many_drafts") => Err(DraftError::TooManyDrafts),
             Some("not_found") => Err(DraftError::NotFound),
             Some("stale") => Err(DraftError::StaleRev),

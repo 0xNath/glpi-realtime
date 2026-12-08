@@ -1192,6 +1192,28 @@ async fn pre_draft_image_reservation_is_bound_to_uploader_and_promoted_on_write(
         .unwrap();
     assert_eq!(err["code"], "locked");
 
+    // Bob also cannot hijack Alice's reserved pre-draft slot with a `draft` write
+    // (which would otherwise promote Alice's pre-uploaded images to full 3600 s TTL).
+    send(
+        &mut b,
+        json!({"v":1,"id":20,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"pre1","html":"<p>hijack</p>"}),
+    )
+    .await;
+    let hijack_err = recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 20)
+        .await
+        .unwrap();
+    assert_eq!(hijack_err["t"], "error");
+    assert_eq!(hijack_err["code"], "locked");
+    let still_short_ttl: i64 = vk
+        .client
+        .ttl("rt:di:Ticket:5:followup:pre1:0000000000000001")
+        .await
+        .unwrap();
+    assert!(
+        (1..=60).contains(&still_short_ttl),
+        "failed hijack must not promote pre-draft image TTL, got {still_short_ttl}"
+    );
+
     // Once Alice creates the draft, her pasted image TTL is promoted to full drafts.ttl_secs (3600 s).
     send(
         &mut a,

@@ -280,6 +280,11 @@ export class SharedHub {
           return;
         }
         p.waitingSubs.set(room, clientId);
+        if (this.regrantPending.has(room) && this.regrantPort.has(room) && this.regrantPort.get(room) !== p.id) {
+          // Another port was chosen to refresh ajax/grant.php for this room: wait for its
+          // re-sub instead of sending a premature upstream sub before the grant exists.
+          return;
+        }
         if (!this.subInFlight.has(room)) {
           this.regrantPending.delete(room);
           this.regrantPort.delete(room);

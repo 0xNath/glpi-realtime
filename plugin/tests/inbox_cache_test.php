@@ -98,6 +98,15 @@ Events::onUpdate(new Ticket(['id' => 5, 'entities_id' => 2], ['entities_id']));
 InboxBuffer::flush();
 check(InboxCache::get(7, $ctxBase) === null && InboxCache::get(8, $ctxBase) === null, 'entity transfer invalidates all user inbox caches');
 
+// 4e. Assigning a ticket via standard GLPI form/API (Ticket_User ASSIGN) invalidates cached "New" queues
+//     even when the acting technician assigns to themselves (skipped by InboxBuffer::add).
+InboxCache::set(7, $ctxBase, $payload);
+InboxCache::set(8, $ctxBase, $payload);
+Session::$uid = 7;
+Events::onAdd(new Ticket_User(['tickets_id' => 5, 'users_id' => 7, 'type' => CommonITILActor::ASSIGN]));
+InboxBuffer::flush();
+check(InboxCache::get(7, $ctxBase) === null && InboxCache::get(8, $ctxBase) === null, 'form/API ticket assignment invalidates all cached inboxes');
+
 // 5. RightsWatch::flush invalidates regranted and revoked users.
 InboxCache::set(7, $ctxBase, $payload);
 InboxCache::set(8, $ctxBase, $payload);

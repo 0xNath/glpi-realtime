@@ -13,6 +13,12 @@ export interface TransportOptions {
   /** Same-origin URL of `realtime-worker.js` (e.g. `${rootDoc}/plugins/realtime/realtime-worker.js`). */
   workerUrl: string;
   win?: Window;
+  /**
+   * User/interface/profile scope (`u{uid}:{iface}:p{profile}`) isolating SharedWorker
+   * instances across GLPI profiles and accounts. Passing explicit `null` fails closed
+   * to a direct per-tab WebSocket so unscoped pages never share a worker.
+   */
+  scope?: string | null;
   /** Time (ms) to wait for the SharedWorker to send `ready` before falling back to direct WS. */
   readyTimeoutMs?: number;
   /** Called whenever the active transport is determined (or switches to direct fallback). */
@@ -35,7 +41,10 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
   const win = opts.win ?? (typeof window !== "undefined" ? window : undefined);
   const NativeWs = ((win as unknown as { WebSocket?: typeof WebSocket } | undefined)?.WebSocket ?? globalThis.WebSocket);
   const readyTimeoutMs = opts.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
-  let sharedDisabled = !win || typeof (win as unknown as { SharedWorker?: unknown }).SharedWorker !== "function";
+  let sharedDisabled =
+    !win
+    || opts.scope === null
+    || typeof (win as unknown as { SharedWorker?: unknown }).SharedWorker !== "function";
   let sharedVerified = false;
   if (sharedDisabled) opts.onTransport?.("direct");
 
@@ -75,7 +84,8 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
       }
       try {
         const SW = (win as unknown as { SharedWorker: new (u: string, o?: { name?: string }) => SharedWorkerLike }).SharedWorker;
-        const worker = new SW(opts.workerUrl, { name: `glpi-realtime:${this.url}` });
+        const workerName = opts.scope ? `glpi-realtime:${opts.scope}:${this.url}` : `glpi-realtime:${this.url}`;
+        const worker = new SW(opts.workerUrl, { name: workerName });
         this.worker = worker;
         worker.onerror = () => {
           if (!this.ready && !this.closed) this.fallbackToDirect();
