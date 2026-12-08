@@ -109,7 +109,7 @@ test("a click on the notification focuses GLPI and opens the item, GLPI's own pa
   assert.equal(focused, 2);
 });
 
-test("foreground room suppression: visible tab and cross-tab localStorage claim", () => {
+test("foreground room suppression: visible tab and cross-tab localStorage claim", async () => {
   const { document, window: win } = page(
     `<!doctype html><html><body><div data-glpi-realtime-room="Ticket:4"></div></body></html>`,
   );
@@ -160,8 +160,10 @@ test("foreground room suppression: visible tab and cross-tab localStorage claim"
   // Expired TTL no longer suppresses.
   assert.equal(activeForegroundRooms(bgDoc, Date.now() + ACTIVE_ROOM_TTL_MS + 1).has("Ticket:4"), false);
 
-  // Blur clears this tab's claim so desktop notifications resume when user switches apps.
+  // Blur clears this tab's claim once focus actually leaves the document (switching apps).
+  document.hasFocus = () => false;
   win.dispatchEvent(new win.Event("blur"));
+  await new Promise((r) => setTimeout(r, 10));
   assert.equal(store.has(ACTIVE_ROOM_KEY), false, "blur clears active room claim");
   notifyDesktop(bgDoc, bothList, [{ ...item, id: 3, key: "Ticket:4" }], LABELS.en);
   assert.deepEqual(shown, ["#5 VPN down", "#4 Imprimante en panne"]);
@@ -190,4 +192,52 @@ test("notifyDesktop respects alert_level preference", () => {
   assert.deepEqual(shown, [], "normal team followup suppressed when alert_level=urgent");
   notifyDesktop(doc, urgentList, [{ ...item, queue: "team", event: "mentioned" }], LABELS.en);
   assert.deepEqual(shown, ["#4 Imprimante en panne"], "mention still alerts under alert_level=urgent");
+});
+
+test("desktop: active room storage is user-scoped, backslash URLs blocked, and TinyMCE iframe blur preserves active room", async () => {
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+
+  // User A has Ticket:4 open; User B must NOT read User A's active-room claim.
+  const tabA = page(`<!doctype html><html><head><meta name="glpi-realtime-user" content="u2:central:p4"></head><body><div data-glpi-realtime-room="Ticket:4"></div></body></html>`);
+  Object.defineProperty(tabA.window, "localStorage", { configurable: true, value: storage });
+  Object.defineProperty(tabA.document, "visibilityState", { configurable: true, value: "visible" });
+  tabA.document.hasFocus = () => true;
+  const stopA = trackActiveRoom(tabA.document);
+
+  const tabB = page(`<!doctype html><html><head><meta name="glpi-realtime-user" content="u9:central:p4"></head><body></body></html>`);
+  Object.defineProperty(tabB.window, "localStorage", { configurable: true, value: storage });
+  Object.defineProperty(tabB.document, "visibilityState", { configurable: true, value: "hidden" });
+  assert.equal(activeForegroundRooms(tabB.document).has("Ticket:4"), false, "User B must not see User A's active room");
+
+  // TinyMCE iframe blur: window blurs while document.hasFocus() remains true -> localStorage claim stays set.
+  assert.equal(store.has("glpi-rt-active-room:u2:central:p4"), true, "scoped key written for User A");
+  tabA.window.dispatchEvent(new tabA.window.Event("blur"));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(store.has("glpi-rt-active-room:u2:central:p4"), true, "TinyMCE iframe blur keeps localStorage active room when doc.hasFocus() is true");
+  stopA();
+
+  // Backslash URL `/\evil.example` must be blocked in notifyDesktop.
+  const notes: { onclick: () => void }[] = [];
+  class N {
+    static permission = "granted";
+    onclick: () => void = () => {};
+    constructor() {
+      notes.push(this);
+    }
+    close() {}
+  }
+  const win = { Notification: N, localStorage: { getItem: (k: string) => (k === "glpi-rt-desktop" ? "1" : null) }, focus() {}, location: { href: "" } };
+  const doc = { visibilityState: "hidden", defaultView: win } as unknown as Document;
+  const badUrlList = {
+    ...list,
+    objects: { "Ticket:4": { ...list.objects["Ticket:4"], url: "/\\evil.example/x" } },
+  } as InboxList;
+  notifyDesktop(doc, badUrlList, [{ ...item }], LABELS.en);
+  notes[0]!.onclick();
+  assert.equal(win.location.href, "", "backslash open-redirect URL must be blocked");
 });

@@ -1,4 +1,4 @@
-import type { InboxList } from "./inbox.ts";
+import { type InboxList, parseList } from "./inbox.ts";
 import type { SoundKind } from "./sound.ts";
 
 /**
@@ -43,7 +43,7 @@ type ChannelMessage =
   | { type: "bye"; id: string }
   | { type: "inbox"; from: string; list: InboxList; withRead: boolean; full: boolean; scope?: string }
   | { type: "timeline"; from: string; room: string; url: string; html: string; fetchedAt?: number; scope?: string }
-  | { type: "ring"; from: string; kind: SoundKind };
+  | { type: "ring"; from: string; kind: SoundKind; scope?: string };
 
 interface ChannelLike {
   postMessage(msg: unknown): void;
@@ -318,8 +318,14 @@ export class TabCoordinator {
   /** Asks a sibling tab with an unlocked AudioContext to play a chime once. */
   requestRing(kind: SoundKind): void {
     if (this.destroyed || !this.channel) return;
+    if (this.requireScope && this.scope === null) return;
     try {
-      this.channel.postMessage({ type: "ring", from: this.id, kind } satisfies ChannelMessage);
+      this.channel.postMessage({
+        type: "ring",
+        from: this.id,
+        kind,
+        ...(this.scope !== null ? { scope: this.scope } : {}),
+      } satisfies ChannelMessage);
     } catch {
       /* channel closed */
     }
@@ -412,7 +418,9 @@ export class TabCoordinator {
       if (this.requireScope && this.scope === null) return;
       const incomingScope = typeof msg.scope === "string" ? msg.scope : null;
       if (incomingScope !== this.scope) return;
-      for (const cb of this.inboxListeners) cb({ list: msg.list, withRead: msg.withRead, full: msg.full });
+      const validated = parseList(msg.list);
+      if (!validated) return;
+      for (const cb of this.inboxListeners) cb({ list: validated, withRead: msg.withRead, full: msg.full });
       return;
     }
     if (msg.type === "timeline" && msg.from !== this.id && typeof msg.room === "string" && typeof msg.url === "string" && typeof msg.html === "string") {
@@ -429,6 +437,9 @@ export class TabCoordinator {
       return;
     }
     if (msg.type === "ring" && msg.from !== this.id && (msg.kind === "default" || msg.kind === "mention" || msg.kind === "urgent")) {
+      if (this.requireScope && this.scope === null) return;
+      const incomingScope = typeof msg.scope === "string" ? msg.scope : null;
+      if (incomingScope !== this.scope) return;
       for (const cb of this.ringListeners) cb(msg.kind);
     }
   }

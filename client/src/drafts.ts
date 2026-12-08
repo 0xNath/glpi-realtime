@@ -937,7 +937,7 @@ function stripAllTags(html: string): string {
  * tag/attribute allowlist serialization (escaping `<` and `>` inside attributes) so serialized
  * output cannot mutate when reparsed.
  */
-export function sanitizeDraftHtml(html: string): string {
+export function sanitizeDraftHtml(html: string, domParser?: typeof DOMParser): string {
   if (!html) return "";
   // Pre-strip rawtext/foreign blocks (to a global fixed point), HTML comments, and inline `on*`
   // attributes before DOMParser runs so Chromium cannot hit `script-src-attr` CSP at parse time.
@@ -951,11 +951,12 @@ export function sanitizeDraftHtml(html: string): string {
     pre = next;
   }
   pre = stripInlineEventAttrs(pre);
-  if (typeof globalThis.DOMParser !== "function") {
+  const DP = domParser ?? (typeof globalThis.DOMParser === "function" ? globalThis.DOMParser : undefined);
+  if (typeof DP !== "function") {
     // Fail closed when DOMParser is unavailable (strip all tags and escape text).
     return escapeHtmlText(stripAllTags(pre));
   }
-  const doc = new globalThis.DOMParser().parseFromString(`<!doctype html><html><body>${pre}</body></html>`, "text/html");
+  const doc = new DP().parseFromString(`<!doctype html><html><body>${pre}</body></html>`, "text/html");
   return serializeSanitizedChildren(doc.body);
 }
 
@@ -1002,10 +1003,13 @@ export function cleanHtml(html: string): string {
 }
 
 /**
- * Document shown in the sandboxed frame. The CSP forbids every load (no tracking pixel,
- * no remote content); the sandbox forbids scripts whatever the HTML contains.
+ * Document shown in the sandboxed frame. Runs `sanitizeDraftHtml()` first to strip
+ * `<meta http-equiv="refresh">` (which bypasses sandbox/CSP self-navigation), `<style>`,
+ * `<form>`, and active elements; the CSP forbids every load (no tracking pixel, no remote
+ * content) and the sandbox forbids scripts whatever the HTML contains.
  */
-export function frameDoc(html: string): string {
+export function frameDoc(html: string, domParser?: typeof DOMParser): string {
+  const safe = sanitizeDraftHtml(html, domParser);
   return (
     "<!doctype html><html><head><meta charset=utf-8>" +
     // Images only as data: URLs, inlined by the page from GLPI (see inlineImages).
@@ -1023,7 +1027,7 @@ export function frameDoc(html: string): string {
     "pre code{padding:0;background:transparent}" +
     "ul,ol{padding-left:1.5rem;margin:.3rem 0}" +
     "</style>" +
-    `</head><body>${html}</body></html>`
+    `</head><body>${safe}</body></html>`
   );
 }
 
@@ -1061,11 +1065,12 @@ export async function inlineImages(html: string, cache: Map<string, Promise<stri
         try {
           const resp = await fetchFn(src, { credentials: "same-origin" });
           const blob = resp.ok ? await resp.blob() : null;
-          if (!blob || !blob.type.startsWith("image/") || blob.size > MAX_IMAGE) return null;
+          const baseMime = (blob?.type ?? "").split(";")[0]!.trim().toLowerCase();
+          if (!blob || !ALLOWED_IMAGE_MIME.has(baseMime) || blob.size > MAX_IMAGE) return null;
           const bytes = new Uint8Array(await blob.arrayBuffer());
           let bin = "";
           for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-          return `data:${blob.type};base64,${btoa(bin)}`;
+          return `data:${baseMime};base64,${btoa(bin)}`;
         } catch {
           return null;
         }
@@ -1283,6 +1288,8 @@ export class SharedDrafts {
   } | null = null;
   private watching: { kind: DraftKind; draftId: string; key: string } | null = null;
   private readonly frames = new Map<string, HTMLIFrameElement>();
+  /** Monotonic per-draft preview sequence so slow async image fetches never overwrite newer revisions. */
+  private readonly frameSeq = new Map<string, number>();
   private readonly pending = new Map<number, string>();
   /** In-flight `draft_patch` request IDs: a stale-rev `bad_request` triggers a full resend. */
   private readonly pendingPatches = new Map<number, string>();
@@ -1401,7 +1408,10 @@ export class SharedDrafts {
       const frame = this.frames.get(key);
       if (frame) {
         const html = m.draft?.html ?? "";
-        frame.srcdoc = frameDoc(html);
+        const dp = this.doc.defaultView?.DOMParser;
+        const seq = (this.frameSeq.get(key) ?? 0) + 1;
+        this.frameSeq.set(key, seq);
+        frame.srcdoc = frameDoc(html, dp);
         // Then with pasted draft images and GLPI's document images, once fetched.
         const hasDocImgs = imageSources(html).length > 0;
         const hasDraftImgs = draftImageIds(html).length > 0;
@@ -1409,7 +1419,9 @@ export class SharedDrafts {
           void (async () => {
             let full = hasDraftImgs ? await this.resolveDraftImages(kind, m.draft_id, html) : html;
             if (hasDocImgs) full = await inlineImages(full, this.images);
-            if (this.frames.get(key) === frame && full !== html) frame.srcdoc = frameDoc(full);
+            if (this.frameSeq.get(key) === seq && this.frames.get(key) === frame && full !== html) {
+              frame.srcdoc = frameDoc(full, dp);
+            }
           })();
         }
       }

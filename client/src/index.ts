@@ -8,7 +8,7 @@ import { InboxApi, type InboxList, labelsFor } from "./inbox.ts";
 import { FieldsEditor, targetFor } from "./editor.ts";
 import { applyCatalog, needsCatalog } from "./i18n.ts";
 import { ListPresence, rowKey } from "./list.ts";
-import { AnchorReporter, bellProblems, checkPage, listProblems, MARK, SEL, timelineProblems } from "./glpi.ts";
+import { AnchorReporter, bellProblems, checkPage, listProblems, MARK, SEL, timelineProblems, userIdFromScope, userScope } from "./glpi.ts";
 import { LiveTimeline, TIMELINE_EVENTS } from "./timeline.ts";
 import { Toasts } from "./notifications.ts";
 import { InboxPage } from "./page.ts";
@@ -123,7 +123,7 @@ function startInbox(
     client.on("hello", () => ctl.refresh(false, true));
     client.on("resync", () => ctl.refresh(false, true));
     setInterval(() => {
-      if (client.state !== "open") ctl.refresh();
+      if (client.state !== "open" && client.state !== "revoked" && client.state !== "stopped") ctl.refresh();
     }, 60_000);
     if (pageRoot) void ctl.load();
     else ctl.seed(first);
@@ -162,10 +162,7 @@ export function enabledFeatures(doc: Document): Set<Module> {
 }
 
 /** Synchronous user/interface/profile scope from GLPI's `<meta name="glpi-realtime-user">` tag. */
-export function userScope(doc: Document): string | null {
-  const raw = doc.querySelector<HTMLMetaElement>('meta[name="glpi-realtime-user"]')?.content?.trim() ?? "";
-  return /^u[1-9]\d*:(?:central|helpdesk):p\d+$/.test(raw) ? raw : null;
-}
+export { userScope };
 
 function boot(): void {
   if (window.glpiRealtime || !("WebSocket" in window)) return;
@@ -203,6 +200,7 @@ function boot(): void {
     }),
     diagnostics,
     heartbeat: true,
+    expectedUserId: userIdFromScope(initialScope),
     ...(debug ? { debug } : {}),
     // Rights on the item may have changed: GLPI recomputes our grant (or removes it).
     regrant: (room) => {
@@ -219,7 +217,15 @@ function boot(): void {
         headers: { "X-Requested-With": "XMLHttpRequest" },
         redirect: "manual", // logged out: GLPI redirects to its login page
       });
-      return resp.ok && (await resp.json().catch(() => null))?.ok === true;
+      if (!resp.ok) return false;
+      const data = (await resp.json().catch(() => null)) as { ok?: unknown; scope?: unknown } | null;
+      if (data?.ok !== true) return false;
+      // If another tab switched accounts or GLPI profiles, permanently revoke this stale tab
+      // (even on 2x 401 refresh) instead of reconnecting under a different identity/profile.
+      if (initialScope !== null && typeof data.scope === "string" && data.scope !== initialScope) {
+        return "revoked";
+      }
+      return true;
     },
   });
   window.glpiRealtime = client;

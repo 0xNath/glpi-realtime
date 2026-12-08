@@ -1,4 +1,5 @@
-import { MARK } from "./glpi.ts";
+import { safeHref } from "./dom.ts";
+import { MARK, userScope } from "./glpi.ts";
 import { eventText, filterByAlertLevel, type InboxItem, type InboxList, type Labels } from "./inbox.ts";
 
 /**
@@ -12,6 +13,12 @@ export const ACTIVE_ROOM_KEY = "glpi-rt-active-room";
 /** How long another tab's foreground room claim stays valid without a heartbeat (ms). */
 export const ACTIVE_ROOM_TTL_MS = 90_000;
 const ACTIVE_ROOM_HEARTBEAT_MS = 30_000;
+
+/** User/profile-scoped localStorage key for cross-tab foreground room tracking. */
+export function activeRoomKey(doc: Document): string {
+  const scope = userScope(doc);
+  return scope ? `${ACTIVE_ROOM_KEY}:${scope}` : ACTIVE_ROOM_KEY;
+}
 
 /** Rooms currently rendered in `doc` (via GLPI's `data-glpi-realtime-room` markers). */
 export function openRooms(doc: Document): Set<string> {
@@ -32,8 +39,9 @@ export function activeForegroundRooms(doc: Document, now = Date.now()): Set<stri
   if (doc.visibilityState === "visible") {
     for (const r of openRooms(doc)) out.add(r);
   }
+  const storageKey = activeRoomKey(doc);
   try {
-    const raw = doc.defaultView?.localStorage?.getItem(ACTIVE_ROOM_KEY);
+    const raw = doc.defaultView?.localStorage?.getItem(storageKey);
     if (raw) {
       const parsed = JSON.parse(raw) as { rooms?: unknown; ts?: unknown };
       if (Array.isArray(parsed.rooms) && typeof parsed.ts === "number" && now - parsed.ts < ACTIVE_ROOM_TTL_MS) {
@@ -64,19 +72,30 @@ export function trackActiveRoom(doc: Document): () => void {
   const win = doc.defaultView;
   if (!win) return () => {};
   const tab = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const storageKey = activeRoomKey(doc);
+  let blurTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelBlur = () => {
+    if (blurTimer !== null) {
+      clearTimeout(blurTimer);
+      blurTimer = null;
+    }
+  };
 
   const clear = () => {
+    cancelBlur();
     try {
-      const raw = win.localStorage?.getItem(ACTIVE_ROOM_KEY);
+      const raw = win.localStorage?.getItem(storageKey);
       if (!raw) return;
       const parsed = JSON.parse(raw) as { tab?: unknown };
-      if (parsed.tab === tab) win.localStorage.removeItem(ACTIVE_ROOM_KEY);
+      if (parsed.tab === tab) win.localStorage.removeItem(storageKey);
     } catch {
       /* storage unavailable */
     }
   };
 
   const publish = () => {
+    cancelBlur();
     const focused = typeof doc.hasFocus === "function" ? doc.hasFocus() : true;
     const rooms = doc.visibilityState === "visible" && focused ? Array.from(openRooms(doc)) : [];
     if (rooms.length === 0) {
@@ -84,15 +103,25 @@ export function trackActiveRoom(doc: Document): () => void {
       return;
     }
     try {
-      win.localStorage?.setItem(ACTIVE_ROOM_KEY, JSON.stringify({ tab, rooms, ts: Date.now() }));
+      win.localStorage?.setItem(storageKey, JSON.stringify({ tab, rooms, ts: Date.now() }));
     } catch {
       /* storage unavailable */
     }
   };
 
+  // On blur, focus may have moved into an embedded iframe (e.g. TinyMCE): re-check on the next tick.
+  const onBlur = () => {
+    cancelBlur();
+    blurTimer = setTimeout(() => {
+      blurTimer = null;
+      publish();
+    }, 0);
+    (blurTimer as { unref?: () => void }).unref?.();
+  };
+
   publish();
   win.addEventListener("focus", publish);
-  win.addEventListener("blur", clear);
+  win.addEventListener("blur", onBlur);
   win.addEventListener("pagehide", clear);
   doc.addEventListener("visibilitychange", publish);
   const timer = setInterval(publish, ACTIVE_ROOM_HEARTBEAT_MS);
@@ -100,8 +129,9 @@ export function trackActiveRoom(doc: Document): () => void {
 
   return () => {
     clearInterval(timer);
+    cancelBlur();
     win.removeEventListener("focus", publish);
-    win.removeEventListener("blur", clear);
+    win.removeEventListener("blur", onBlur);
     win.removeEventListener("pagehide", clear);
     doc.removeEventListener("visibilitychange", publish);
     clear();
@@ -162,7 +192,8 @@ export function notifyDesktop(doc: Document, list: InboxList, fresh: InboxItem[]
     const note = new N(n.title, { body: n.body, tag: `glpi-rt-${it.key}` });
     note.onclick = () => {
       win.focus();
-      if (/^\/(?!\/)/.test(n.url)) win.location.href = n.url;
+      const href = safeHref(n.url);
+      if (href) win.location.href = href;
       note.close();
     };
   }

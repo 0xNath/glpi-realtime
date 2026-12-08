@@ -372,3 +372,35 @@ test("storage failover race keeps higher-ranked survivor as leader and bfcache s
   t1.tabs.destroy();
   t2.tabs.destroy();
 });
+
+test("BroadcastChannel validates inbox payloads and scopes ring requests by user/profile", () => {
+  const storage = sharedStorage();
+  const hub = channelHub();
+  const t1 = makeTab(storage, hub, () => 400_000);
+  const t2 = makeTab(storage, hub, () => 400_000);
+  const tOther = makeTab(storage, hub, () => 400_000);
+  t1.tabs.setScope("u2:central:p4");
+  t2.tabs.setScope("u2:central:p4");
+  tOther.tabs.setScope("u9:central:p4");
+
+  const receivedInbox: unknown[] = [];
+  const ringsSame: string[] = [];
+  const ringsOther: string[] = [];
+  t2.tabs.onInbox((m) => receivedInbox.push(m.list));
+  t2.tabs.onRingRequest((k) => ringsSame.push(k));
+  tOther.tabs.onRingRequest((k) => ringsOther.push(k));
+
+  // Malformed inbox payload on the channel (e.g. rolling upgrade skew) must be dropped cleanly.
+  const rawCh = hub();
+  rawCh.postMessage({ type: "inbox", from: "other-tab", list: { broken: true }, withRead: false, full: false, scope: "u2:central:p4" });
+  assert.equal(receivedInbox.length, 0, "malformed inbox broadcast must be rejected by parseList");
+
+  // Ring request must only reach tabs with the same user scope.
+  t1.tabs.requestRing("mention");
+  assert.deepEqual(ringsSame, ["mention"], "same-scope tab receives ring request");
+  assert.deepEqual(ringsOther, [], "different-user tab must NOT receive ring request");
+
+  t1.tabs.destroy();
+  t2.tabs.destroy();
+  tOther.tabs.destroy();
+});

@@ -198,7 +198,7 @@ const EVENT_ICONS: Record<string, string> = {
 };
 
 export function eventIcon(event: string): HTMLElement {
-  return icon(EVENT_ICONS[event] ?? "bell");
+  return icon(Object.prototype.hasOwnProperty.call(EVENT_ICONS, event) ? EVENT_ICONS[event]! : "bell");
 }
 
 /** True when the user asked the browser to open a link in a new tab/window. */
