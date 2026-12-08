@@ -62,11 +62,15 @@ final class FakeIterator implements IteratorAggregate
     }
 }
 
+if (!class_exists('DBmysql', false)) {
+    class DBmysql {}
+}
+
 /**
  * In-memory DB stub supporting request/insert/update/delete/doQuery and enforcing
  * GLPI's "Empty IN are not allowed" invariant on WHERE array criteria.
  */
-final class FakeDB
+final class FakeDB extends DBmysql
 {
     /** @var array<string, list<array<string, mixed>>> */
     public array $tables = [];

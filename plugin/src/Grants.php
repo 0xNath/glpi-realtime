@@ -278,7 +278,7 @@ final class Grants
     public static function existingIds(array $byType): ?array
     {
         global $DB;
-        if (!isset($DB)) {
+        if (!$DB instanceof \DBmysql) {
             return null;
         }
         $alive = [];
@@ -287,7 +287,7 @@ final class Grants
                 continue;
             }
             $table = $type::getTable();
-            $hasDeleted = (bool) $DB->fieldExists($table, 'is_deleted');
+            $hasDeleted = $DB->fieldExists($table, 'is_deleted');
             foreach (array_chunk(array_values(array_unique($ids)), 500) as $chunk) {
                 $where = ['id' => $chunk];
                 if ($hasDeleted) {

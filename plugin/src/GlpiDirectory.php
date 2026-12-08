@@ -277,7 +277,12 @@ final class GlpiDirectory implements Directory
         return $DB->request($criteria);
     }
 
-    /** Groups with recursive membership include the members of their subgroups. */
+    /**
+     * Groups with recursive membership include the members of their subgroups.
+     *
+     * @param list<int> $groups
+     * @return list<int>
+     */
     private function withSubgroups(array $groups): array
     {
         global $DB;
