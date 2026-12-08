@@ -9,7 +9,7 @@ platform: linux
 version: ${VERSION}
 section: net
 priority: optional
-maintainer: glpi-realtime contributors
+maintainer: Nathanaël Renaud
 description: |-
   Real-time layer for GLPI 11 and 12: WebSocket server.
   Presence, a single editor, live timeline and notifications for GLPI. Needs the GLPI

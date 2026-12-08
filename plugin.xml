@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Description of the plugin for GLPI's plugin catalog (plugins.glpi-project.org). -->
+<!-- Description of the plugin for GLPI's plugin catalog (plugins.glpi-project.org) and in-app Marketplace. -->
 <root>
    <name>Realtime</name>
    <key>realtime</key>
@@ -7,20 +7,79 @@
    <logo>https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/logo.png</logo>
    <description>
       <short>
-         <en>Real-time collaboration in GLPI: presence, live timeline, instant notifications and mentions, a single editor, shared drafts; on tickets, changes, problems, projects and assets.</en>
-         <fr>Collaboration en temps réel dans GLPI : présence, timeline en direct, notifications instantanées et mentions, un seul éditeur, brouillons partagés ; sur les tickets, changements, problèmes, projets et actifs.</fr>
+         <en>Real-time collaboration for GLPI 11 and 12: live presence, single-editor locks, live timeline, shared auto-saved drafts, and instant notification bell with @mentions and history.</en>
+         <fr>Collaboration en temps réel pour GLPI 11 et 12 : présence en direct, verrouillage mono-éditeur, timeline en direct, brouillons partagés auto-enregistrés et cloche de notifications avec @mentions et historique.</fr>
       </short>
       <long>
-         <en>Shows who is on an item and on each row of the lists, who is writing a followup, task or solution (and lets others follow the draft or take it over), adds new timeline entries without reloading, keeps a single editor of the fields and a single solution at a time (enforced by GLPI), and notifies instantly through a bell with queues, preferences, sound and desktop notifications, mentions ("@name") included. Projects, project tasks and assets get presence and a single editor of their form. Requires the glpi-realtime server (included in the release archive) and Valkey; GLPI works unchanged without them. A configuration page checks the whole setup and says how to fix what is missing.</en>
-         <fr>Montre qui est sur un élément et sur chaque ligne des listes, qui rédige un suivi, une tâche ou une solution (que les autres peuvent suivre ou reprendre), ajoute les nouvelles entrées de la timeline sans recharger, garde un seul éditeur des champs et une seule solution à la fois (garanti par GLPI), et notifie instantanément via une cloche avec files, préférences, son et notifications du bureau, mentions (« @nom ») comprises. Les projets, tâches de projet et actifs ont la présence et un seul éditeur de leur formulaire. Nécessite le serveur glpi-realtime (fourni dans l'archive de release) et Valkey ; sans eux, GLPI fonctionne comme avant. Une page de configuration vérifie toute l'installation et indique comment corriger ce qui manque.</fr>
+         <en>
+**glpi-realtime** adds a real-time collaboration layer to GLPI 11 and 12 so technicians see who else is on a ticket, change, problem, project, or asset and what changes, without reloading the page.
+
+### Key features
+
+- **Live presence**: shows who is viewing each item and each search-list row using GLPI's avatars, active/idle rings, composing/editing mini-badges, and connection RTT.
+- **Single editor and conflict protection**: exclusive fields lock and single-solution guard, backed by server-side conflict checks so outdated forms never overwrite newer edits.
+- **Live timeline and lists**: new followups, tasks, solutions, documents, approvals, and edits appear without reloading, with unread markers, floating jump pills, and a scroll-preserving list refresh banner.
+- **Shared and auto-saved drafts**: followup, task, and solution drafts (content, privacy, form fields, pasted images) persist automatically to resume after a reload, follow a colleague's draft live in a sandboxed frame, or hand off and take over editing.
+- **Instant notification bell and history**: queues (*Mine*, *Team*, *Observed*, *Requested*...), `@mentions`, SLA alerts, 1-click *Assume*, quick search, keyboard shortcuts (`Alt+N`, `j`/`k`, `m`), distinct audio chimes, desktop alerts, dark theme, and a filterable full history page.
+- **Modular, safe, and fail-open**: toggle each module independently, restrict rollout by GLPI profile and user groups (`allowed_groups`), verify the entire stack from **Setup → Plugins → Realtime**, and push notifications from other plugins via the public PHP API. GLPI works unchanged if the server or Valkey is stopped.
+
+### Requirements
+
+Installing this plugin from the GLPI Marketplace sets up the PHP plugin and browser client (fail-open). To enable real-time features, you also need:
+
+- PHP `redis` extension (phpredis) and HTTPS
+- The `glpi-realtime` WebSocket server matching the plugin version (`.deb`/`.rpm` package, container image `ghcr.io/0xnath/glpi-realtime`, or GitHub release archive)
+- Valkey 9.0+ (or Redis 7.4+)
+- nginx or Apache httpd 2.4.47+ proxying `/ws`
+
+### Documentation
+
+- [Features](https://github.com/0xNath/glpi-realtime/blob/master/docs/features.md)
+- [Installation guide (including GLPI Marketplace setup)](https://github.com/0xNath/glpi-realtime/blob/master/docs/install.md#from-the-glpi-marketplace)
+- [Configuration and feature matrix](https://github.com/0xNath/glpi-realtime/blob/master/docs/configuration.md)
+- [Troubleshooting](https://github.com/0xNath/glpi-realtime/blob/master/docs/troubleshooting.md)
+- [Security model](https://github.com/0xNath/glpi-realtime/blob/master/docs/security.md) and [Security policy](https://github.com/0xNath/glpi-realtime/blob/master/SECURITY.md)
+- [Changelog](https://github.com/0xNath/glpi-realtime/blob/master/CHANGELOG.md)
+         </en>
+         <fr>
+**glpi-realtime** ajoute une couche de collaboration en temps réel à GLPI 11 et 12 : les techniciens voient qui travaille sur un ticket, changement, problème, projet ou actif et ce qui change, sans recharger la page.
+
+### Fonctionnalités principales
+
+- **Présence en direct** : affiche qui consulte chaque élément et chaque ligne des listes de recherche avec les avatars GLPI, anneaux actif/inactif, mini-badges de rédaction ou d'édition et latence de connexion.
+- **Un seul éditeur et protection contre les conflits** : verrouillage exclusif des champs et garde mono-solution, garantis côté serveur par GLPI afin qu'un formulaire obsolète n'écrase jamais des modifications plus récentes.
+- **Timeline et listes en direct** : nouveaux suivis, tâches, solutions, documents, validations et modifications apparaissent sans recharger, avec marqueurs de non-lus, pastilles de saut flottantes et bannière d'actualisation conservant le défilement.
+- **Brouillons partagés et auto-enregistrés** : les brouillons de suivi, tâche et solution (contenu, confidentialité, champs, images collées) sont sauvegardés automatiquement pour reprendre après un rechargement, suivre un collègue en direct dans un cadre isolé, ou céder et reprendre la main.
+- **Cloche de notifications instantanées et historique** : files (*Les miens*, *Équipe*, *Observés*, *Demandés*...), `@mentions`, alertes SLA, bouton *Prendre en charge*, recherche rapide, raccourcis clavier (`Alt+N`, `j`/`k`, `m`), sons distincts, notifications du bureau, thème sombre et page d'historique filtrable.
+- **Modulaire, sûr et tolérant aux pannes** : activez chaque module indépendamment, déployez progressivement par profil GLPI et groupes d'utilisateurs (`allowed_groups`), diagnostiquez toute la chaîne depuis **Configuration → Plugins → Realtime**, et poussez des notifications depuis d'autres plugins via l'API PHP publique. Sans le serveur ni Valkey, GLPI fonctionne comme avant.
+
+### Prérequis
+
+L'installation depuis la Marketplace GLPI déploie le plugin PHP et le client navigateur (sans impact sur GLPI). Pour activer les fonctions temps réel, vous avez également besoin de :
+
+- l'extension PHP `redis` (phpredis) et HTTPS
+- le serveur WebSocket `glpi-realtime` de même version que le plugin (paquet `.deb`/`.rpm`, image conteneur `ghcr.io/0xnath/glpi-realtime`, ou archive de release GitHub)
+- Valkey 9.0+ (ou Redis 7.4+)
+- nginx ou Apache httpd 2.4.47+ relayant `/ws`
+
+### Documentation
+
+- [Fonctionnalités (EN)](https://github.com/0xNath/glpi-realtime/blob/master/docs/features.md)
+- [Guide d'installation, y compris depuis la Marketplace GLPI (EN)](https://github.com/0xNath/glpi-realtime/blob/master/docs/install.md#from-the-glpi-marketplace)
+- [Configuration et matrice de fonctionnalités (EN)](https://github.com/0xNath/glpi-realtime/blob/master/docs/configuration.md)
+- [Dépannage (EN)](https://github.com/0xNath/glpi-realtime/blob/master/docs/troubleshooting.md)
+- [Modèle de sécurité (EN)](https://github.com/0xNath/glpi-realtime/blob/master/docs/security.md) et [Politique de sécurité (EN)](https://github.com/0xNath/glpi-realtime/blob/master/SECURITY.md)
+- [Notes de version (EN)](https://github.com/0xNath/glpi-realtime/blob/master/CHANGELOG.md)
+         </fr>
       </long>
    </description>
    <homepage>https://github.com/0xNath/glpi-realtime</homepage>
    <download>https://github.com/0xNath/glpi-realtime/releases</download>
    <issues>https://github.com/0xNath/glpi-realtime/issues</issues>
    <readme>https://github.com/0xNath/glpi-realtime/blob/master/README.md</readme>
+   <changelog>https://github.com/0xNath/glpi-realtime/blob/master/CHANGELOG.md</changelog>
    <authors>
-      <author>glpi-realtime contributors</author>
+      <author>Nathanaël Renaud</author>
    </authors>
    <versions>
       <version>
@@ -119,6 +178,7 @@
          <tag>collaboration</tag>
          <tag>notifications</tag>
          <tag>présence</tag>
+         <tag>mentions</tag>
          <tag>websocket</tag>
       </fr>
    </tags>
@@ -127,7 +187,10 @@
       <screenshot>https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/bell.png</screenshot>
       <screenshot>https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/fields-lock.png</screenshot>
       <screenshot>https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/draft.png</screenshot>
+      <screenshot>https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/timeline-live.png</screenshot>
+      <screenshot>https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/notifications-dark.png</screenshot>
       <screenshot>https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/list.png</screenshot>
+      <screenshot>https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/list-changed.png</screenshot>
       <screenshot>https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/asset.png</screenshot>
       <screenshot>https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/checks.png</screenshot>
    </screenshots>

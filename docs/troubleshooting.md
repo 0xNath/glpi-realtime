@@ -35,7 +35,7 @@ with the values of your installation.
 | **Valkey version** (Version de Valkey) | Older than Valkey 9.0 (or Redis 7.4) | Upgrade it: presence needs hash field expiry (`HEXPIRE`). |
 | **Valkey permissions** (Droits sur Valkey) | The ACL refuses one of the plugin's commands | Allow the keys and channels of `key_prefix` (`deploy/examples/valkey.conf.example`). |
 | **glpi-realtime server** (Serveur glpi-realtime) | No server reports to this Valkey database | Start it (`journalctl -u glpi-realtime` says why it stops); its `config.toml` must use GLPI's Valkey: same `url`, `db`, `key_prefix`. |
-| **Server version** (Version du serveur) | Plugin and server versions differ | Install both from the same release: `deploy/install.sh` does. |
+| **Server version** (Version du serveur) | Plugin and server versions differ | Install both from the same release (`deploy/install.sh`, or update the server package, container, or binary after a GLPI Marketplace plugin update). |
 | **Session cookie name** (Nom du cookie de session) | The plugin and the server use different names | The same `cookie_name` in `config.toml` (`[security]`) and in the plugin's settings. |
 | **Allowed origin** (Origine autorisée) | The server refuses the address people use | Add it to `[security] allowed_origins` in `config.toml`, restart the server. |
 | **Item types** (Types d'éléments) | The server refuses item types enabled in GLPI | Remove `[security] allowed_itemtypes` (the server then follows GLPI), or add them. |

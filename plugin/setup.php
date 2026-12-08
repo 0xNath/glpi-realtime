@@ -42,7 +42,7 @@ function plugin_version_realtime(): array
     return [
         'name'         => 'Realtime',
         'version'      => PLUGIN_REALTIME_VERSION,
-        'author'       => 'glpi-realtime contributors',
+        'author'       => 'Nathanaël Renaud',
         'license'      => 'GPLv3+',
         'homepage'     => 'https://github.com/0xNath/glpi-realtime',
         'requirements' => [
