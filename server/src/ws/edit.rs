@@ -31,6 +31,9 @@ impl Connection {
         let Some(r) = self.parse_room(room) else {
             return self.error(ErrorCode::BadRequest, "unknown room", id);
         };
+        if r.is_world() {
+            return self.error(ErrorCode::Forbidden, "cannot edit this item", id);
+        }
         let allowed = self.rooms.get(&r).is_some_and(|j| {
             j.stale_until.is_none() && locks::can_hold_lock(&j.grant, scope, reason.as_deref())
         });
@@ -60,6 +63,9 @@ impl Connection {
         let Some(r) = self.parse_room(room) else {
             return self.error(ErrorCode::BadRequest, "unknown room", id);
         };
+        if r.is_world() {
+            return self.error(ErrorCode::Forbidden, "cannot edit this item", id);
+        }
         if !self.rooms.get(&r).is_some_and(|j| j.stale_until.is_none()) {
             return self.not_subscribed(id);
         }
@@ -90,6 +96,9 @@ impl Connection {
         let Some(r) = self.parse_room(room) else {
             return self.error(ErrorCode::BadRequest, "unknown room", id);
         };
+        if r.is_world() {
+            return self.error(ErrorCode::Forbidden, "cannot edit this item", id);
+        }
         let Some(j) = self.rooms.get_mut(&r).filter(|j| j.stale_until.is_none()) else {
             return self.not_subscribed(id);
         };

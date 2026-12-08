@@ -8,12 +8,12 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::outbox::{End, Flow};
-use super::{Connection, Joined};
+use super::{Connection, Joined, WORLD_MOVE_MIN_INTERVAL};
 use crate::drafts;
 use crate::events::{self, Batch, Delivery};
 use crate::locks::{self, Scope};
 use crate::presence;
-use crate::protocol::{ByeReason, ErrorCode, Room, ServerMsg};
+use crate::protocol::{self, ByeReason, ErrorCode, Room, ServerMsg};
 use crate::store::Grant;
 
 impl Connection {
@@ -81,16 +81,18 @@ impl Connection {
                 self.out.anon_view(),
             )
             .await;
-        // Who edits the fields, right away.
-        for scope in Scope::ALL {
-            if let Some(msg) = self.app.locks.state(&r, scope).await {
-                self.out.send(&msg, None)?;
+        if !r.is_world() {
+            // Who edits the fields, right away.
+            for scope in Scope::ALL {
+                if let Some(msg) = self.app.locks.state(&r, scope).await {
+                    self.out.send(&msg, None)?;
+                }
             }
-        }
-        // Shared drafts in progress (or left), for those who may follow them.
-        for (kind, msg) in self.app.drafts.infos(&r, self.out.is_anon_view()).await {
-            if kind.allows(&grant) {
-                self.out.send(&msg, None)?;
+            // Shared drafts in progress (or left), for those who may follow them.
+            for (kind, msg) in self.app.drafts.infos(&r, self.out.is_anon_view()).await {
+                if kind.allows(&grant) {
+                    self.out.send(&msg, None)?;
+                }
             }
         }
         Ok(())
@@ -171,7 +173,7 @@ impl Connection {
                         self.app.presence.update(&r, self.reg.id, entry).await;
                     }
                 }
-                if was_stale {
+                if was_stale && !r.is_world() {
                     for scope in Scope::ALL {
                         if let Some(msg) = self.app.locks.state(&r, scope).await {
                             self.out.send(&msg, None)?;
@@ -207,8 +209,66 @@ impl Connection {
 
     async fn leave(&mut self, r: &Room) {
         if let Some(j) = self.rooms.remove(r) {
+            if r.is_world() {
+                self.last_world_move = None;
+            }
             self.release(r, j.has_locked).await;
         }
+    }
+
+    /// `world_move`: ephemeral 3D position and optional emote broadcast to other `"World:0"`
+    /// subscribers (zero Valkey writes; throttled to max 20 Hz per connection).
+    pub(super) fn world_move(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        yaw: f32,
+        emote: Option<String>,
+        id: Option<u32>,
+    ) -> Flow {
+        let world = Room::world();
+        if !self
+            .rooms
+            .get(&world)
+            .is_some_and(|j| j.stale_until.is_none())
+        {
+            return self.error(ErrorCode::Forbidden, "not subscribed", id);
+        }
+        if !protocol::valid_world_coords(x, y, z, yaw) {
+            return self.error(ErrorCode::BadRequest, "invalid coordinates", id);
+        }
+        if !protocol::valid_world_emote(emote.as_deref()) {
+            return self.error(ErrorCode::BadRequest, "unknown emote", id);
+        }
+        let now = Instant::now();
+        if self
+            .last_world_move
+            .is_some_and(|prev| now.saturating_duration_since(prev) < WORLD_MOVE_MIN_INTERVAL)
+        {
+            return Ok(());
+        }
+        self.last_world_move = Some(now);
+        // Normalize -0.0 to 0.0 for clean wire serialization.
+        let (x, y, z, yaw) = (x + 0.0, y + 0.0, z + 0.0, yaw + 0.0);
+        let conn = &self.conn;
+        self.app
+            .hub
+            .broadcast_ephemeral_except(&world, self.reg.id, |anon_view| {
+                protocol::encode(
+                    &ServerMsg::WorldPeer {
+                        conn: conn.clone(),
+                        user: self.world_user(anon_view),
+                        x,
+                        y,
+                        z,
+                        yaw,
+                        emote: emote.clone(),
+                    },
+                    None,
+                )
+            });
+        Ok(())
     }
 
     /// What this connection holds in a room it left: its membership, locks, presence
@@ -241,6 +301,7 @@ impl Connection {
                 break;
             }
             if let Some(r) = self.parse_room(raw)
+                && !r.is_world()
                 // Do not allow re-watching a room currently waiting on `regrant`.
                 && !self.rooms.get(&r).is_some_and(|j| j.stale_until.is_some())
                 && seen.insert(r.clone())
@@ -319,6 +380,16 @@ impl Connection {
                 } else {
                     Ok(())
                 }
+            }
+            Delivery::EphemeralRoomText(room, text) => {
+                if self
+                    .rooms
+                    .get(&room)
+                    .is_some_and(|j| j.stale_until.is_none())
+                {
+                    self.out.try_text(text);
+                }
+                Ok(())
             }
             Delivery::DraftFrame(room, text, kind) => {
                 // Only to members with a live, non-stale grant allowing that draft kind.

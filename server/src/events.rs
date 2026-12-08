@@ -230,6 +230,9 @@ pub enum Delivery {
     /// Encoded room-scoped frame (e.g. `lock`): delivered only while the member is still
     /// subscribed to `Room` and not waiting on a `regrant`.
     RoomText(Room, Utf8Bytes),
+    /// Encoded ephemeral room-scoped frame (e.g. `world_peer`): delivered best-effort
+    /// only while subscribed and non-stale; dropped if a recipient's queue is full.
+    EphemeralRoomText(Room, Utf8Bytes),
     /// Encoded draft frame (`draft`, `draft_info`, `draft_request`): the connection checks in
     /// FIFO order that it still holds a live, non-stale grant allowing `Kind`.
     DraftFrame(Room, Utf8Bytes, Kind),
@@ -491,6 +494,50 @@ impl Hub {
                     .clone()
             };
             self.deliver(id, &tx, Delivery::RoomText(room.clone(), text));
+        }
+    }
+
+    /// Encodes an ephemeral room-scoped frame (e.g. `world_peer`) at most once per
+    /// visibility class (`plain` vs `anon_view`) and delivers it best-effort to every OTHER
+    /// authorized local member of `room` (excluding `exclude`, skipping pending/stale members).
+    /// Drops silently if a recipient's queue is full so bursty movement frames never close a
+    /// peer as slow.
+    pub fn broadcast_ephemeral_except(
+        &self,
+        room: &Room,
+        exclude: Uuid,
+        encode: impl Fn(bool) -> String,
+    ) {
+        let targets: ViewTargets = {
+            let rooms = self.rooms.lock();
+            let Some(members) = rooms.get(room) else {
+                return;
+            };
+            let grants = self.grants.lock().expect("hub poisoned");
+            let Some(room_grants) = grants.get(room) else {
+                return;
+            };
+            members
+                .iter()
+                .filter(|(id, _)| **id != exclude && room_grants.contains_key(*id))
+                .map(|(id, c)| (*id, c.tx.clone(), c.anon_view.load(Ordering::Acquire)))
+                .collect()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let mut plain: Option<Utf8Bytes> = None;
+        let mut anon: Option<Utf8Bytes> = None;
+        for (_, tx, is_anon) in targets {
+            let text = if is_anon {
+                anon.get_or_insert_with(|| Utf8Bytes::from(encode(true)))
+                    .clone()
+            } else {
+                plain
+                    .get_or_insert_with(|| Utf8Bytes::from(encode(false)))
+                    .clone()
+            };
+            let _ = tx.try_send(Delivery::EphemeralRoomText(room.clone(), text));
         }
     }
 
@@ -1036,6 +1083,114 @@ mod tests {
         assert!(
             rx_ss.try_recv().is_err(),
             "unauthorized member must not be woken by broadcast_info"
+        );
+    }
+
+    #[test]
+    fn broadcast_ephemeral_except_skips_sender_shares_encoding_and_drops_when_full() {
+        use std::sync::atomic::AtomicUsize;
+
+        let reg = Registry::new(10, 10);
+        let r_slow = reg.register(3, "h3").unwrap();
+        let slow_id = r_slow.id;
+        let hub = Hub::new(reg);
+        let room = Room::world();
+        let sender = Uuid::new_v4();
+        let peer1 = Uuid::new_v4();
+        let peer2 = Uuid::new_v4();
+        let anon_peer = Uuid::new_v4();
+        let pending_peer = Uuid::new_v4();
+
+        let (tx_sender, mut rx_sender) = mpsc::channel(4);
+        let (tx_p1, mut rx_p1) = mpsc::channel(4);
+        let (tx_p2, mut rx_p2) = mpsc::channel(4);
+        let (tx_anon, mut rx_anon) = mpsc::channel(4);
+        let (tx_pending, mut rx_pending) = mpsc::channel(4);
+        let (tx_slow, _rx_slow) = mpsc::channel(1);
+        // Fill slow peer's channel completely before broadcasting.
+        tx_slow
+            .try_send(Delivery::EphemeralRoomText(
+                room.clone(),
+                Utf8Bytes::from("prefill"),
+            ))
+            .unwrap();
+
+        let read = grant(&["read"]);
+        hub.join_pending(&room, sender, tx_sender, Arc::new(AtomicBool::new(false)));
+        hub.update_grant(&room, sender, read.clone());
+        hub.join_pending(&room, peer1, tx_p1, Arc::new(AtomicBool::new(false)));
+        hub.update_grant(&room, peer1, read.clone());
+        hub.join_pending(&room, peer2, tx_p2, Arc::new(AtomicBool::new(false)));
+        hub.update_grant(&room, peer2, read.clone());
+        hub.join_pending(&room, anon_peer, tx_anon, Arc::new(AtomicBool::new(true)));
+        hub.update_grant(&room, anon_peer, read.clone());
+        hub.join_pending(&room, slow_id, tx_slow, Arc::new(AtomicBool::new(false)));
+        hub.update_grant(&room, slow_id, read);
+        // Pending peer has not completed grant verification yet and must be skipped.
+        hub.join_pending(
+            &room,
+            pending_peer,
+            tx_pending,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let plain_encodes = AtomicUsize::new(0);
+        let anon_encodes = AtomicUsize::new(0);
+        hub.broadcast_ephemeral_except(&room, sender, |anon| {
+            if anon {
+                anon_encodes.fetch_add(1, Ordering::Relaxed);
+                r#"{"t":"world_peer","v":1,"anon":true}"#.to_string()
+            } else {
+                plain_encodes.fetch_add(1, Ordering::Relaxed);
+                r#"{"t":"world_peer","v":1,"anon":false}"#.to_string()
+            }
+        });
+
+        assert_eq!(
+            plain_encodes.load(Ordering::Relaxed),
+            1,
+            "plain payload encoded once across all non-anon recipients"
+        );
+        assert_eq!(
+            anon_encodes.load(Ordering::Relaxed),
+            1,
+            "anon payload encoded once across all anon recipients"
+        );
+        assert!(
+            rx_sender.try_recv().is_err(),
+            "sender must never receive echo"
+        );
+        assert!(
+            rx_pending.try_recv().is_err(),
+            "pending ungranted member must not receive ephemeral frames"
+        );
+        let m1 = match rx_p1.try_recv().expect("peer1 receives frame") {
+            Delivery::EphemeralRoomText(r, t) => {
+                assert_eq!(r, room);
+                t
+            }
+            other => panic!("unexpected: {other:?}"),
+        };
+        let m2 = match rx_p2.try_recv().expect("peer2 receives frame") {
+            Delivery::EphemeralRoomText(r, t) => {
+                assert_eq!(r, room);
+                t
+            }
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(m1.as_str(), m2.as_str());
+        assert_eq!(
+            m1.as_ptr(),
+            m2.as_ptr(),
+            "zero-copy shared Utf8Bytes across peers"
+        );
+        match rx_anon.try_recv().expect("anon peer receives frame") {
+            Delivery::EphemeralRoomText(_, t) => assert!(t.contains("\"anon\":true")),
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert!(
+            r_slow.close.borrow().is_none(),
+            "full ephemeral queue must drop without closing peer as slow"
         );
     }
 }

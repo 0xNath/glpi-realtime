@@ -12,7 +12,7 @@ use glpi_realtime::events::{self, Actor, Event, ItemRef, Visibility};
 use glpi_realtime::locks::{Holder, Scope};
 use glpi_realtime::presence::PresenceUser;
 use glpi_realtime::protocol::{
-    self, ByeReason, ClientMsg, Decoded, ErrorCode, ServerMsg, UserInfo,
+    self, ByeReason, ClientMsg, Decoded, ErrorCode, ServerMsg, UserInfo, WorldUser,
 };
 
 const PROTOCOL_TS: &str = include_str!("../../client/src/protocol.ts");
@@ -238,6 +238,19 @@ fn all_server_messages() -> Vec<ServerMsg> {
             },
             alert: true,
         },
+        ServerMsg::WorldPeer {
+            conn: "conn-1".into(),
+            user: WorldUser {
+                id: 5,
+                name: "Alice".into(),
+                avatar: None,
+            },
+            x: 1.5,
+            y: 1.75,
+            z: -3.25,
+            yaw: 0.75,
+            emote: Some("wave".into()),
+        },
     ];
     // Compile-time exhaustiveness check: adding a variant to `ServerMsg` fails here.
     let _exhaustive = |m: &ServerMsg| match m {
@@ -259,7 +272,8 @@ fn all_server_messages() -> Vec<ServerMsg> {
         | ServerMsg::DraftImageOk { .. }
         | ServerMsg::DraftImage { .. }
         | ServerMsg::Lock { .. }
-        | ServerMsg::Notification { .. } => (),
+        | ServerMsg::Notification { .. }
+        | ServerMsg::WorldPeer { .. } => (),
     };
     for m in &msgs {
         _exhaustive(m);
@@ -323,6 +337,10 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
             "compose",
             r#"{"v":1,"t":"compose","room":"Ticket:1","kind":"followup"}"#,
         ),
+        (
+            "world_move",
+            r#"{"v":1,"t":"world_move","x":1.5,"y":1.75,"z":-3.25,"yaw":0.75,"emote":"wave"}"#,
+        ),
     ];
     // Compile-time exhaustiveness check: adding a variant to `ClientMsg` fails here.
     let _exhaustive = |m: &ClientMsg| match m {
@@ -342,7 +360,8 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
         | ClientMsg::DraftImagePut { .. }
         | ClientMsg::DraftImageGet { .. }
         | ClientMsg::Watch { .. }
-        | ClientMsg::Compose { .. } => (),
+        | ClientMsg::Compose { .. }
+        | ClientMsg::WorldMove { .. } => (),
     };
     for (_, raw) in &frames {
         match protocol::decode(raw) {
@@ -506,7 +525,7 @@ fn wire_format_roundtrip_rust_and_ts() {
 
     // Every ClientMsg sample decodes cleanly in Rust.
     let client_frames = all_client_frames();
-    assert_eq!(client_frames.len(), 17);
+    assert_eq!(client_frames.len(), 18);
 
     // Pipe Rust-serialized ServerMsg frames through the real TypeScript `parse()` in Node.
     let node_ok = Command::new("node")
