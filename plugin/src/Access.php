@@ -85,6 +85,72 @@ final class Access
     }
 
     /**
+     * Whether `$uid` belongs to at least one currently configured allowed group
+     * (or true when `allowed_groups` is empty).
+     */
+    public static function isInAllowedGroups(int $uid): bool
+    {
+        if ($uid <= 0) {
+            return false;
+        }
+        $allowedGroups = Settings::allowedGroups();
+        if ($allowedGroups === []) {
+            return true;
+        }
+        return self::inAllowedGroup($uid, $allowedGroups);
+    }
+
+    /**
+     * Subset of `$uids` that belong to at least one group in `$allowedGroups`
+     * (expanding recursive subgroups). Fails closed (returns empty) on DB error.
+     *
+     * @param list<int> $uids
+     * @param list<int> $allowedGroups
+     * @return list<int>
+     */
+    public static function usersInAllowedGroups(array $uids, array $allowedGroups): array
+    {
+        $uids = array_values(array_unique(array_filter($uids, static fn(int $u): bool => $u > 0)));
+        if ($uids === [] || $allowedGroups === []) {
+            return [];
+        }
+        if (self::$userGroupsLookup !== null) {
+            $out = [];
+            foreach ($uids as $uid) {
+                $groups = array_map('intval', (array) (self::$userGroupsLookup)($uid));
+                if (array_intersect($groups, $allowedGroups) !== []) {
+                    $out[] = $uid;
+                }
+            }
+            return $out;
+        }
+        global $DB;
+        if (!isset($DB)) {
+            return [];
+        }
+        try {
+            $expanded = self::expandGroups($allowedGroups);
+            if ($expanded === []) {
+                return [];
+            }
+            $out = [];
+            foreach (array_chunk($uids, 500) as $chunk) {
+                foreach ($DB->request([
+                    'SELECT'   => ['users_id'],
+                    'DISTINCT' => true,
+                    'FROM'     => 'glpi_groups_users',
+                    'WHERE'    => ['users_id' => $chunk, 'groups_id' => $expanded],
+                ]) as $row) {
+                    $out[] = (int) $row['users_id'];
+                }
+            }
+            return array_values(array_unique($out));
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
      * Whether `$uid` belongs to at least one group in `$allowedGroups` (expanding
      * recursive groups when querying GLPI's database).
      *
@@ -134,15 +200,19 @@ final class Access
         return array_values(array_unique($all));
     }
 
-    /** The profile's bits for the right, null when the right has no row for it. */
+    /**
+     * The profile's bits for the right, null only when no row exists for that valid profile yet
+     * (plugin not yet upgraded). Fails closed (returns 0) when the profile ID is missing/invalid
+     * or the database query fails.
+     */
     private static function profileRights(int $profiles_id): ?int
     {
         if (self::$lookup !== null) {
             return (self::$lookup)($profiles_id);
         }
         global $DB;
-        if ($profiles_id <= 0) {
-            return null;
+        if ($profiles_id <= 0 || !isset($DB)) {
+            return 0;
         }
         try {
             $row = $DB->request([
@@ -151,7 +221,7 @@ final class Access
                 'WHERE'  => ['profiles_id' => $profiles_id, 'name' => self::RIGHT],
             ])->current();
         } catch (\Throwable) {
-            return null;
+            return 0;
         }
         return $row === null ? null : (int) $row['rights'];
     }

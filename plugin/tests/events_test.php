@@ -300,12 +300,36 @@ Events::onAdd($docEv);
 $pendingDoc = Events::pending()['Ticket:5']['events'][0] ?? [];
 check(
     ($pendingDoc['kind'] ?? '') === 'document.add'
-        && ($pendingDoc['vis']['right'] ?? '') === 'followup'
+        && ($pendingDoc['vis']['right'] ?? '') === 'document'
         && ($pendingDoc['vis']['private'] ?? false) === true
         && ($pendingDoc['vis']['uids'] ?? []) === [7],
-    'GLPI 12 private Document_Item event carries private visibility restriction'
+    'GLPI 12 private Document_Item event carries dedicated document visibility restriction'
 );
 Events::reset();
+
+// --- Trash, purge, is_deleted update & actor reassignment trigger regrant; trashed item denied ---
+Events::onDelete(new Ticket(['id' => 5]));
+check(take('Ticket:5')['regrant'] === true, 'item_delete triggers regrant');
+Events::onPurge(new Ticket(['id' => 5]));
+check(take('Ticket:5')['regrant'] === true, 'item_purge triggers regrant');
+Events::onUpdate(new Ticket(['id' => 5, 'is_deleted' => 1], ['is_deleted']));
+check(take('Ticket:5')['regrant'] === true, 'is_deleted update triggers regrant');
+Events::onUpdate(new Ticket_User(['id' => 82, 'tickets_id' => 5, 'users_id' => 15, 'type' => 2], ['users_id']));
+check((take('Ticket:5')['regrant'] ?? false) === true, 'actor users_id update triggers regrant');
+Events::onUpdate(new Group_Ticket(['id' => 83, 'tickets_id' => 5, 'groups_id' => 4, 'type' => 2], ['groups_id']));
+check((take('Ticket:5')['regrant'] ?? false) === true, 'actor groups_id update triggers regrant');
+Events::onUpdate(new Supplier_Ticket(['id' => 84, 'tickets_id' => 5, 'suppliers_id' => 9, 'type' => 2], ['suppliers_id']));
+check((take('Ticket:5')['regrant'] ?? false) === true, 'actor suppliers_id update triggers regrant');
+
+$trashed = new Ticket(['id' => 55, 'is_deleted' => 1]);
+check(Grants::write($trashed) === false, 'Grants::write refuses trashed item even when can(READ) is true');
+
+Session::$rights['document'] = Document_Item::SEEPRIVATE;
+$docFlags = Grants::flags(new Ticket(['id' => 5]));
+check(($docFlags['see_private_document'] ?? null) === true, 'Grants::flags includes see_private_document=true when profile holds Document_Item::SEEPRIVATE');
+Session::$rights['document'] = 0;
+$docFlagsOff = Grants::flags(new Ticket(['id' => 5]));
+check(($docFlagsOff['see_private_document'] ?? null) === false, 'Grants::flags includes see_private_document=false without Document_Item::SEEPRIVATE');
 
 InboxBuffer::$writer = static fn(): array => [];
 InboxBuffer::add(7, 'Ticket', 5, 'custom_alert', 'direct', ['message' => 'System'], [], system: true);

@@ -127,7 +127,14 @@ final class SettingsForm
         $values['enabled_itemtypes'] = json_encode(array_values(array_intersect($candidates, $types)), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
         $socket = trim((string) ($post['valkey_socket'] ?? ''));
-        if (!preg_match('#^(/[^\s]+|[A-Za-z0-9.\-]+(:\d{1,5})?|\[[0-9A-Fa-f:.]+\](:\d{1,5})?)$#', $socket)) {
+        $socketOk = false;
+        if (preg_match('#^/[\x21-\x7E]+$#', $socket)) {
+            $socketOk = true;
+        } elseif (preg_match('#^(?:[A-Za-z0-9.\-]+|\[[0-9A-Fa-f:.]+\])(?::(\d{1,5}))?$#', $socket, $sm)) {
+            $port = isset($sm[1]) ? (int) $sm[1] : 6379;
+            $socketOk = $port >= 1 && $port <= 65535;
+        }
+        if (!$socketOk) {
             $errors[] = __('Valkey: a unix socket path (/run/valkey/valkey.sock) or host[:port].', 'realtime');
         }
         $values['valkey_socket'] = $socket;
@@ -164,7 +171,7 @@ final class SettingsForm
         $values['cookie_name'] = $cookie;
 
         $path = (string) ($post['ws_path'] ?? '');
-        if (!preg_match('#^/[A-Za-z0-9_/.\-]*$#', $path)) {
+        if (!preg_match('#^/(?!/)[A-Za-z0-9_/.\-]*$#', $path)) {
             $errors[] = __('WebSocket path: starts with / (e.g. /ws).', 'realtime');
         }
         $values['ws_path'] = $path;

@@ -21,9 +21,14 @@ $self = $CFG_GLPI['root_doc'] . '/plugins/realtime/front/config.php';
 if (isset($_POST['save_settings'])) {
     $result = SettingsForm::validate($_POST, array_keys(SettingsForm::candidates()), array_keys(SettingsForm::groupCandidates()));
     if ($result['errors'] === []) {
+        $prevGroups = Settings::allowedGroups();
         Config::setConfigurationValues(Settings::CONTEXT, $result['values']);
         Settings::reset();
         GlpiPlugin\Realtime\Access::reset();
+        $nextGroups = Settings::allowedGroups();
+        if ($nextGroups !== [] && $nextGroups !== $prevGroups) {
+            GlpiPlugin\Realtime\RightsWatch::revokeExcludedByGroups($nextGroups);
+        }
         Session::addMessageAfterRedirect(htmlescape(__('Settings saved. The checks below use them.', 'realtime')));
     } else {
         foreach ($result['errors'] as $error) {

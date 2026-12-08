@@ -69,7 +69,7 @@ When a user opens an item (or a search list via batched `ajax/grants.php`), GLPI
 permissions and writes a grant (`rt:g:{hash}:{room}`) containing the exact visibility
 flags (`read`, `update`, `solve`, `add_followup`, `see_public_followup`,
 `see_private_followup`, `see_private_followup_groups`, `add_task`, `see_public_task`,
-`see_private_task`, `see_private_task_groups`, `see_validation`). If an administrator
+`see_private_task`, `see_private_task_groups`, `see_private_document`, `see_validation`). If an administrator
 changes a profile, group, or entity—or deactivates the user—`RightsWatch` immediately
 deletes the affected grants/sessions, invalidates `rt:ic:*`, and notifies the Rust server
 (which also refreshes `rt:s:{hash}` on `sub` / resubscribe after `regrant`, `watch`, and

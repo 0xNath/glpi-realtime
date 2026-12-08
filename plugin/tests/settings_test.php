@@ -91,6 +91,8 @@ $bad = [
     ['itemtypes' => ['User']], ['valkey_socket' => 'valkey 6379'], ['valkey_socket' => ''], ['valkey_db' => '16'],
     ['valkey_db' => 'x'], ['valkey_username' => 'a b'], ['key_prefix' => ''], ['key_prefix' => 'rt "x"'],
     ['cookie_name' => 'glpi rt'], ['ws_path' => 'ws'], ['ws_path' => '/ws?x'],
+    ['ws_path' => '//evil.test/ws'], ['valkey_socket' => "/run/valkey\x07.sock"],
+    ['valkey_socket' => 'valkey:0'], ['valkey_socket' => 'valkey:70000'], ['valkey_socket' => '[::1]:0'],
     ['draft_ttl_minutes' => ''], ['draft_ttl_minutes' => '-1'], ['draft_ttl_minutes' => '1'],
     ['draft_ttl_minutes' => '4'], ['draft_ttl_minutes' => '43201'], ['draft_ttl_minutes' => 'abc'],
 ];

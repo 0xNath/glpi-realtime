@@ -123,7 +123,7 @@ clients show "Bob added a followup" and the user reloads from GLPI.
 | `task.add` / `.update` / `.delete` | `TicketTask` | public: `see_public_task`; private: `see_private_task`, or `see_private_task_groups` and a member of the technician group; always the author and the technician |
 | `solution.add` / `.update` | `ITILSolution` | `read` |
 | `validation.add` / `.update` / `.delete` | `TicketValidation` / `ChangeValidation` | `see_validation`; always the requester, the validator, and members of the target group |
-| `document.add` / `.delete` (attached to the item itself) | `Document` | public: `read`; private (GLPI 12): `see_private_followup` or author |
+| `document.add` / `.delete` (attached to the item itself) | `Document` | public: `read`; private (GLPI 12): `see_private_document` or author |
 | `actor.add` / `.update` / `.delete` | — | `read` |
 
 `by.id` is 0 for automatic actions. Rules mirror GLPI's `canViewItem()`; flags come from the

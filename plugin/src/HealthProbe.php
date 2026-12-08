@@ -24,6 +24,9 @@ final class HealthProbe
         if (Health::$http !== null) {
             return (Health::$http)($url, $headers);
         }
+        if (!preg_match('#^https?://#i', $url) || preg_match('/[\x00-\x1F\x7F]/', $url)) {
+            return [0, 'Only http:// and https:// URLs are supported'];
+        }
         if (!function_exists('curl_init')) {
             return [0, 'PHP curl extension missing'];
         }
@@ -32,14 +35,17 @@ final class HealthProbe
         foreach ($headers as $k => $v) {
             $lines[] = "$k: $v";
         }
-        curl_setopt_array($ch, [
+        $opts = [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTP_VERSION   => CURL_HTTP_VERSION_1_1, // WebSocket upgrades are HTTP/1.1
             CURLOPT_HTTPHEADER     => $lines,
             CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_TIMEOUT        => 5,
             CURLOPT_FOLLOWLOCATION => false,
-        ]);
+            CURLOPT_PROTOCOLS      => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+        ];
+        curl_setopt_array($ch, $opts);
         $body = curl_exec($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $error = curl_error($ch);
@@ -61,6 +67,9 @@ final class HealthProbe
         $label = __('Web server forwards /ws', 'realtime');
         if ($origin === '') {
             return [Health::check('ws_location', $label, Health::ERROR, __('GLPI\'s URL is not set.', 'realtime'), __('Set it in Setup > General > General setup ("URL of the application").', 'realtime'))];
+        }
+        if (!preg_match('#^/(?!/)[A-Za-z0-9_/.\-]*$#', $path)) {
+            return [Health::check('ws_location', $label, Health::ERROR, __('WebSocket path: starts with / (e.g. /ws).', 'realtime'))];
         }
         $url = $origin . $path;
         [$status, $body] = self::fetch($url, []);

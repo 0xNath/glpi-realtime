@@ -66,6 +66,7 @@ $h2 = SessionToken::currentHash();
 check($h2 !== null && $h2 !== $h1 && $r->exists(SessionToken::sessionKey($h2)) === 1, 're-issued after the key vanished');
 
 // --- Impersonation: identity change revokes the old token -------------------------
+Session::$uid = 9;
 SessionToken::ensure(9);
 $h3 = SessionToken::currentHash();
 check($h3 !== $h2, 'new token for the new identity');
@@ -145,7 +146,11 @@ check(ob_get_clean() === '', 'nothing printed on the creation form');
 
 // --- Anonymized support agents -----------------------------------------------------
 $k = SessionToken::sessionKey($h3);
-check($r->hGet($k, 'anon') === '' && $r->hGet($k, 'anon_view') === '0', 'no anonymization by default');
+$defaultAnon = json_decode((string) $r->hGet($k, 'anon'), true);
+check(
+    ($defaultAnon['name'] ?? '') === 'Helpdesk user' && $r->hGet($k, 'anon_view') === '0',
+    'central session always carries safe fallback anon even when active entity disables anonymization'
+);
 Entity::$anonymize = Entity::ANONYMIZE_USE_GENERIC;
 SessionToken::ensure(9);
 $anon = json_decode((string) $r->hGet($k, 'anon'), true);
@@ -153,9 +158,32 @@ check(($anon['name'] ?? '') === 'Helpdesk user' && $anon['avatar']['picture'] ==
 Session::$interface = 'helpdesk';
 SessionToken::ensure(9);
 check($r->hGet($k, 'anon_view') === '1' && $r->hGet($k, 'anon') === '', 'self-service session: sees agents anonymized, is not anonymized itself');
+Entity::$anonymize = Entity::ANONYMIZE_DISABLED;
+Entity::$anonymizeByEntity = [0 => Entity::ANONYMIZE_DISABLED, 2 => Entity::ANONYMIZE_USE_GENERIC];
+$_SESSION['glpiactiveentities'] = [0, 2];
+SessionToken::ensure(9);
+check($r->hGet($k, 'anon_view') === '1', 'self-service session with recursive sub-entity anonymization gets anon_view=1');
+Entity::$anonymizeByEntity = [];
+unset($_SESSION['glpiactiveentities']);
 Session::$interface = 'central';
 Entity::$anonymize = Entity::ANONYMIZE_DISABLED;
 SessionToken::ensure(9);
+
+// GLPI 12: onPostItemForm re-syncs session facts (e.g. groups loaded by SessionVariables after InitializePlugins).
+$_SESSION['glpigroups'] = [11, 22];
+ob_start();
+Grants::onPostItemForm(['item' => new Ticket(['id' => 42]), 'options' => []]);
+ob_end_clean();
+Toolbox::$logs = [];
+check($r->hGet($k, 'groups') === '[11,22]', 'onPostItemForm re-syncs SessionToken facts into Valkey');
+
+// --- Request::jsonBody bounded reader ----------------------------------------------
+check(GlpiPlugin\Realtime\Request::jsonBody(64, '{"a":1}') === ['ok' => true, 'status' => 200, 'data' => ['a' => 1]], 'Request::jsonBody parses valid JSON object');
+check(GlpiPlugin\Realtime\Request::jsonBody(64, '') === ['ok' => true, 'status' => 200, 'data' => []], 'Request::jsonBody accepts empty body');
+check(GlpiPlugin\Realtime\Request::jsonBody(64, '123') === ['ok' => false, 'status' => 400, 'data' => []], 'Request::jsonBody rejects JSON scalar with 400');
+check(GlpiPlugin\Realtime\Request::jsonBody(64, '[1,2,3]') === ['ok' => false, 'status' => 400, 'data' => []], 'Request::jsonBody rejects JSON list with 400');
+check(GlpiPlugin\Realtime\Request::jsonBody(64, '{bad') === ['ok' => false, 'status' => 400, 'data' => []], 'Request::jsonBody rejects malformed JSON with 400');
+check(GlpiPlugin\Realtime\Request::jsonBody(8, '{"long":"value"}') === ['ok' => false, 'status' => 413, 'data' => []], 'Request::jsonBody rejects oversized body with 413');
 
 // --- Logout ------------------------------------------------------------------------
 SessionToken::revoke();

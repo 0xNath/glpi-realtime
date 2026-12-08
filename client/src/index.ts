@@ -142,7 +142,7 @@ function startInbox(
  */
 export function wsPath(doc: Document): string {
   const path = doc.querySelector<HTMLMetaElement>('meta[name="glpi-realtime-ws-path"]')?.content ?? "";
-  return /^\/[A-Za-z0-9_/.-]*$/.test(path) ? path : "/ws";
+  return /^\/(?!\/)[A-Za-z0-9_/.-]*$/.test(path) ? path : "/ws";
 }
 
 export type Module = "presence" | "locks" | "timeline" | "drafts" | "bell";

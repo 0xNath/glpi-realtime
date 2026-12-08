@@ -101,22 +101,43 @@ final class InboxRecorder
         if ($mentioned === []) {
             return;
         }
-        // Private followup/task mentions: never notify requesters/observers who cannot view private entries.
+        // Private followup/task mentions & validation mentions: never notify plain requesters/observers
+        // who cannot view private entries or GLPI approvals.
         $private = ($where === 'followup' || $where === 'task') && !empty($f['is_private']);
-        if ($private) {
+        if ($private || $where === 'validation') {
             $allowed = [];
             foreach (Inbox::dir()->actors($type, $id) as $auid => $a) {
                 if (in_array(CommonITILActor::ASSIGN, $a['types'], true)) {
                     $allowed[$auid] = true;
                 }
             }
-            $tech = (int) ($f['users_id_tech'] ?? 0);
-            if ($tech > 0) {
-                $allowed[$tech] = true;
+            if ($private) {
+                $tech = (int) ($f['users_id_tech'] ?? 0);
+                if ($tech > 0) {
+                    $allowed[$tech] = true;
+                }
+            } else {
+                // Validation requester and target approver(s) can always see their approval.
+                foreach ([(int) ($f['users_id'] ?? 0), (int) ($f['users_id_validate'] ?? 0)] as $vuid) {
+                    if ($vuid > 0) {
+                        $allowed[$vuid] = true;
+                    }
+                }
+                $target = (int) ($f['items_id_target'] ?? 0);
+                if ($target > 0) {
+                    if (($f['itemtype_target'] ?? 'User') === 'Group') {
+                        foreach (Inbox::dir()->groupMembers($target) as $guid) {
+                            $allowed[$guid] = true;
+                        }
+                    } else {
+                        $allowed[$target] = true;
+                    }
+                }
             }
             $entity = Inbox::dir()->entityOf($type, $id);
             if ($entity >= 0) {
-                foreach (Inbox::dir()->privateViewers($where, $entity) as $tuid) {
+                $viewerKey = $where === 'validation' ? 'validation:' . $type : $where;
+                foreach (Inbox::dir()->privateViewers($viewerKey, $entity) as $tuid) {
                     $allowed[$tuid] = true;
                 }
             }
@@ -266,7 +287,13 @@ final class InboxRecorder
             }
         } elseif ($action === 'update' && in_array('status', $updates, true)
             && in_array($status, [CommonITILValidation::ACCEPTED, CommonITILValidation::REFUSED], true)) {
-            self::toActors($type, $id, Inbox::VALIDATION_DONE, ['status' => $status], $f, others: false);
+            // Approvals are internal: notify assigned technicians and the validation requester,
+            // never plain self-service requesters or observers.
+            self::toActors($type, $id, Inbox::VALIDATION_DONE, ['status' => $status], $f, assigneesOnly: true, others: false);
+            $requester = (int) ($f['users_id'] ?? 0);
+            if ($requester > 0) {
+                InboxBuffer::add($requester, $type, $id, Inbox::VALIDATION_DONE, 'direct', ['status' => $status], $f);
+            }
         }
     }
 
@@ -310,15 +337,22 @@ final class InboxRecorder
         }
     }
 
-    /** A document linked to the item itself; private (GLPI 12): assigned technicians only. */
+    /** A document linked to the item itself; private (GLPI 12): assigned technicians holding document::SEEPRIVATE only. */
     private static function onDocument(array $f, string $action): void
     {
         $type = (string) ($f['itemtype'] ?? '');
         if ($action !== 'add' || !in_array($type, Inbox::ITIL, true)) {
             return;
         }
+        $id = (int) ($f['items_id'] ?? 0);
         $private = !empty($f['is_private']);
-        self::toActors($type, (int) ($f['items_id'] ?? 0), Inbox::DOCUMENT_ADDED, [], $f, assigneesOnly: $private, others: !$private);
+        if ($private) {
+            $entity = Inbox::dir()->entityOf($type, $id);
+            $allowed = $entity >= 0 ? array_flip(Inbox::dir()->privateViewers('document', $entity)) : [];
+            self::toActors($type, $id, Inbox::DOCUMENT_ADDED, [], $f, assigneesOnly: true, others: false, allowUids: $allowed);
+            return;
+        }
+        self::toActors($type, $id, Inbox::DOCUMENT_ADDED, [], $f, assigneesOnly: false, others: true);
     }
 
     /**
@@ -380,7 +414,11 @@ final class InboxRecorder
         }
     }
 
-    /** Every actor of the item (or its assignees), then "others" who asked for it. */
+    /**
+     * Every actor of the item (or its assignees), then "others" who asked for it.
+     *
+     * @param array<int, mixed>|null $allowUids When non-null, restricts actor recipients to keys present in this set.
+     */
     private static function toActors(
         string $type,
         int $id,
@@ -390,6 +428,7 @@ final class InboxRecorder
         bool $assigneesOnly = false,
         bool $others = true,
         ?int $entity = null,
+        ?array $allowUids = null,
     ): void {
         if ($id <= 0) {
             return;
@@ -413,6 +452,9 @@ final class InboxRecorder
         }
         $groupPrefs = $groupPrefUids !== [] ? InboxPreferences::getMany($groupPrefUids) : [];
         foreach ($actors as $uid => $a) {
+            if ($allowUids !== null && !isset($allowUids[$uid])) {
+                continue;
+            }
             if ($assigneesOnly && !in_array(CommonITILActor::ASSIGN, $a['types'], true)) {
                 continue;
             }

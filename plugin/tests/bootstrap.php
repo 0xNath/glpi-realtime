@@ -130,6 +130,8 @@ final class Entity
     public const ANONYMIZE_USE_GENERIC = 1;
     public const ANONYMIZE_USE_NICKNAME = 2;
     public static int $anonymize = self::ANONYMIZE_DISABLED;
+    /** @var array<int, int> optional per-entity anonymization override for multi-entity tests */
+    public static array $anonymizeByEntity = [];
     public static bool $initials = true;
     public static bool $fail = false;
 
@@ -137,6 +139,9 @@ final class Entity
     {
         if (self::$fail) {
             throw new RuntimeException('entity gone');
+        }
+        if ($entities_id !== null && array_key_exists($entities_id, self::$anonymizeByEntity)) {
+            return self::$anonymizeByEntity[$entities_id];
         }
         return self::$anonymize;
     }
@@ -187,7 +192,8 @@ final class User extends CommonDBTM
         if (self::$fail) {
             throw new RuntimeException('database gone');
         }
-        return match (Entity::$anonymize) {
+        $mode = Entity::getAnonymizeConfig($entities_id);
+        return match ($mode) {
             Entity::ANONYMIZE_DISABLED => null,
             Entity::ANONYMIZE_USE_NICKNAME => self::$db[$users_id]['nickname'] ?? '',
             default => 'Helpdesk user',
@@ -347,7 +353,10 @@ final class Change_User extends CommonITILActor {}
 
 final class Change_Group extends CommonITILActor {}
 
-final class Document_Item extends CommonDBTM {}
+final class Document_Item extends CommonDBTM
+{
+    public const SEEPRIVATE = 8192;
+}
 
 final class PendingReason_Item extends CommonDBTM {}
 
@@ -384,8 +393,13 @@ final class TicketTask extends CommonITILTask {}
 
 require __DIR__ . '/../setup.php';
 
+use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\Directory;
 use GlpiPlugin\Realtime\Valkey;
+
+// Standalone unit tests run without a GLPI database; Access::profileRights() fails closed
+// without $DB, so default to granting USE unless a test overrides Access::$lookup.
+Access::$lookup = static fn(): int => Access::USE;
 
 /** Directory with canned answers, for the notification rules. */
 final class FakeDirectory implements Directory

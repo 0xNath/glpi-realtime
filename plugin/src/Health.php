@@ -131,14 +131,25 @@ final class Health
         return rtrim((string) (self::$urlBase ?? $CFG_GLPI['url_base'] ?? ''), '/');
     }
 
-    /** scheme://host[:port] of GLPI's URL, as browsers send it in `Origin`. */
+    /** scheme://host[:port] of GLPI's URL, as browsers send it in `Origin` (http/https only). */
     public static function origin(string $url): string
     {
         $p = parse_url($url);
         if (!is_array($p) || empty($p['scheme']) || empty($p['host'])) {
             return '';
         }
-        return strtolower($p['scheme']) . '://' . strtolower($p['host']) . (isset($p['port']) ? ':' . $p['port'] : '');
+        $scheme = strtolower($p['scheme']);
+        if ($scheme !== 'http' && $scheme !== 'https') {
+            return '';
+        }
+        $host = strtolower($p['host']);
+        if (preg_match('/[\s\x00-\x1F\x7F]/', $host)) {
+            return '';
+        }
+        if (isset($p['port']) && $p['port'] < 1) {
+            return '';
+        }
+        return $scheme . '://' . $host . (isset($p['port']) ? ':' . $p['port'] : '');
     }
 
     /**

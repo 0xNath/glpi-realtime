@@ -166,11 +166,12 @@ final class Events
             if ($action === 'update') {
                 $fields = array_values(array_diff($item->updates, self::NOISE));
                 if ($fields !== []) {
-                    self::event($room, ['kind' => 'item.update', 'fields' => $fields], in_array('entities_id', $fields, true));
+                    $regrant = in_array('entities_id', $fields, true) || in_array('is_deleted', $fields, true);
+                    self::event($room, ['kind' => 'item.update', 'fields' => $fields], $regrant);
                 }
                 return;
             }
-            self::event($room, ['kind' => 'item.' . $action]);
+            self::event($room, ['kind' => 'item.' . $action], in_array($action, ['delete', 'purge'], true));
             return;
         }
 
@@ -236,10 +237,10 @@ final class Events
                 return;
             }
             $ev = ['kind' => 'document.' . $sub, 'item' => ['type' => 'Document', 'id' => (int) ($f['documents_id'] ?? 0)]];
-            // GLPI 12 private documents: restrict live broadcast to users who may see private entries (and the uploader).
+            // GLPI 12 private documents: restrict live broadcast to users who hold document::SEEPRIVATE (and the uploader).
             if (!empty($f['is_private'])) {
                 $uids = self::ids([$f['users_id'] ?? 0]);
-                $ev['vis'] = ['right' => 'followup', 'private' => true] + ($uids !== [] ? ['uids' => $uids] : []);
+                $ev['vis'] = ['right' => 'document', 'private' => true] + ($uids !== [] ? ['uids' => $uids] : []);
             }
             self::event(self::itilRoom($parent, (int) ($f['items_id'] ?? 0)), $ev);
             return;
@@ -247,10 +248,10 @@ final class Events
 
         if (isset(self::ACTORS[$class])) {
             [$parent, $fk] = self::ACTORS[$class];
-            if ($action === 'update' && !in_array('type', $item->updates, true)) {
+            if ($action === 'update' && array_intersect(['type', 'users_id', 'groups_id', 'suppliers_id'], $item->updates) === []) {
                 return; // e.g. notification settings of the actor
             }
-            // Removing or demoting an actor may remove their access: grants are recomputed.
+            // Removing, reassigning or demoting an actor may remove their access: grants are recomputed.
             self::event(self::itilRoom($parent, (int) ($f[$fk] ?? 0)), ['kind' => 'actor.' . $sub], $action !== 'add');
         }
     }

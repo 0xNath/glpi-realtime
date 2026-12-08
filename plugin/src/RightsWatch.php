@@ -41,11 +41,49 @@ final class RightsWatch
         $f = $item->fields;
         switch ($item::class) {
             case 'Profile_User':
+                $uids = [(int) ($f['users_id'] ?? 0)];
+                if ($action === 'update' && array_key_exists('users_id', $item->oldvalues)) {
+                    $uids[] = (int) $item->oldvalues['users_id'];
+                }
+                self::regrant($uids);
+                return;
             case 'Group_User':
-                self::regrant([(int) ($f['users_id'] ?? 0)]);
+                $uids = [(int) ($f['users_id'] ?? 0)];
+                if ($action === 'update' && array_key_exists('users_id', $item->oldvalues)) {
+                    $uids[] = (int) $item->oldvalues['users_id'];
+                }
+                $uids = array_values(array_unique(array_filter($uids, static fn(int $u): bool => $u > 0)));
+                if ($uids === []) {
+                    return;
+                }
+                // When allowed_groups restricts access, leaving or switching groups may drop a user
+                // outside the allowlist: revoke their WebSocket sessions immediately.
+                if (Settings::allowedGroups() !== [] && in_array($action, ['delete', 'purge', 'update'], true)) {
+                    $revoke = [];
+                    $regrant = [];
+                    foreach ($uids as $uid) {
+                        if (!Access::isInAllowedGroups($uid)) {
+                            $revoke[] = $uid;
+                        } else {
+                            $regrant[] = $uid;
+                        }
+                    }
+                    self::revoke($revoke);
+                    self::regrant($regrant);
+                } else {
+                    self::regrant($uids);
+                }
                 return;
             case 'ProfileRight':
-                self::regrant(self::usersOf((int) ($f['profiles_id'] ?? 0)));
+                $uids = self::usersOf((int) ($f['profiles_id'] ?? 0));
+                if (($f['name'] ?? '') === Access::RIGHT
+                    && ($action === 'purge' || (((int) ($f['rights'] ?? 0)) & Access::USE) !== Access::USE)
+                ) {
+                    // Removing plugin_realtime from a profile revokes active sessions of its users.
+                    self::revoke($uids);
+                } else {
+                    self::regrant($uids);
+                }
                 return;
             case 'Profile':
                 if ($action === 'update' || $action === 'purge') {
@@ -54,13 +92,91 @@ final class RightsWatch
                 return;
             case 'User':
                 $gone = in_array($action, ['delete', 'purge'], true)
-                    || ($action === 'update' && in_array('is_active', $item->updates, true) && empty($f['is_active']));
+                    || ($action === 'update' && in_array('is_active', $item->updates, true) && empty($f['is_active']))
+                    || ($action === 'update' && in_array('is_deleted', $item->updates, true) && !empty($f['is_deleted']));
                 if ($gone && (int) ($f['id'] ?? 0) > 0) {
-                    self::$revoke[(int) $f['id']] = true;
-                    Events::ensureFlush();
+                    self::revoke([(int) $f['id']]);
                 }
                 return;
         }
+    }
+
+    /** @param list<int> $uids */
+    private static function revoke(array $uids): void
+    {
+        foreach ($uids as $u) {
+            if ($u > 0) {
+                self::$revoke[$u] = true;
+            }
+        }
+        if (self::$revoke !== []) {
+            Events::ensureFlush();
+        }
+    }
+
+    /**
+     * Immediately revokes active WebSocket sessions of users not belonging to any group in
+     * `$allowedGroups` (called when an administrator tightens `allowed_groups` in config.php).
+     *
+     * @param list<int> $allowedGroups
+     */
+    public static function revokeExcludedByGroups(array $allowedGroups): void
+    {
+        if ($allowedGroups === []) {
+            return;
+        }
+        Valkey::run(static function (Redis $r) use ($allowedGroups): void {
+            $prefix = Valkey::key('us:');
+            $prefixLen = strlen($prefix);
+            $uids = [];
+            $r->setOption(Redis::OPT_SCAN, Redis::SCAN_RETRY);
+            $it = null;
+            $scans = 0;
+            while ($scans++ < 500 && ($keys = $r->scan($it, $prefix . '*', 200)) !== false) {
+                foreach ($keys as $key) {
+                    if (str_starts_with($key, $prefix)) {
+                        $raw = substr($key, $prefixLen);
+                        if (ctype_digit($raw) && (int) $raw > 0) {
+                            $uids[(int) $raw] = (int) $raw;
+                        }
+                    }
+                }
+            }
+            if ($uids === []) {
+                return;
+            }
+            $all = array_values($uids);
+            $allowed = array_flip(Access::usersInAllowedGroups($all, $allowedGroups));
+            $excluded = array_values(array_filter($all, static fn(int $u): bool => !isset($allowed[$u])));
+            if ($excluded === []) {
+                return;
+            }
+            foreach (array_chunk($excluded, 100) as $chunk) {
+                $pipe = $r->multi(Redis::PIPELINE);
+                foreach ($chunk as $uid) {
+                    $pipe->sMembers(Valkey::key('us:' . $uid));
+                }
+                $res = $pipe->exec();
+                if (!is_array($res)) {
+                    continue;
+                }
+                foreach ($chunk as $i => $uid) {
+                    $hashes = is_array($res[$i] ?? null) ? $res[$i] : [];
+                    $toDel = [Valkey::key('us:' . $uid)];
+                    foreach ($hashes as $h) {
+                        if (is_string($h) && $h !== '') {
+                            Grants::revokeSession($r, $h);
+                            $toDel[] = SessionToken::sessionKey($h);
+                            $toDel[] = Valkey::key('gs:' . $h);
+                        }
+                    }
+                    foreach (array_chunk($toDel, 200) as $delChunk) {
+                        $r->del($delChunk);
+                    }
+                }
+            }
+            InboxCache::invalidateUsers($excluded, $r);
+        });
     }
 
     /** @param list<int> $uids */
@@ -141,7 +257,9 @@ final class RightsWatch
                     $toDel[] = Valkey::key('gs:' . $h);
                 }
             }
-            $r->del($toDel);
+            foreach (array_chunk($toDel, 200) as $delChunk) {
+                $r->del($delChunk);
+            }
         }
 
         $rooms = [];

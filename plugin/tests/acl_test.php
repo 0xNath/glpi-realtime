@@ -18,6 +18,7 @@ session_start();
 
 require __DIR__ . '/bootstrap.php';
 
+use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\Anchors;
 use GlpiPlugin\Realtime\Api;
 use GlpiPlugin\Realtime\DraftPurge;
@@ -396,7 +397,7 @@ RightsWatch::record(new User(['id' => 42, 'is_active' => 0], ['is_active']), 'up
 RightsWatch::flush($rtGlpi);
 check($admin->exists(SessionToken::sessionKey((string) $hash)) === 0, 'RightsWatch::flush() (user deactivated) revokes session under rt-glpi ACL');
 
-// 2.10 SessionToken::revoke() + Grants::revokeSession()
+// 2.10 SessionToken::revoke() + Grants::revokeSession() + RightsWatch::revokeExcludedByGroups()
 SessionToken::ensure(42);
 $hash2 = (string) SessionToken::currentHash();
 Grants::write($t1);
@@ -404,6 +405,18 @@ $revokedRooms = Grants::revokeSession($rtGlpi, $hash2);
 check($revokedRooms === ['Ticket:101'], 'Grants::revokeSession() clears session grants under rt-glpi ACL');
 SessionToken::revoke();
 check($admin->exists(SessionToken::sessionKey($hash2)) === 0, 'SessionToken::revoke() deletes session under rt-glpi ACL');
+
+SessionToken::ensure(42);
+$hash3 = (string) SessionToken::currentHash();
+Grants::write($t1);
+Access::$userGroupsLookup = static fn(int $u): array => [99];
+RightsWatch::revokeExcludedByGroups([10]);
+Access::$userGroupsLookup = null;
+check(
+    $admin->exists(SessionToken::sessionKey($hash3)) === 0
+        && $admin->exists(Valkey::key("g:$hash3:Ticket:101")) === 0,
+    'RightsWatch::revokeExcludedByGroups() revokes sessions and grants under rt-glpi ACL'
+);
 
 // 2.11 Confirm zero Valkey errors or fail-open events occurred
 $downProp = new ReflectionProperty(Valkey::class, 'down');

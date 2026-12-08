@@ -56,6 +56,7 @@ pub enum Right {
     Followup,
     Task,
     Validation,
+    Document,
 }
 
 /// Who may receive an event, besides anyone with `read` on the item when `right` is None.
@@ -94,6 +95,7 @@ impl Visibility {
             Some(Right::Validation) => {
                 grant.has("see_validation") || self.groups.iter().any(|g| groups.contains(g))
             }
+            Some(Right::Document) => !self.private || grant.has("see_private_document"),
         }
     }
 }
@@ -738,6 +740,35 @@ mod tests {
         assert!(room.is_none());
         assert_eq!(b.notify[0].item.as_deref(), Some("ProjectTask:3"));
         assert!(b.notify[1].sync);
+    }
+
+    #[test]
+    fn private_documents_need_see_private_document() {
+        let vis = Visibility {
+            right: Some(Right::Document),
+            private: true,
+            uids: vec![7],
+            groups: vec![],
+        };
+        assert!(
+            vis.allows(&grant(&["read"]), 7, &[]),
+            "uploader always sees own private document"
+        );
+        assert!(
+            !vis.allows(&grant(&["read", "see_private_followup"]), 1, &[]),
+            "see_private_followup alone must NOT grant private document visibility"
+        );
+        assert!(
+            vis.allows(&grant(&["read", "see_private_document"]), 1, &[]),
+            "see_private_document grants private document visibility"
+        );
+        let pub_vis = Visibility {
+            right: Some(Right::Document),
+            private: false,
+            uids: vec![],
+            groups: vec![],
+        };
+        assert!(pub_vis.allows(&grant(&["read"]), 1, &[]));
     }
 
     #[test]

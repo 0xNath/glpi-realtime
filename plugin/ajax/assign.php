@@ -11,6 +11,7 @@
 use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\GlpiDirectory;
 use GlpiPlugin\Realtime\InboxCache;
+use GlpiPlugin\Realtime\Request;
 
 Session::checkLoginUser();
 Session::checkCentralAccess();
@@ -26,7 +27,12 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     $reply(false, 'POST only', 405);
     return;
 }
-$in = json_decode((string) file_get_contents('php://input'), true);
+$parsed = Request::jsonBody(4096);
+if (!$parsed['ok']) {
+    $reply(false, $parsed['status'] === 413 ? 'Payload too large' : __('Item not found'), $parsed['status']);
+    return;
+}
+$in = $parsed['data'];
 if (!preg_match('/^(Ticket|Change|Problem):([1-9][0-9]*)$/', (string) ($in['item'] ?? ''), $m)) {
     $reply(false, __('Item not found'), 400);
     return;

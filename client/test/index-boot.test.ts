@@ -287,7 +287,7 @@ test("the WebSocket path is the plugin setting ws_path, from the page's meta tag
   // Anything that is not a path keeps the default (the setting's own check refuses it).
   const { wsPath } = entry as unknown as { wsPath: (d: Document) => string };
   assert.equal(wsPath(page(head("")).document), "/ws", "no meta tag (an older plugin): the default");
-  for (const bad of ["", "ws", "/ws?x=1", "/w s", "https://elsewhere/ws"]) {
+  for (const bad of ["", "ws", "/ws?x=1", "/w s", "https://elsewhere/ws", "//evil.test/ws"]) {
     assert.equal(wsPath(page(head(`<meta name="glpi-realtime-ws-path" content="${bad}">`)).document), "/ws", `"${bad}": the default`);
   }
 });
