@@ -30,7 +30,7 @@ msgstr "%s %s no hace expirar los campos hash (la presencia necesita HEXPIRE)."
 msgid "%s (as %s): %s"
 msgstr "%s (como %s): %s"
 
-#: src/ConcurrencyGuard.php:372
+#: src/ConcurrencyGuard.php:444
 #, php-format
 msgid ""
 "%s changed this item while you were editing it: your changes were not saved. "
@@ -132,7 +132,7 @@ msgstr ""
 "Compílelo (cd client && npm ci && npm run build) y ejecute deploy/"
 "install.sh, o instale un archivo de lanzamiento."
 
-#: src/HealthValkey.php:326
+#: src/HealthValkey.php:341
 msgid ""
 "Cannot be verified: Valkey refuses CONFIG GET to the server (ACL). Make sure "
 "notify-keyspace-events contains K, g and x."
@@ -327,7 +327,7 @@ msgstr ""
 "Seguir y tomar el relevo de borradores de respuesta en curso (requiere Línea "
 "de tiempo en vivo)."
 
-#: src/HealthValkey.php:318
+#: src/HealthValkey.php:338
 msgid ""
 "For instant revocation: notify-keyspace-events Kgx in valkey.conf, and "
 "keyspace_events = true in config.toml."
@@ -475,7 +475,7 @@ msgstr "Prefijo de clave"
 msgid "Key prefix: 1 to 32 letters, digits or _ : . -"
 msgstr "Prefijo de clave: de 1 a 32 letras, dígitos o _ : . -"
 
-#: src/HealthValkey.php:321
+#: src/HealthValkey.php:343
 msgid "Keyspace notifications are on."
 msgstr "Las notificaciones de espacio de claves están activadas."
 
@@ -609,7 +609,7 @@ msgstr "Tarea de purga de notificaciones"
 msgid "OK"
 msgstr "OK"
 
-#: src/HealthValkey.php:318
+#: src/HealthValkey.php:338
 msgid ""
 "Off ([revocation] keyspace_events = false): a closed GLPI session is noticed "
 "within 15 s."
@@ -775,7 +775,7 @@ msgstr ""
 "Configure \"%s\" en Configuración > General > Configuración general (\"URL "
 "de la aplicación\")."
 
-#: src/HealthValkey.php:324
+#: src/HealthValkey.php:335
 msgid ""
 "Set \"notify-keyspace-events Kgx\" in valkey.conf (or CONFIG SET notify-"
 "keyspace-events Kgx) and restart Valkey."
@@ -1104,7 +1104,7 @@ msgstr ""
 "La ACL de Valkey debe permitir al usuario del plugin las claves y canales "
 "\"%s*\" (consulte deploy/examples/valkey.conf.example)."
 
-#: src/HealthValkey.php:324
+#: src/HealthValkey.php:335
 #, php-format
 msgid ""
 "Valkey's notify-keyspace-events is %s: logouts are only noticed within 15 s."

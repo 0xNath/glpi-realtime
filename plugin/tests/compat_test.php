@@ -58,6 +58,17 @@ $checks = [
     'affected rows on GLPI 12+ (getAffectedRows())' => GlpiPlugin\Realtime\Compat::affectedRows($glpi12) === 4,
     'GLPI 12+: the deprecated affectedRows() is not called' => !$glpi12->deprecated,
 ];
+// Global invariant: GLPI 12 Document_Item::SEEPRIVATE checks stay centralized in Compat.php.
+$rawSeePrivate = [];
+foreach (glob(__DIR__ . '/../src/*.php') ?: [] as $srcFile) {
+    if (basename($srcFile) === 'Compat.php') {
+        continue;
+    }
+    if (str_contains((string) file_get_contents($srcFile), 'Document_Item::SEEPRIVATE')) {
+        $rawSeePrivate[] = basename($srcFile);
+    }
+}
+$checks['Document_Item::SEEPRIVATE is centralized in Compat.php (not duplicated in: ' . implode(', ', $rawSeePrivate) . ')'] = $rawSeePrivate === [];
 foreach ($checks as $name => $ok) {
     echo ($ok ? 'ok   ' : 'FAIL ') . "$name\n";
     $failures += $ok ? 0 : 1;

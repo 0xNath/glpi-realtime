@@ -100,6 +100,9 @@ final class ConcurrencyGuard
      */
     private static array $baseline = [];
 
+    /** Memoized check of whether the current non-empty `$_POST` carries `self::FIELD`. */
+    private static ?bool $postCarriesGuard = null;
+
     /** Actor link classes whose pre-mutation hooks snapshot their parent item.
      *
      * @return list<class-string<CommonDBTM>>
@@ -113,6 +116,70 @@ final class ConcurrencyGuard
     public static function reset(): void
     {
         self::$baseline = [];
+        self::$postCarriesGuard = null;
+    }
+
+    /** Whether a logged-in user is active and lacks plugin access (`Access::allowed()`). */
+    private static function userDenied(): bool
+    {
+        $uid = Session::getLoginUserID();
+        return is_numeric($uid) && (int) $uid > 0 && !Access::allowed();
+    }
+
+    /**
+     * Returns true only when the current request may subsequently invoke `onPreUpdate()`
+     * with `_glpi_rt_date_mod`, avoiding unnecessary DB reads on CLI/cron, GET requests,
+     * users without plugin access, and non-form POSTs (followups, tasks, actors, etc.).
+     */
+    private static function shouldCaptureBaseline(): bool
+    {
+        if (self::userDenied()) {
+            return false;
+        }
+        $method = is_string($_SERVER['REQUEST_METHOD'] ?? null)
+            ? strtoupper($_SERVER['REQUEST_METHOD'])
+            : '';
+        if ($method !== '' && in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+            return false;
+        }
+        // In production (no test reader overrides), CLI/cron/mail-collector and
+        // unauthenticated requests never submit an authenticated browser form.
+        if (self::$rowReader === null && self::$actorReader === null) {
+            $uid = Session::getLoginUserID();
+            if (PHP_SAPI === 'cli' || !is_numeric($uid) || (int) $uid <= 0) {
+                return false;
+            }
+        }
+        // For form-encoded POSTs ($_POST non-empty), snapshot only if the payload carries
+        // the guard field (directly or inside a serialized parameter like escalade's
+        // `ticket_details`). Empty $_POST on a web POST (e.g. JSON body) stays eligible.
+        if ($_POST !== []) {
+            if (self::$postCarriesGuard === null) {
+                self::$postCarriesGuard = self::arrayContainsField($_POST);
+            }
+            return self::$postCarriesGuard;
+        }
+        return true;
+    }
+
+    /** @param array<mixed> $data */
+    private static function arrayContainsField(array $data, int $depth = 0): bool
+    {
+        if ($depth > 4) {
+            return true;
+        }
+        foreach ($data as $key => $value) {
+            if ($key === self::FIELD) {
+                return true;
+            }
+            if (is_string($value) && str_contains($value, self::FIELD)) {
+                return true;
+            }
+            if (is_array($value) && self::arrayContainsField($value, $depth + 1)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Hidden fields for the form of an enabled item. */
@@ -212,7 +279,7 @@ final class ConcurrencyGuard
      */
     public static function onPreActorMutation(mixed $actor): void
     {
-        if (!$actor instanceof CommonDBTM || !is_array($actor->input)) {
+        if (!$actor instanceof CommonDBTM || !is_array($actor->input) || !self::shouldCaptureBaseline()) {
             return;
         }
         $meta = self::ACTOR_PARENTS[$actor::class] ?? null;
@@ -336,12 +403,17 @@ final class ConcurrencyGuard
             // Programmatic / plugin update earlier in the same request: snapshot the
             // pre-mutation DB state once so a subsequent form update in this request
             // compares against the state that existed before this request started.
-            self::captureBaselineFromItem($item);
+            if (self::shouldCaptureBaseline()) {
+                self::captureBaselineFromItem($item);
+            }
             return;
         }
         $seen = (string) $item->input[self::FIELD];
         $seenState = array_key_exists(self::STATE_FIELD, $item->input) ? (string) $item->input[self::STATE_FIELD] : '';
         unset($item->input[self::FIELD], $item->input[self::STATE_FIELD]);
+        if (self::userDenied()) {
+            return;
+        }
         $current = (string) ($item->fields['date_mod'] ?? '');
         if ($seen === '' || $current === '' || $seen === $current) {
             return;

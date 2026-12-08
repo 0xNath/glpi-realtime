@@ -531,4 +531,116 @@ check($tStaleTab->input === false, 'subsequent request after RequestState::reset
 ConcurrencyGuard::$actorReader = null;
 ConcurrencyGuard::$rowReader = null;
 
+// --- Hot-path SQL elimination & Access::allowed() alignment -----------------------------
+// 12. Normal web POST without _glpi_rt_date_mod (e.g. followup/task/actor add) skips baseline DB queries.
+ConcurrencyGuard::reset();
+$reads = 0;
+ConcurrencyGuard::$rowReader = static function () use (&$reads, &$dbRow): ?array {
+    $reads++;
+    return $dbRow;
+};
+ConcurrencyGuard::$actorReader = static function () use (&$reads, &$dbActors): array {
+    $reads++;
+    return $dbActors;
+};
+$savedPost = $_POST;
+$savedMethod = $_SERVER['REQUEST_METHOD'] ?? null;
+$_SERVER['REQUEST_METHOD'] = 'POST';
+$_POST = ['add' => '1', 'tickets_id' => '42', 'content' => 'New followup'];
+$obsHot = new Ticket_User();
+$obsHot->input = ['tickets_id' => 42, 'users_id' => 7, 'type' => CommonITILActor::OBSERVER];
+ConcurrencyGuard::onPreActorMutation($obsHot);
+$tProgHot = new Ticket($dbRow);
+$tProgHot->input = ['id' => 42, 'status' => 4];
+ConcurrencyGuard::onPreUpdate($tProgHot);
+check($reads === 0, 'non-form POST without _glpi_rt_date_mod skips baseline lookups (0 SQL)');
+
+// 13. Serialized plugin POST (e.g. escalade ticket_details containing _glpi_rt_date_mod) DOES capture baseline.
+ConcurrencyGuard::reset();
+$reads = 0;
+$_POST = ['ticket_details' => 'id=42&_glpi_rt_date_mod=2026-12-08+19%3A00%3A00&_glpi_rt_state=' . $escState];
+ConcurrencyGuard::onPreActorMutation($obsHot);
+check($reads === 2, 'POST carrying _glpi_rt_date_mod in serialized payload captures baseline');
+
+// 14. HTTP GET request skips baseline capture even when $_POST is empty.
+ConcurrencyGuard::reset();
+$reads = 0;
+$_POST = [];
+$_SERVER['REQUEST_METHOD'] = 'GET';
+ConcurrencyGuard::onPreActorMutation($obsHot);
+ConcurrencyGuard::onPreUpdate($tProgHot);
+check($reads === 0, 'HTTP GET skips baseline lookups');
+$_POST = $savedPost;
+if ($savedMethod === null) {
+    unset($_SERVER['REQUEST_METHOD']);
+} else {
+    $_SERVER['REQUEST_METHOD'] = $savedMethod;
+}
+
+// 15. User without Access::allowed() skips baseline capture and concurrency refusal.
+ConcurrencyGuard::reset();
+$reads = 0;
+$savedUid = Session::$uid;
+$savedProfile = $_SESSION['glpiactiveprofile'] ?? null;
+$savedLookup = \GlpiPlugin\Realtime\Access::$lookup;
+Session::$uid = 7;
+$_SESSION['glpiactiveprofile'] = ['id' => 5];
+\GlpiPlugin\Realtime\Access::$lookup = static fn(): int => 0;
+\GlpiPlugin\Realtime\Access::reset();
+ConcurrencyGuard::onPreActorMutation($obsHot);
+check($reads === 0, 'user without plugin access skips baseline lookup');
+Session::$messages = [];
+$tNoAccess = new Ticket([
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 5,
+    'date_mod'             => '2026-12-08 19:20:00',
+    'users_id_lastupdater' => 9,
+]);
+$tNoAccess->input = [
+    'id'                => 42,
+    'priority'          => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tNoAccess);
+check($tNoAccess->input === ['id' => 42, 'priority' => 3], 'user without plugin access is not blocked by concurrency guard');
+Session::$uid = $savedUid;
+if ($savedProfile === null) {
+    unset($_SESSION['glpiactiveprofile']);
+} else {
+    $_SESSION['glpiactiveprofile'] = $savedProfile;
+}
+\GlpiPlugin\Realtime\Access::$lookup = $savedLookup;
+\GlpiPlugin\Realtime\Access::reset();
+
+// 16. Real runtime on CLI/cron (no test overrides, real DBmysql double) skips baseline SQL.
+if (!class_exists('DBmysql')) {
+    class DBmysql {}
+}
+ConcurrencyGuard::reset();
+ConcurrencyGuard::$actorReader = null;
+ConcurrencyGuard::$rowReader = null;
+$cliDbQueries = 0;
+$GLOBALS['DB'] = new class ($cliDbQueries) extends DBmysql {
+    public function __construct(private int &$queries)
+    {
+    }
+
+    public function request(array $criteria): object
+    {
+        $this->queries++;
+        return new class {
+            public function current(): ?array
+            {
+                return ['id' => 42, 'date_mod' => '2026-12-08 19:00:00'];
+            }
+        };
+    }
+};
+ConcurrencyGuard::onPreActorMutation($obsHot);
+ConcurrencyGuard::onPreUpdate($tProgHot);
+unset($GLOBALS['DB']);
+check($cliDbQueries === 0, 'CLI/cron runtime executes 0 baseline SQL queries');
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

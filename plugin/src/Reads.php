@@ -101,8 +101,9 @@ final class Reads
         $add('ITILSolution', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_itilsolutions', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others]] + $limit));
 
         // Documents are private only from GLPI 12 on.
+        $seePrivateDoc = Compat::documentSeePrivateRight();
         $docPrivate = $DB->fieldExists('glpi_documents_items', 'is_private')
-            ? $private(defined('Document_Item::SEEPRIVATE') && Session::haveRight('document', constant('Document_Item::SEEPRIVATE')))
+            ? $private($seePrivateDoc !== null && (bool) Session::haveRight('document', $seePrivateDoc))
             : [];
         $add('Document_Item', $DB->request(['SELECT' => ['documents_id'], 'FROM' => 'glpi_documents_items', 'WHERE' => $byItem + ['date_creation' => $after, 'users_id' => $others] + $docPrivate] + $limit), 'documents_id');
 

@@ -193,7 +193,7 @@ final class HealthValkey
             self::cookie($statuses),
             self::allowedOrigin($statuses),
             self::itemtypes($statuses),
-            self::keyspace($statuses[0]),
+            self::keyspace($statuses),
         ];
     }
 
@@ -305,24 +305,41 @@ final class HealthValkey
     }
 
     /**
-     * Instant revocation, as one instance's status reports it.
+     * Instant revocation across all reported instances (worst status wins).
      *
-     * @param array<string, mixed> $s
+     * @param non-empty-list<array<string, mixed>> $statuses
      * @return Check
      */
-    private static function keyspace(array $s): array
+    private static function keyspace(array $statuses): array
     {
         $label = __('Instant logout', 'realtime');
-        $config = (string) ($s['keyspace_config'] ?? '');
-        if (empty($s['keyspace_events'])) {
+        $missing = null;
+        $off = false;
+        $unknown = false;
+        foreach ($statuses as $s) {
+            if (empty($s['keyspace_events'])) {
+                $off = true;
+                continue;
+            }
+            $config = (string) ($s['keyspace_config'] ?? '');
+            if ($config === 'ok') {
+                continue;
+            }
+            if (str_starts_with($config, 'missing')) {
+                $missing ??= substr($config, 8);
+            } else {
+                $unknown = true;
+            }
+        }
+        if ($missing !== null) {
+            return Health::check('keyspace', $label, Health::WARNING, sprintf(__('Valkey\'s notify-keyspace-events is %s: logouts are only noticed within 15 s.', 'realtime'), $missing), __('Set "notify-keyspace-events Kgx" in valkey.conf (or CONFIG SET notify-keyspace-events Kgx) and restart Valkey.', 'realtime'));
+        }
+        if ($off) {
             return Health::check('keyspace', $label, Health::INFO, __('Off ([revocation] keyspace_events = false): a closed GLPI session is noticed within 15 s.', 'realtime'), __('For instant revocation: notify-keyspace-events Kgx in valkey.conf, and keyspace_events = true in config.toml.', 'realtime'));
         }
-        if ($config === 'ok') {
-            return Health::check('keyspace', $label, Health::OK, __('Keyspace notifications are on.', 'realtime'));
+        if ($unknown) {
+            return Health::check('keyspace', $label, Health::INFO, __('Cannot be verified: Valkey refuses CONFIG GET to the server (ACL). Make sure notify-keyspace-events contains K, g and x.', 'realtime'));
         }
-        if (str_starts_with($config, 'missing')) {
-            return Health::check('keyspace', $label, Health::WARNING, sprintf(__('Valkey\'s notify-keyspace-events is %s: logouts are only noticed within 15 s.', 'realtime'), substr($config, 8)), __('Set "notify-keyspace-events Kgx" in valkey.conf (or CONFIG SET notify-keyspace-events Kgx) and restart Valkey.', 'realtime'));
-        }
-        return Health::check('keyspace', $label, Health::INFO, __('Cannot be verified: Valkey refuses CONFIG GET to the server (ACL). Make sure notify-keyspace-events contains K, g and x.', 'realtime'));
+        return Health::check('keyspace', $label, Health::OK, __('Keyspace notifications are on.', 'realtime'));
     }
 }

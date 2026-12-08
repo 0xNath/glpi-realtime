@@ -25,7 +25,7 @@ msgstr ""
 msgid "%s (as %s): %s"
 msgstr ""
 
-#: src/ConcurrencyGuard.php:372
+#: src/ConcurrencyGuard.php:444
 #, php-format
 msgid "%s changed this item while you were editing it: your changes were not saved. Refresh the page and try again."
 msgstr ""
@@ -95,7 +95,7 @@ msgstr ""
 msgid "Build it (cd client && npm ci && npm run build) and run deploy/install.sh, or install a release archive."
 msgstr ""
 
-#: src/HealthValkey.php:326
+#: src/HealthValkey.php:341
 msgid "Cannot be verified: Valkey refuses CONFIG GET to the server (ACL). Make sure notify-keyspace-events contains K, g and x."
 msgstr ""
 
@@ -236,7 +236,7 @@ msgstr ""
 msgid "Follow and take over answer drafts in progress (requires Live timeline)."
 msgstr ""
 
-#: src/HealthValkey.php:318
+#: src/HealthValkey.php:338
 msgid "For instant revocation: notify-keyspace-events Kgx in valkey.conf, and keyspace_events = true in config.toml."
 msgstr ""
 
@@ -327,7 +327,7 @@ msgstr ""
 msgid "Key prefix: 1 to 32 letters, digits or _ : . -"
 msgstr ""
 
-#: src/HealthValkey.php:321
+#: src/HealthValkey.php:343
 msgid "Keyspace notifications are on."
 msgstr ""
 
@@ -432,7 +432,7 @@ msgstr ""
 msgid "OK"
 msgstr ""
 
-#: src/HealthValkey.php:318
+#: src/HealthValkey.php:338
 msgid "Off ([revocation] keyspace_events = false): a closed GLPI session is noticed within 15 s."
 msgstr ""
 
@@ -547,7 +547,7 @@ msgstr ""
 msgid "Set \"%s\" in Setup > General > General setup (\"URL of the application\")."
 msgstr ""
 
-#: src/HealthValkey.php:324
+#: src/HealthValkey.php:335
 msgid "Set \"notify-keyspace-events Kgx\" in valkey.conf (or CONFIG SET notify-keyspace-events Kgx) and restart Valkey."
 msgstr ""
 
@@ -795,7 +795,7 @@ msgstr ""
 msgid "Valkey's ACL must allow the plugin's user the keys and channels \"%s*\" (see deploy/examples/valkey.conf.example)."
 msgstr ""
 
-#: src/HealthValkey.php:324
+#: src/HealthValkey.php:335
 #, php-format
 msgid "Valkey's notify-keyspace-events is %s: logouts are only noticed within 15 s."
 msgstr ""

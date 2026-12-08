@@ -336,7 +336,7 @@ final class Events
         if ($anon !== null) {
             $by['anon'] = $anon;
         }
-        Valkey::run(function (Redis $r) use ($pending, $pushes, $by) {
+        $flushed = (bool) Valkey::run(function (Redis $r) use ($pending, $pushes, $by): bool {
             foreach ($pending as $room => $b) {
                 if ($b['regrant']) {
                     Grants::revokeAll($r, $room);
@@ -354,7 +354,11 @@ final class Events
                     $r->publish(Valkey::key('ev'), json_encode(['room' => $room, 'by' => $by, 'regrant' => true, 'sessions' => $chunk], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
                 }
             }
-        });
+            return true;
+        }, false);
+        if (!$flushed) {
+            RightsWatch::reset();
+        }
     }
 
     /**
