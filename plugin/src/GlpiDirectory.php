@@ -173,6 +173,15 @@ final class GlpiDirectory implements Directory
         return $this->centralUsers($entities_id);
     }
 
+    public function privateViewers(string $where, int $entities_id): array
+    {
+        return match ($where) {
+            'followup' => $this->centralUsers($entities_id, \ITILFollowup::$rightname, \ITILFollowup::SEEPRIVATE),
+            'task'     => $this->centralUsers($entities_id, \CommonITILTask::$rightname, \CommonITILTask::SEEPRIVATE),
+            default    => [],
+        };
+    }
+
     public function others(string $itemtype, int $entities_id): array
     {
         $right = self::RIGHTS[$itemtype] ?? null;
@@ -180,7 +189,8 @@ final class GlpiDirectory implements Directory
             return [];
         }
         $candidates = $this->centralUsers($entities_id, $right, \Ticket::STEAL);
-        return array_values(array_filter($candidates, static fn(int $uid) => (bool) InboxPreferences::get($uid)['notify_others']));
+        $prefs = InboxPreferences::getMany($candidates);
+        return array_values(array_filter($candidates, static fn(int $uid) => (bool) ($prefs[$uid]['notify_others'] ?? false)));
     }
 
     /** @return list<int> */

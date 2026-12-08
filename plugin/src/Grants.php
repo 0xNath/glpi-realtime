@@ -42,21 +42,27 @@ final class Grants
         if (in_array($item::class, ['Ticket', 'Change', 'Problem', 'ProjectTask'], true) && is_numeric($uid)) {
             // Each on its own, never breaking the form (tables missing: plugin not updated
             // yet), and said in the plugin's log.
-            try {
-                // What others added since the user's last visit (before the visit is recorded
-                // and the notifications are read: a first visit starts at the oldest unread).
-                echo Reads::onForm((int) $uid, $item::class, $item->getID());
-            } catch (\Throwable $e) {
-                \Toolbox::logInFile('realtime', 'unread markers skipped: ' . $e->getMessage() . "\n");
+            if (Settings::featureEnabled('timeline')) {
+                try {
+                    // What others added since the user's last visit (before the visit is recorded
+                    // and the notifications are read: a first visit starts at the oldest unread).
+                    echo Reads::onForm((int) $uid, $item::class, $item->getID());
+                } catch (\Throwable $e) {
+                    \Toolbox::logInFile('realtime', 'unread markers skipped: ' . $e->getMessage() . "\n");
+                }
             }
-            try {
-                InboxStore::markItemRead((int) $uid, $item::class, $item->getID());
-            } catch (\Throwable $e) {
-                \Toolbox::logInFile('realtime', 'notifications not marked read: ' . $e->getMessage() . "\n");
+            if (Settings::featureEnabled('bell')) {
+                try {
+                    InboxStore::markItemRead((int) $uid, $item::class, $item->getID());
+                } catch (\Throwable $e) {
+                    \Toolbox::logInFile('realtime', 'notifications not marked read: ' . $e->getMessage() . "\n");
+                }
             }
         }
         // Inside the fields form: GLPI refuses to save it if the item changed meanwhile.
-        echo ConcurrencyGuard::field($item);
+        if (Settings::featureEnabled('locks')) {
+            echo ConcurrencyGuard::field($item);
+        }
         if (self::write($item)) {
             // Rooms the client should join on this page.
             echo sprintf(
@@ -97,7 +103,7 @@ final class Grants
                 return false; // no live session token: nothing to grant
             }
             $mine = Valkey::key('gs:' . $hash); // rooms of this session (rights changes)
-            $r->multi(Redis::PIPELINE)
+            $res = $r->multi(Redis::PIPELINE)
                 ->del($key)
                 ->hMSet($key, $flags)
                 ->expire($key, $ttl)
@@ -106,7 +112,7 @@ final class Grants
                 ->sAdd($mine, $room)
                 ->expire($mine, $ttl)
                 ->exec();
-            return true;
+            return is_array($res) && !in_array(false, $res, true);
         }, false);
     }
 
@@ -155,18 +161,22 @@ final class Grants
 
         $keys = array_keys($parsed);
         // Already granted to this session (one EXISTS pipeline, zero SQL).
-        /** @var list<bool> $have */
-        $have = Valkey::run(static function (Redis $r) use ($hash, $keys): array {
+        // Returns null when Valkey is down so we skip all DB checks immediately (fail-open).
+        /** @var list<bool>|null $have */
+        $have = Valkey::run(static function (Redis $r) use ($hash, $keys): ?array {
             $pipe = $r->multi(Redis::PIPELINE);
             foreach ($keys as $room) {
                 $pipe->exists(Valkey::key('g:' . $hash . ':' . $room));
             }
             $res = $pipe->exec();
             if (!is_array($res)) {
-                return [];
+                return null;
             }
             return array_map(static fn(mixed $v): bool => is_int($v) ? $v > 0 : (bool) $v, $res);
-        }, []);
+        }, null);
+        if ($have === null) {
+            return [];
+        }
 
         $rooms = [];
         /** @var array<string, array{0: class-string<CommonDBTM>, 1: int}> $missing */
@@ -236,8 +246,8 @@ final class Grants
                 }
                 $pipe->expire($mine, $ttl);
             }
-            $pipe->exec();
-            return $canWrite;
+            $res = $pipe->exec();
+            return $canWrite && is_array($res) && !in_array(false, $res, true);
         }, false);
 
         if ($written) {

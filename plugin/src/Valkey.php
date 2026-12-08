@@ -60,14 +60,21 @@ final class Valkey
             $timeout = (float) Settings::get('valkey_timeout');
             $r = new Redis();
             [$host, $port] = self::target(Settings::get('valkey_socket'));
-            $r->pconnect($host, $port, $timeout, 'glpi-realtime');
+            if (!$r->pconnect($host, $port, $timeout, 'glpi-realtime')) {
+                throw new \RuntimeException('Valkey pconnect failed');
+            }
             $r->setOption(Redis::OPT_READ_TIMEOUT, $timeout);
             $password = Settings::valkeyPassword();
             if ($password !== '') {
                 $user = Settings::get('valkey_username');
-                $r->auth($user !== '' ? [$user, $password] : $password);
+                if (!$r->auth($user !== '' ? [$user, $password] : $password)) {
+                    throw new \RuntimeException('Valkey auth refused');
+                }
             }
-            $r->select((int) Settings::get('valkey_db'));
+            $db = (int) Settings::get('valkey_db');
+            if (!$r->select($db)) {
+                throw new \RuntimeException("Valkey SELECT $db refused");
+            }
             return self::$client = $r;
         } catch (Throwable $e) {
             self::fail($e);

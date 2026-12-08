@@ -355,7 +355,12 @@ final class Health
         if ($hash === null) {
             return self::check('session', $label, self::WARNING, __('No token was issued for your GLPI session (Valkey was probably unavailable when you logged in).', 'realtime'), __('Once the Valkey checks pass, log out and in again.', 'realtime'));
         }
-        if ((int) $r->exists(SessionToken::sessionKey($hash)) === 0) {
+        try {
+            $present = (int) $r->exists(SessionToken::sessionKey($hash));
+        } catch (\Throwable $e) {
+            return self::check('session', $label, self::WARNING, $e->getMessage());
+        }
+        if ($present === 0) {
             return self::check('session', $label, self::WARNING, __('Your token is not in Valkey any more (Valkey restarted, or another database/prefix).', 'realtime'), __('Reload the page: a new token is issued. If it keeps happening, check valkey_db and key_prefix.', 'realtime'));
         }
         return self::check('session', $label, self::OK);

@@ -101,6 +101,9 @@ final class InboxStore
         if ($cached !== null) {
             return $cached;
         }
+        // Snapshot the cache generation observed BEFORE querying the DB so a concurrent
+        // `invalidateAll()` during DB queries is never overwritten by stale results.
+        $genBeforeQuery = InboxCache::$lastGen;
 
         global $DB;
         $prefs = InboxPreferences::get($uid);
@@ -190,7 +193,29 @@ final class InboxStore
                 'roles'   => $roles,
             ];
         }
+        $requesterIds = [];
+        if ($full) {
+            foreach ($objects as $o) {
+                if (isset($o['requester_users']) && is_array($o['requester_users'])) {
+                    foreach ($o['requester_users'] as $rid) {
+                        $requesterIds[(int) $rid] = true;
+                    }
+                }
+            }
+        }
+        $allNames = self::names(array_keys($actors + $requesterIds));
+        $users = [];
+        foreach (array_keys($actors) as $aid) {
+            $users[$aid] = $allNames[$aid] ?? '';
+        }
         foreach ($objects as &$o) {
+            if ($full && in_array($o['type'], Inbox::ITIL, true)) {
+                $reqNames = [];
+                foreach ((array) ($o['requester_users'] ?? []) as $rid) {
+                    $reqNames[] = $allNames[(int) $rid] ?? '';
+                }
+                $o['requesters'] = $reqNames;
+            }
             unset(
                 $o['assigned_users'],
                 $o['assigned_groups'],
@@ -205,12 +230,12 @@ final class InboxStore
         $result = [
             'items'          => $items,
             'objects'        => $objects,
-            'users'          => self::names(array_keys($actors)),
+            'users'          => $users,
             'counts'         => InboxView::counts($items, $prefs),
             'preferences'    => $prefs,
             'can_see_others' => Session::haveRight('ticket', \Ticket::STEAL),
         ];
-        InboxCache::set($uid, $ctx, $result);
+        InboxCache::set($uid, $ctx, $result, $genBeforeQuery);
         return $result;
     }
 
@@ -275,10 +300,6 @@ final class InboxStore
                 $entityNames[$eid] ??= \Dropdown::getDropdownName('glpi_entities', $eid);
                 $o['entity'] = $entityNames[$eid];
                 $o['type_label'] = $item instanceof \Ticket ? \Ticket::getTicketTypeName((int) $f['type']) : $type::getTypeName(1);
-                $o['requesters'] = array_values(array_map(
-                    static fn(array $u) => getUserName((int) $u['users_id']),
-                    $item->getUsers(CommonITILActor::REQUESTER)
-                ));
             }
         }
         return $o;
@@ -331,11 +352,22 @@ final class InboxStore
      *
      * @return list<array{id: int, date_creation: string}>
      */
-    private static function unassigned(int $uid): array
+    private static function unassigned(int $uid, ?int $onlyId = null): array
     {
         global $DB;
         if (Session::getCurrentInterface() !== 'central' || !\Ticket::canView()) {
             return [];
+        }
+        $where = [
+            'glpi_tickets.is_deleted'    => 0,
+            'glpi_tickets.status'        => ['<', CommonITILObject::SOLVED],
+            'glpi_tickets.date_creation' => ['>', date('Y-m-d H:i:s', time() - self::NEW_DAYS * DAY_TIMESTAMP)],
+            'tu.id'                      => null,
+            'gt.id'                      => null,
+            'rti.id'                     => null,
+        ] + getEntitiesRestrictCriteria('glpi_tickets');
+        if ($onlyId !== null) {
+            $where['glpi_tickets.id'] = $onlyId;
         }
         $out = [];
         // LEFT JOIN anti-joins leverage covering indexes on glpi_tickets_users,
@@ -367,16 +399,9 @@ final class InboxStore
                     ],
                 ],
             ],
-            'WHERE'     => [
-                'glpi_tickets.is_deleted'    => 0,
-                'glpi_tickets.status'        => ['<', CommonITILObject::SOLVED],
-                'glpi_tickets.date_creation' => ['>', date('Y-m-d H:i:s', time() - self::NEW_DAYS * DAY_TIMESTAMP)],
-                'tu.id'                      => null,
-                'gt.id'                      => null,
-                'rti.id'                     => null,
-            ] + getEntitiesRestrictCriteria('glpi_tickets'),
+            'WHERE'     => $where,
             'ORDER'     => 'glpi_tickets.date_creation DESC',
-            'LIMIT'     => 50,
+            'LIMIT'     => $onlyId !== null ? 1 : 50,
         ]) as $row) {
             $out[] = ['id' => (int) $row['id'], 'date_creation' => (string) $row['date_creation']];
         }
@@ -384,7 +409,7 @@ final class InboxStore
     }
 
     /** @param list<int> $uids @return array<int, string> */
-    private static function names(array $uids): array
+    public static function names(array $uids): array
     {
         global $DB;
         $out = [];
@@ -397,6 +422,14 @@ final class InboxStore
             }
         }
         if ($positive === []) {
+            return $out;
+        }
+        // In self-service (helpdesk), delegate to GLPI's getUserName() so entity
+        // `anonymize_support_agents` settings are strictly respected (never leak real agent names).
+        if (Session::getCurrentInterface() === 'helpdesk') {
+            foreach ($positive as $u) {
+                $out[$u] = getUserName($u);
+            }
             return $out;
         }
         if (isset($DB)) {
@@ -455,7 +488,7 @@ final class InboxStore
      * Everything about one item read (opened, or clicked in the bell). An unassigned
      * ticket gets a "seen" row so that it leaves the New queue.
      */
-    public static function markItemRead(int $uid, string $type, int $id): void
+    public static function markItemRead(int $uid, string $type, int $id, bool $deferSync = false): void
     {
         global $DB;
         // What the user is reading now: shared with their team (SharedRead).
@@ -470,7 +503,9 @@ final class InboxStore
             ['users_id' => $uid, 'itemtype' => $type, 'items_id' => $id, 'is_read' => 0]
         );
         $changed = $res && Compat::affectedRows($DB) > 0;
-        if ($type === 'Ticket' && !$changed && self::isOffered($uid, $id)) {
+        $needsReadCheck = ($type === 'Ticket' && !$changed) || ($events !== [] && in_array($type, SharedRead::ITEMTYPES, true));
+        $canRead = $needsReadCheck && self::canReadItem($type, $id);
+        if ($type === 'Ticket' && !$changed && $canRead && self::isOffered($uid, $id)) {
             $now = date('Y-m-d H:i:s');
             $DB->insert(Inbox::TABLE, [
                 'users_id' => $uid, 'actor_users_id' => 0, 'itemtype' => 'Ticket', 'items_id' => $id,
@@ -479,22 +514,33 @@ final class InboxStore
             ]);
             $changed = $offered = true;
         }
-        if ($changed) {
+        if ($changed && !$deferSync) {
             InboxCache::invalidateUsers([$uid]);
             InboxBuffer::sync($uid);
         }
-        self::share($uid, $type, $id, $events, $offered);
+        if ($canRead) {
+            self::share($uid, $type, $id, $events, $offered);
+        }
+    }
+
+    private static function canReadItem(string $type, int $id): bool
+    {
+        if ($id <= 0 || !is_a($type, CommonDBTM::class, true)) {
+            return false;
+        }
+        $rc = new \ReflectionClass($type);
+        $ctor = $rc->getConstructor();
+        if (!$rc->isInstantiable() || ($ctor !== null && $ctor->getNumberOfRequiredParameters() > 0)) {
+            return false;
+        }
+        $item = new $type();
+        return $item->can($id, READ);
     }
 
     /** Whether the ticket is currently in the user's New queue (unassigned, unseen). */
     private static function isOffered(int $uid, int $id): bool
     {
-        foreach (self::unassigned($uid) as $t) {
-            if ($t['id'] === $id) {
-                return true;
-            }
-        }
-        return false;
+        return self::unassigned($uid, $id) !== [];
     }
 
     /** Marks every unread item of a tab as read. */
@@ -507,8 +553,13 @@ final class InboxStore
                 continue;
             }
             $done[$i['key']] = true;
-            [$type, $id] = explode(':', $i['key']);
-            self::markItemRead($uid, $type, (int) $id);
+            $pos = strrpos($i['key'], ':');
+            if ($pos === false) {
+                continue;
+            }
+            $type = substr($i['key'], 0, $pos);
+            $id = (int) substr($i['key'], $pos + 1);
+            self::markItemRead($uid, $type, $id, deferSync: true);
         }
         InboxCache::invalidateUsers([$uid]);
         InboxBuffer::sync($uid);

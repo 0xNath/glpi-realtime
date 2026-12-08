@@ -35,7 +35,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             InboxStore::markRead($uid, (int) ($in['id'] ?? 0), $action === 'read');
             break;
         case 'read_item':
-            if (preg_match('/^([A-Za-z_]+):([1-9][0-9]*)$/', (string) ($in['item'] ?? ''), $m)) {
+            if (preg_match('/^([A-Za-z0-9_\\\\]+):([1-9][0-9]*)$/', (string) ($in['item'] ?? ''), $m)) {
                 InboxStore::markItemRead($uid, $m[1], (int) $m[2]);
             }
             break;

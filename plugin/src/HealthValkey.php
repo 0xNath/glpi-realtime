@@ -40,7 +40,9 @@ final class HealthValkey
                         return [null, Health::check('valkey', $label, Health::ERROR, sprintf(__('No socket at %s.', 'realtime'), $target), __('Check that Valkey runs and that its "unixsocket" (valkey.conf) is the plugin setting valkey_socket (bin/console config:set --context=plugin:realtime valkey_socket ...).', 'realtime'))];
                     }
                 }
-                $r->connect($host, $port, 1.0);
+                if (!$r->connect($host, $port, 1.0)) {
+                    throw new \RuntimeException('Connection refused');
+                }
             }
             $password = Settings::valkeyPassword();
             if ($password !== '') {
@@ -49,8 +51,13 @@ final class HealthValkey
                     return [null, Health::check('valkey', $label, Health::ERROR, __('Valkey refused the user name or password.', 'realtime'), __('Check valkey_username and valkey_password (bin/console config:set --context=plugin:realtime valkey_password ...) against the ACL user of valkey.conf.', 'realtime'))];
                 }
             }
-            $r->ping();
-            $r->select((int) Settings::get('valkey_db'));
+            if ($r->ping() === false) {
+                throw new \RuntimeException('PING failed');
+            }
+            $db = (int) Settings::get('valkey_db');
+            if (!$r->select($db)) {
+                throw new \RuntimeException("SELECT $db refused");
+            }
         } catch (Throwable $e) {
             $msg = $e->getMessage();
             $fix = match (true) {
@@ -109,13 +116,18 @@ final class HealthValkey
         $key = Valkey::key('check:' . bin2hex(random_bytes(6)));
         try {
             foreach ([
-                'HSET'    => fn() => $r->hSet($key, 'probe', '1'),
-                'EXPIRE'  => fn() => $r->expire($key, 60),
-                'HGETALL' => fn() => $r->hGetAll($key),
-                'HDEL'    => fn() => $r->hDel($key, 'probe'),
-                'SADD'    => fn() => $r->sAdd($key . ':s', 'x'),
-                'PUBLISH' => fn() => $r->publish(Valkey::key('check'), '{}'),
-                'DEL'     => fn() => $r->del($key, $key . ':s'),
+                'HSET'     => fn() => $r->hSet($key, 'probe', '1'),
+                'HMSET'    => fn() => $r->hMSet($key, ['probe' => '1']),
+                'EXPIRE'   => fn() => $r->expire($key, 60),
+                'EXISTS'   => fn() => $r->exists($key),
+                'TTL'      => fn() => $r->ttl($key),
+                'HGETALL'  => fn() => $r->hGetAll($key),
+                'HDEL'     => fn() => $r->hDel($key, 'probe'),
+                'SADD'     => fn() => $r->sAdd($key . ':s', 'x'),
+                'SMEMBERS' => fn() => $r->sMembers($key . ':s'),
+                'SREM'     => fn() => $r->sRem($key . ':s', 'x'),
+                'PUBLISH'  => fn() => $r->publish(Valkey::key('check'), '{}'),
+                'DEL'      => fn() => $r->del($key, $key . ':s'),
             ] as $cmd => $call) {
                 if ($call() === false) {
                     throw new \RuntimeException("$cmd: " . ($r->getLastError() ?? 'refused'));

@@ -30,15 +30,20 @@ final class InboxAlerts
             $event = $ttr <= $now ? Inbox::TTR_LATE : Inbox::TTR_SOON;
             $detail = ['ttr' => $ttr];
             $done = array_flip(Inbox::dir()->notified('Ticket', $id, $event, (string) json_encode($detail)));
-            foreach (Inbox::dir()->actors('Ticket', $id) as $uid => $a) {
-                if (!in_array(CommonITILActor::ASSIGN, $a['types'], true) || isset($done[$uid])) {
-                    continue;
+            $actors = Inbox::dir()->actors('Ticket', $id);
+            $assignUids = [];
+            foreach ($actors as $uid => $a) {
+                if (in_array(CommonITILActor::ASSIGN, $a['types'], true) && !isset($done[$uid])) {
+                    $assignUids[] = $uid;
                 }
-                $minutes = (int) InboxPreferences::get($uid)['sla_alert'];
+            }
+            $prefs = $assignUids !== [] ? InboxPreferences::getMany($assignUids) : [];
+            foreach ($assignUids as $uid) {
+                $minutes = (int) ($prefs[$uid]['sla_alert'] ?? 0);
                 if ($minutes <= 0 || ($event === Inbox::TTR_SOON && $ttr - $now > $minutes * 60)) {
                     continue;
                 }
-                InboxBuffer::add($uid, 'Ticket', $id, $event, $a['channel'], $detail, [], system: true);
+                InboxBuffer::add($uid, 'Ticket', $id, $event, $actors[$uid]['channel'], $detail, [], system: true);
                 $added++;
             }
         }

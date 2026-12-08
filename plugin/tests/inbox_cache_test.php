@@ -76,6 +76,28 @@ InboxCache::set(7, $ctxBase, $payload);
 InboxCache::invalidateAll();
 check(InboxCache::get(7, $ctxBase) === null && InboxCache::get(8, $ctxBase) === null, 'global invalidation clears all users');
 
+// 4b. Writing another context after invalidateAll() must NEVER resurrect a pre-invalidation context.
+InboxCache::set(7, $ctxBase, $payload);
+InboxCache::invalidateAll();
+$freshFull = ['items' => [], 'objects' => [], 'users' => [], 'counts' => ['all' => 0], 'preferences' => [], 'can_see_others' => true];
+InboxCache::set(7, $ctxFull, $freshFull);
+check(InboxCache::get(7, $ctxFull) === $freshFull, 'newly written ctxFull hits');
+check(InboxCache::get(7, $ctxBase) === null, 'pre-invalidation ctxBase is NOT resurrected when ctxFull is written');
+
+// 4c. Concurrent invalidateAll() between get() and set($expectedGen) never caches stale DB output.
+check(InboxCache::get(7, $ctxBase) === null, 'miss observes pre-query generation');
+$genBeforeDb = InboxCache::$lastGen;
+InboxCache::invalidateAll();
+InboxCache::set(7, $ctxBase, $payload, $genBeforeDb);
+check(InboxCache::get(7, $ctxBase) === null, 'stale DB result stamped with pre-invalidation gen is ignored');
+
+// 4d. Entity transfer invalidates all cached inboxes on flush (old-entity technicians lose cached titles).
+InboxCache::set(7, $ctxBase, $payload);
+InboxCache::set(8, $ctxBase, $payload);
+Events::onUpdate(new Ticket(['id' => 5, 'entities_id' => 2], ['entities_id']));
+InboxBuffer::flush();
+check(InboxCache::get(7, $ctxBase) === null && InboxCache::get(8, $ctxBase) === null, 'entity transfer invalidates all user inbox caches');
+
 // 5. RightsWatch::flush invalidates regranted and revoked users.
 InboxCache::set(7, $ctxBase, $payload);
 InboxCache::set(8, $ctxBase, $payload);

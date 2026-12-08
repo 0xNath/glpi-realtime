@@ -67,8 +67,8 @@ final class Anchors
         ]);
         return Valkey::run(function (Redis $r) use ($feature, $report) {
             $key = Valkey::key('anchors');
-            $r->multi(Redis::PIPELINE)->hSet($key, $feature, $report)->expire($key, self::TTL)->exec();
-            return true;
+            $res = $r->multi(Redis::PIPELINE)->hSet($key, $feature, $report)->expire($key, self::TTL)->exec();
+            return is_array($res) && !in_array(false, $res, true);
         }, false);
     }
 

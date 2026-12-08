@@ -10,6 +10,7 @@
 
 use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\GlpiDirectory;
+use GlpiPlugin\Realtime\InboxCache;
 
 Session::checkLoginUser();
 Session::checkCentralAccess();
@@ -49,4 +50,8 @@ if ($link->find([$fk => $id, 'users_id' => $uid, 'type' => CommonITILActor::ASSI
     return;
 }
 $ok = (bool) $link->add([$fk => $id, 'users_id' => $uid, 'type' => CommonITILActor::ASSIGN, 'use_notification' => 1]);
+if ($ok) {
+    // Assigning removes the ticket from "New" for all technicians and updates the caller's "Mine" queue.
+    InboxCache::invalidateAll();
+}
 $reply($ok, $ok ? __('Item successfully updated') : __('Error'), $ok ? 200 : 500);

@@ -30,6 +30,8 @@ final class RightsWatch
     private static array $regrant = [];
     /** @var array<int, true> users whose sessions must go */
     private static array $revoke = [];
+    /** @var array<int, list<int>> per-request memoization of profile -> user IDs */
+    private static array $profileUsers = [];
 
     /** @internal tests: profile id => users having it */
     public static ?\Closure $usersOfProfile = null;
@@ -80,8 +82,11 @@ final class RightsWatch
         if ($profiles_id <= 0) {
             return [];
         }
+        if (isset(self::$profileUsers[$profiles_id])) {
+            return self::$profileUsers[$profiles_id];
+        }
         if (self::$usersOfProfile !== null) {
-            return (self::$usersOfProfile)($profiles_id);
+            return self::$profileUsers[$profiles_id] = (self::$usersOfProfile)($profiles_id);
         }
         global $DB;
         $out = [];
@@ -93,7 +98,7 @@ final class RightsWatch
         ]) as $row) {
             $out[] = (int) $row['users_id'];
         }
-        return $out;
+        return self::$profileUsers[$profiles_id] = $out;
     }
 
     /**
@@ -107,26 +112,51 @@ final class RightsWatch
         $regrant = array_keys(self::$regrant);
         $revoke = array_keys(self::$revoke);
         self::$regrant = self::$revoke = [];
+        self::$profileUsers = [];
+
+        // Batch-fetch all session hashes per affected user via pipelined SMEMBERS.
+        $allUids = array_values(array_unique([...$revoke, ...$regrant]));
+        $sessionsByUid = [];
+        foreach (array_chunk($allUids, 100) as $chunk) {
+            $pipe = $r->multi(Redis::PIPELINE);
+            foreach ($chunk as $uid) {
+                $pipe->sMembers(Valkey::key('us:' . $uid));
+            }
+            $res = $pipe->exec();
+            if (is_array($res)) {
+                foreach ($chunk as $i => $uid) {
+                    $members = $res[$i] ?? [];
+                    $sessionsByUid[$uid] = is_array($members) ? $members : [];
+                }
+            }
+        }
 
         foreach ($revoke as $uid) {
             $index = Valkey::key('us:' . $uid);
-            $hashes = $r->sMembers($index) ?: [];
+            $hashes = $sessionsByUid[$uid] ?? [];
+            $toDel = [$index];
             foreach ($hashes as $h) {
-                $r->del(SessionToken::sessionKey($h), Valkey::key('gs:' . $h));
+                if (is_string($h) && $h !== '') {
+                    $toDel[] = SessionToken::sessionKey($h);
+                    $toDel[] = Valkey::key('gs:' . $h);
+                }
             }
-            $r->del($index);
+            $r->del($toDel);
         }
 
         $rooms = [];
         foreach ($regrant as $uid) {
-            foreach ($r->sMembers(Valkey::key('us:' . $uid)) ?: [] as $h) {
+            foreach ($sessionsByUid[$uid] ?? [] as $h) {
+                if (!is_string($h) || $h === '') {
+                    continue;
+                }
                 foreach (Grants::revokeSession($r, $h) as $room) {
                     $rooms[$room][] = $h;
                 }
             }
         }
-        if ($revoke !== [] || $regrant !== []) {
-            InboxCache::invalidateUsers([...$revoke, ...$regrant], $r);
+        if ($allUids !== []) {
+            InboxCache::invalidateUsers($allUids, $r);
         }
         return $rooms;
     }
@@ -142,5 +172,6 @@ final class RightsWatch
     {
         self::$regrant = [];
         self::$revoke = [];
+        self::$profileUsers = [];
     }
 }

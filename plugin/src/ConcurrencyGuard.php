@@ -68,14 +68,19 @@ final class ConcurrencyGuard
         if ($item->isNewItem() || !in_array($item::class, Settings::enabledItemtypes(), true) || !array_key_exists('date_mod', $item->fields)) {
             return '';
         }
-        $fields = self::canonicalFields($item);
-        return sprintf(
-            '<input type="hidden" name="%s" value="%s" /><input type="hidden" name="%s" value="%s" />',
-            self::FIELD,
-            htmlescape((string) ($fields['date_mod'] ?? '')),
-            self::STATE_FIELD,
-            htmlescape(self::fingerprint($item, $fields))
-        );
+        try {
+            $fields = self::canonicalFields($item);
+            return sprintf(
+                '<input type="hidden" name="%s" value="%s" /><input type="hidden" name="%s" value="%s" />',
+                self::FIELD,
+                htmlescape((string) ($fields['date_mod'] ?? '')),
+                self::STATE_FIELD,
+                htmlescape(self::fingerprint($item, $fields))
+            );
+        } catch (\Throwable $e) {
+            \Toolbox::logInFile('realtime', 'concurrency guard skipped on form: ' . $e->getMessage() . "\n");
+            return '';
+        }
     }
 
     /**
@@ -180,7 +185,12 @@ final class ConcurrencyGuard
         if ($seen === '' || $current === '' || $seen === $current) {
             return;
         }
-        if ($seenState !== '' && hash_equals(self::fingerprint($item), $seenState)) {
+        try {
+            if ($seenState !== '' && hash_equals(self::fingerprint($item), $seenState)) {
+                return;
+            }
+        } catch (\Throwable $e) {
+            \Toolbox::logInFile('realtime', 'concurrency guard skipped on update: ' . $e->getMessage() . "\n");
             return;
         }
         $by = (int) ($item->fields['users_id_lastupdater'] ?? 0);

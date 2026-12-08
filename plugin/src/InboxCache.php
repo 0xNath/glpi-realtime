@@ -33,6 +33,9 @@ final class InboxCache
     /** Outcome of the most recent `get()` call in this request: `hit`, `miss`, or `bypass`. */
     public static string $lastOutcome = 'bypass';
 
+    /** Global generation observed by the most recent `get()` call (null when Valkey was skipped). */
+    public static ?string $lastGen = null;
+
     /**
      * Context fingerprint scoping the cached payload to the caller's active GLPI session
      * (interface, profile, active entities, groups, language, STEAL right, query flags).
@@ -73,42 +76,49 @@ final class InboxCache
     public static function get(int $uid, string $ctx): ?array
     {
         self::$lastOutcome = 'bypass';
+        self::$lastGen = null;
         if ($uid <= 0) {
             return null;
         }
-        $checked = false;
-        $raw = Valkey::run(static function (Redis $r) use ($uid, $ctx, &$checked): ?string {
-            $checked = true;
+        /** @var array{gen: string, raw: ?string}|null $fetched */
+        $fetched = Valkey::run(static function (Redis $r) use ($uid, $ctx): ?array {
             $res = $r->multi(Redis::PIPELINE)
                 ->hGetAll(Valkey::key(self::GEN_SUFFIX))
                 ->hGetAll(Valkey::key(self::USER_PREFIX . $uid))
                 ->exec();
-            if (!is_array($res) || count($res) < 2 || !is_array($res[1])) {
+            if (!is_array($res) || count($res) < 2 || !is_array($res[0]) || !is_array($res[1])) {
                 return null;
             }
-            $genMap = is_array($res[0]) ? $res[0] : [];
+            $genMap = $res[0];
             $userMap = $res[1];
             $expectedGen = is_string($genMap['v'] ?? null) ? $genMap['v'] : '0';
-            if (($userMap['gen'] ?? '') !== $expectedGen) {
-                return null;
-            }
             $payload = $userMap[$ctx] ?? null;
-            return is_string($payload) ? $payload : null;
-        });
-        if (!$checked) {
+            return [
+                'gen' => $expectedGen,
+                'raw' => is_string($payload) ? $payload : null,
+            ];
+        }, null);
+        if ($fetched === null) {
             return null;
         }
+        $observedGen = $fetched['gen'];
+        $raw = $fetched['raw'];
+        self::$lastGen = $observedGen;
         if (!is_string($raw) || $raw === '') {
             self::$lastOutcome = 'miss';
             return null;
         }
-        $decoded = json_decode($raw, true);
-        if (!is_array($decoded)) {
+        $envelope = json_decode($raw, true);
+        if (
+            !is_array($envelope)
+            || ($envelope['g'] ?? null) !== $observedGen
+            || !is_array($envelope['d'] ?? null)
+        ) {
             self::$lastOutcome = 'miss';
             return null;
         }
         $out = [];
-        foreach ($decoded as $k => $v) {
+        foreach ($envelope['d'] as $k => $v) {
             if (is_string($k)) {
                 $out[$k] = $v;
             }
@@ -119,24 +129,29 @@ final class InboxCache
 
     /**
      * Stores the `InboxStore::list()` array for `$uid` and `$ctx` with a bounded TTL.
+     * Each context field embeds the generation observed BEFORE querying the DB so neither
+     * concurrent invalidations nor writing a sibling context can resurrect stale entries.
      *
      * @param array<string, mixed> $list
      */
-    public static function set(int $uid, string $ctx, array $list): void
+    public static function set(int $uid, string $ctx, array $list, ?string $expectedGen = null): void
     {
         if ($uid <= 0) {
             return;
         }
-        $json = json_encode($list);
-        if (!is_string($json)) {
-            return;
-        }
-        Valkey::run(static function (Redis $r) use ($uid, $ctx, $json): void {
-            $genMap = $r->hGetAll(Valkey::key(self::GEN_SUFFIX));
-            $gen = is_array($genMap) && is_string($genMap['v'] ?? null) ? $genMap['v'] : '0';
+        Valkey::run(static function (Redis $r) use ($uid, $ctx, $list, $expectedGen): void {
+            $gen = $expectedGen;
+            if ($gen === null) {
+                $genMap = $r->hGetAll(Valkey::key(self::GEN_SUFFIX));
+                $gen = is_array($genMap) && is_string($genMap['v'] ?? null) ? $genMap['v'] : '0';
+            }
+            $json = json_encode(['g' => $gen, 'd' => $list]);
+            if (!is_string($json)) {
+                return;
+            }
             $key = Valkey::key(self::USER_PREFIX . $uid);
             $r->multi(Redis::PIPELINE)
-                ->hMSet($key, ['gen' => $gen, $ctx => $json])
+                ->hSet($key, $ctx, $json)
                 ->expire($key, self::TTL)
                 ->exec();
         });
@@ -179,5 +194,6 @@ final class InboxCache
     public static function reset(): void
     {
         self::$lastOutcome = 'bypass';
+        self::$lastGen = null;
     }
 }

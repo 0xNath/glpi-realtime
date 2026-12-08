@@ -428,6 +428,14 @@ final class FakeDirectory implements Directory
         return $this->technicians[$entities_id] ?? [];
     }
 
+    /** @var array<string, list<int>> */
+    public array $privateViewers = [];
+
+    public function privateViewers(string $where, int $entities_id): array
+    {
+        return $this->privateViewers["$where:$entities_id"] ?? ($this->technicians[$entities_id] ?? []);
+    }
+
     public function others(string $itemtype, int $entities_id): array
     {
         return $this->others[$entities_id] ?? [];
