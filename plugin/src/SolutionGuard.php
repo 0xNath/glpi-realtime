@@ -12,8 +12,9 @@ use Session;
 
 /**
  * One solution at a time, enforced by GLPI (not only by the browsers' lock):
- * `pre_item_add` on ITILSolution refuses a solution when the item already has one that
- * is not refused (pending or accepted).
+ * `pre_item_add` on ITILSolution refuses a solution when the item already has one awaiting
+ * validation, or is still solved/closed with a non-refused solution (reopened items keep
+ * historical accepted solutions and can be solved again).
  *
  * Two people saving at the same moment would both pass that check: additions on the
  * same item are serialized with a MariaDB named lock (GET_LOCK), held from the check to
@@ -111,10 +112,37 @@ final class SolutionGuard
         return 'glpi_rt_solution_' . preg_replace('/\W/', '', $type) . '_' . $id;
     }
 
+    /** @param class-string<CommonITILObject> $type */
     private static function existing(string $type, int $id): int
     {
         if (self::$counter !== null) {
             return (self::$counter)($type, $id);
+        }
+        // Always block if a solution is currently awaiting requester validation.
+        $waiting = countElementsInTable('glpi_itilsolutions', [
+            'itemtype' => $type,
+            'items_id' => $id,
+            'status'   => CommonITILValidation::WAITING,
+        ]);
+        if ($waiting > 0) {
+            return $waiting;
+        }
+        // Reopened items keep historical ACCEPTED solutions in glpi_itilsolutions; only block
+        // duplicate solutions while the parent item is still in a solved or closed status
+        // (covers Change/Problem and autoclose_delay=0 tickets where solutions start ACCEPTED).
+        $rc = new \ReflectionClass($type);
+        $ctor = $rc->getConstructor();
+        if (!$rc->isInstantiable() || ($ctor !== null && $ctor->getNumberOfRequiredParameters() > 0)) {
+            return 0;
+        }
+        $parent = new $type();
+        if (!$parent->getFromDB($id)) {
+            return 0;
+        }
+        $status = (int) ($parent->fields['status'] ?? 0);
+        $done = array_map('intval', [...$parent::getSolvedStatusArray(), ...$parent::getClosedStatusArray()]);
+        if (!in_array($status, $done, true)) {
+            return 0;
         }
         return countElementsInTable('glpi_itilsolutions', [
             'itemtype' => $type,

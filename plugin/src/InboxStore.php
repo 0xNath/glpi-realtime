@@ -39,6 +39,9 @@ final class InboxStore
     {
         global $DB;
         foreach ($cleanups as $item => $uids) {
+            if (is_array($uids) && $uids === []) {
+                continue;
+            }
             [$type, $id] = explode(':', $item);
             $where = ['itemtype' => $type, 'items_id' => (int) $id];
             if (is_array($uids)) {
@@ -48,35 +51,100 @@ final class InboxStore
         }
         $now = date('Y-m-d H:i:s');
         $actor = self::actor();
+
+        // Pre-fetch existing unread rows grouped by (itemtype, items_id, family) in chunks of
+        // 200 users instead of running one SELECT per recipient row.
+        /** @var array<string, array{itemtype: string, items_id: int, family: list<string>, uids: array<int, true>}> $batches */
+        $batches = [];
+        foreach ($rows as $r) {
+            $family = InboxMerge::family((string) $r['event']);
+            if ($family === []) {
+                continue;
+            }
+            $type = (string) $r['itemtype'];
+            $itemId = (int) $r['items_id'];
+            $uid = (int) $r['users_id'];
+            $batchKey = $type . '|' . $itemId . '|' . implode(',', $family);
+            if (!isset($batches[$batchKey])) {
+                $batches[$batchKey] = ['itemtype' => $type, 'items_id' => $itemId, 'family' => $family, 'uids' => []];
+            }
+            $batches[$batchKey]['uids'][$uid] = true;
+        }
+        /** @var array<string, array{id: int, event: string, channel: string, detail: string, actor_users_id: int}> $existing */
+        $existing = [];
+        foreach ($batches as $batchKey => $batch) {
+            foreach (array_chunk(array_keys($batch['uids']), 200) as $uidChunk) {
+                foreach ($DB->request([
+                    'SELECT' => ['id', 'users_id', 'event', 'channel', 'detail', 'actor_users_id'],
+                    'FROM'   => Inbox::TABLE,
+                    'WHERE'  => [
+                        'itemtype' => $batch['itemtype'],
+                        'items_id' => $batch['items_id'],
+                        'users_id' => $uidChunk,
+                        'is_read'  => 0,
+                        'event'    => $batch['family'],
+                    ],
+                    'ORDER'  => ['id DESC'],
+                ]) as $row) {
+                    $lk = ((int) $row['users_id']) . '|' . $batchKey;
+                    if (!isset($existing[$lk])) {
+                        $existing[$lk] = [
+                            'id'             => (int) $row['id'],
+                            'event'          => (string) $row['event'],
+                            'channel'        => (string) $row['channel'],
+                            'detail'         => (string) $row['detail'],
+                            'actor_users_id' => (int) $row['actor_users_id'],
+                        ];
+                    }
+                }
+            }
+        }
+
         $cancelled = [];
         foreach ($rows as $i => $r) {
             $family = InboxMerge::family((string) $r['event']);
-            $old = $family === [] ? null : $DB->request([
-                'SELECT' => ['id', 'event', 'channel', 'detail', 'actor_users_id'],
-                'FROM'   => Inbox::TABLE,
-                'WHERE'  => [
-                    'users_id' => $r['users_id'], 'itemtype' => $r['itemtype'], 'items_id' => $r['items_id'],
-                    'is_read'  => 0, 'event' => $family,
-                ],
-                'ORDER'  => ['id DESC'],
-                'LIMIT'  => 1,
-            ])->current();
-            $decision = $old ? InboxMerge::merge(
-                ['event' => (string) $old['event'], 'channel' => (string) $old['channel'], 'detail' => (string) $old['detail'], 'actor_users_id' => (int) $old['actor_users_id']],
-                ['event' => (string) $r['event'], 'channel' => (string) $r['channel'], 'detail' => (string) $r['detail'], 'actor_users_id' => (int) ($r['actor_users_id'] ?? $actor)],
-            ) : ['insert'];
-            if ($decision[0] === 'update') {
-                $DB->update(Inbox::TABLE, $decision[1] + ['date_creation' => $now, 'date_mod' => $now], ['id' => (int) $old['id']]);
-            } elseif ($decision[0] === 'delete') {
-                $DB->delete(Inbox::TABLE, ['id' => (int) $old['id']]);
+            $lk = $family === [] ? '' : ((int) $r['users_id']) . '|' . ((string) $r['itemtype']) . '|' . ((int) $r['items_id']) . '|' . implode(',', $family);
+            $old = $lk === '' ? null : ($existing[$lk] ?? null);
+            $new = [
+                'event'          => (string) $r['event'],
+                'channel'        => (string) $r['channel'],
+                'detail'         => (string) $r['detail'],
+                'actor_users_id' => (int) ($r['actor_users_id'] ?? $actor),
+            ];
+            $decision = $old !== null ? InboxMerge::merge($old, $new) : ['insert'];
+            if ($decision[0] === 'update' && $old !== null) {
+                $DB->update(Inbox::TABLE, $decision[1] + ['date_creation' => $now, 'date_mod' => $now], ['id' => $old['id']]);
+                $existing[$lk] = [
+                    'id'             => $old['id'],
+                    'event'          => (string) $decision[1]['event'],
+                    'channel'        => (string) $decision[1]['channel'],
+                    'detail'         => (string) $decision[1]['detail'],
+                    'actor_users_id' => (int) $decision[1]['actor_users_id'],
+                ];
+            } elseif ($decision[0] === 'delete' && $old !== null) {
+                $DB->delete(Inbox::TABLE, ['id' => $old['id']]);
+                unset($existing[$lk]);
                 $cancelled[] = $i;
             } else {
-                $DB->insert(Inbox::TABLE, $r + [
+                $inserted = $r + [
                     'actor_users_id' => $actor,
                     'is_read'        => 0,
                     'date_creation'  => $now,
                     'date_mod'       => $now,
-                ]);
+                ];
+                $ok = $DB->insert(Inbox::TABLE, $inserted);
+                if ($ok && $lk !== '') {
+                    $newId = (int) $DB->insertId();
+                    if ($newId > 0) {
+                        $existing[$lk] = [
+                            'id'             => $newId,
+                            'event'          => (string) $inserted['event'],
+                            'channel'        => (string) $inserted['channel'],
+                            'detail'         => (string) $inserted['detail'],
+                            'actor_users_id' => (int) $inserted['actor_users_id'],
+                        ];
+                    }
+                }
             }
         }
         return $cancelled;
@@ -564,13 +632,15 @@ final class InboxStore
      * Shared reading (SharedRead); never breaks reading one's own notifications.
      *
      * @param list<string> $events
+     * @return list<int>
      */
-    private static function share(int $uid, string $type, int $id, array $events, bool $offered = false): void
+    private static function share(int $uid, string $type, int $id, array $events, bool $offered = false, bool $deferCache = false): array
     {
         try {
-            SharedRead::propagate($uid, $type, $id, $events, $offered);
+            return SharedRead::propagate($uid, $type, $id, $events, $offered, $deferCache);
         } catch (\Throwable $e) {
             \Toolbox::logInFile('realtime', 'shared reading skipped: ' . $e->getMessage() . "\n");
+            return [];
         }
     }
 
@@ -579,6 +649,12 @@ final class InboxStore
      * ticket gets a "seen" row so that it leaves the New queue.
      */
     public static function markItemRead(int $uid, string $type, int $id, bool $deferSync = false, bool $allowShare = true): void
+    {
+        self::markItemReadInternal($uid, $type, $id, $deferSync, $allowShare, deferCache: false);
+    }
+
+    /** @return list<int> teammate user IDs touched by shared reading (for coalesced cache invalidation) */
+    private static function markItemReadInternal(int $uid, string $type, int $id, bool $deferSync = false, bool $allowShare = true, bool $deferCache = false): array
     {
         global $DB;
         // What the user is reading now: shared with their team (SharedRead).
@@ -607,8 +683,9 @@ final class InboxStore
             InboxBuffer::sync($uid);
         }
         if ($allowShare) {
-            self::share($uid, $type, $id, $events, $offered);
+            return self::share($uid, $type, $id, $events, $offered, $deferCache);
         }
+        return [];
     }
 
     /** Whether the current session may READ this GLPI item (guards untrusted AJAX calls). */
@@ -637,21 +714,28 @@ final class InboxStore
     {
         $list = self::list($uid);
         $done = [];
-        foreach ($list['items'] as $i) {
-            if ($i['is_read'] || !InboxView::inTab($i['queue'], $tab, $i['roles'] ?? []) || isset($done[$i['key']])) {
-                continue;
+        /** @var array<int, true> $invalidate */
+        $invalidate = [$uid => true];
+        try {
+            foreach ($list['items'] as $i) {
+                if ($i['is_read'] || !InboxView::inTab($i['queue'], $tab, $i['roles'] ?? []) || isset($done[$i['key']])) {
+                    continue;
+                }
+                $done[$i['key']] = true;
+                $pos = strrpos($i['key'], ':');
+                if ($pos === false) {
+                    continue;
+                }
+                $type = substr($i['key'], 0, $pos);
+                $id = (int) substr($i['key'], $pos + 1);
+                foreach (self::markItemReadInternal($uid, $type, $id, deferSync: true, deferCache: true) as $sharedUid) {
+                    $invalidate[$sharedUid] = true;
+                }
             }
-            $done[$i['key']] = true;
-            $pos = strrpos($i['key'], ':');
-            if ($pos === false) {
-                continue;
-            }
-            $type = substr($i['key'], 0, $pos);
-            $id = (int) substr($i['key'], $pos + 1);
-            self::markItemRead($uid, $type, $id, deferSync: true);
+        } finally {
+            InboxCache::invalidateUsers(array_keys($invalidate));
+            InboxBuffer::sync($uid);
         }
-        InboxCache::invalidateUsers([$uid]);
-        InboxBuffer::sync($uid);
     }
 
     /** Read notifications older than $days, and those of inactive or deleted users. */

@@ -181,11 +181,14 @@ check($rows(fn() => InboxAlerts::validationReminders($now)) === [], 'no interval
 $dir->validations = [];
 $dir->notifiedRows = [];
 
-// --- Batched notifiedBatch() lookup (zero N+1 queries) -----------------------------------------
+// --- Batched notifiedBatch() & actorsBatch() lookups (zero N+1 queries) ------------------------
 $dir->due = [1 => $now + 45 * 60, 3 => $now - 600];
 $dir->notifiedBatchCalls = 0;
+$dir->actorsCalls = 0;
+$dir->actorsBatchCalls = 0;
 $run();
 check($dir->notifiedBatchCalls === 1, 'slaAlerts batches notified lookup in a single call (' . $dir->notifiedBatchCalls . ')');
+check($dir->actorsBatchCalls === 1 && $dir->actorsCalls === 0, 'slaAlerts batches actor lookup via actorsBatch() (batch=' . $dir->actorsBatchCalls . ', single=' . $dir->actorsCalls . ')');
 $dir->due = [];
 
 $dir->recalls = [
@@ -200,10 +203,13 @@ $dir->recalls = [];
 $dir->validations = [
     ['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 1, 'submitted' => $now - 3 * 3600, 'interval' => 7200, 'target_type' => 'User', 'target_id' => 72],
     ['id' => 2, 'itemtype' => 'Change', 'items_id' => 3, 'submitted' => $now - 25 * 3600, 'interval' => 86400, 'target_type' => 'Group', 'target_id' => 9],
+    ['id' => 3, 'itemtype' => 'Change', 'items_id' => 4, 'submitted' => $now - 26 * 3600, 'interval' => 86400, 'target_type' => 'Group', 'target_id' => 9],
 ];
 $dir->notifiedBatchCalls = 0;
+$dir->groupMembersCalls = 0;
 $rows(fn() => InboxAlerts::validationReminders($now));
 check($dir->notifiedBatchCalls === 1, 'validationReminders batches notified lookup in a single call (' . $dir->notifiedBatchCalls . ')');
+check($dir->groupMembersCalls === 1, 'validationReminders memoizes repeated groupMembers() calls (' . $dir->groupMembersCalls . ')');
 
 // --- feature_bell=0 short-circuits cronSlaalert ------------------------------------------------
 Config::$values = ['feature_bell' => '0'];

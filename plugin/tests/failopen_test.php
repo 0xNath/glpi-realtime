@@ -151,4 +151,52 @@ $acl->auth(['glpi-rt', 's3cret']);
 $acl->select(3);
 check($acl->hGet('rt:s:' . $h, 'uid') === '7', 'session written as the ACL user, in the configured database');
 
+// --- Uncaught Throwables in Grants::onPostItemForm & SessionToken::onPostInit fail open ---
+final class ThrowingAsset extends CommonDBTM
+{
+    public function can($id, $right): bool
+    {
+        throw new RuntimeException('broken custom asset can()');
+    }
+}
+$use($settings + ['valkey_password' => 'enc:s3cret', 'enabled_itemtypes' => json_encode(['Ticket', ThrowingAsset::class])]);
+SessionToken::ensure(7);
+$throwing = new ThrowingAsset(['id' => 99]);
+$caughtUnexpected = false;
+Toolbox::$logs = [];
+ob_start();
+try {
+    Grants::onPostItemForm(['item' => $throwing, 'options' => []]);
+} catch (Throwable) {
+    $caughtUnexpected = true;
+}
+$out = ob_get_clean();
+check(!$caughtUnexpected && $out === '', 'Grants::onPostItemForm catches Throwable from Grants::write($item)');
+check(
+    array_filter(Toolbox::$logs, static fn(array $l) => $l[0] === 'realtime' && str_contains($l[1], 'room grant skipped')) !== [],
+    'Grants::onPostItemForm logs room grant failure'
+);
+
+$savedLookup = GlpiPlugin\Realtime\Access::$lookup;
+GlpiPlugin\Realtime\Access::$lookup = static function (): int {
+    throw new RuntimeException('db crashed in onPostInit');
+};
+GlpiPlugin\Realtime\Access::reset();
+SessionToken::$allowCli = true;
+Toolbox::$logs = [];
+$initThrew = false;
+try {
+    SessionToken::onPostInit();
+} catch (Throwable) {
+    $initThrew = true;
+}
+SessionToken::$allowCli = false;
+GlpiPlugin\Realtime\Access::$lookup = $savedLookup;
+GlpiPlugin\Realtime\Access::reset();
+check(!$initThrew, 'SessionToken::onPostInit catches Throwable and fails open');
+check(
+    array_filter(Toolbox::$logs, static fn(array $l) => $l[0] === 'realtime' && str_contains($l[1], 'session token skipped')) !== [],
+    'SessionToken::onPostInit logs session token failure'
+);
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

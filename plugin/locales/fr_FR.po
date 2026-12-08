@@ -65,7 +65,7 @@ msgstr ""
 "/ws est traité par GLPI lui-même (HTTP 404) : le serveur web ne le transmet "
 "pas."
 
-#: src/SolutionGuard.php:61
+#: src/SolutionGuard.php:62
 msgid ""
 "A solution has already been proposed for this item. Refresh the page to see "
 "it."

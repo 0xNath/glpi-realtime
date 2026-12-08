@@ -39,17 +39,29 @@ final class InboxAlerts
             $meta[$id] = [$ttr, $event, $detail, "Ticket|$id|$event|$detailJson"];
         }
         $already = Inbox::dir()->notifiedBatch($queries);
-        $added = 0;
-        foreach ($meta as $id => [$ttr, $event, $detail, $nkey]) {
+        $actorsByTicket = Inbox::dir()->actorsBatch('Ticket', array_keys($meta));
+        /** @var array<int, list<int>> $assignByTicket */
+        $assignByTicket = [];
+        /** @var array<int, true> $allAssignUids */
+        $allAssignUids = [];
+        foreach ($meta as $id => [, , , $nkey]) {
             $done = array_flip($already[$nkey] ?? []);
-            $actors = Inbox::dir()->actors('Ticket', $id);
-            $assignUids = [];
-            foreach ($actors as $uid => $a) {
+            $uids = [];
+            foreach ($actorsByTicket[$id] ?? [] as $uid => $a) {
                 if (in_array(CommonITILActor::ASSIGN, $a['types'], true) && !isset($done[$uid])) {
-                    $assignUids[] = $uid;
+                    $uids[] = $uid;
+                    $allAssignUids[$uid] = true;
                 }
             }
-            $prefs = $assignUids !== [] ? InboxPreferences::getMany($assignUids) : [];
+            if ($uids !== []) {
+                $assignByTicket[$id] = $uids;
+            }
+        }
+        $prefs = $allAssignUids !== [] ? InboxPreferences::getMany(array_keys($allAssignUids)) : [];
+        $added = 0;
+        foreach ($assignByTicket as $id => $assignUids) {
+            [$ttr, $event, $detail] = $meta[$id];
+            $actors = $actorsByTicket[$id] ?? [];
             foreach ($assignUids as $uid) {
                 $minutes = (int) ($prefs[$uid]['sla_alert'] ?? 0);
                 if ($minutes <= 0 || ($event === Inbox::TTR_SOON && $ttr - $now > $minutes * 60)) {
@@ -120,11 +132,16 @@ final class InboxAlerts
             return 0;
         }
         $already = Inbox::dir()->notifiedBatch($queries);
+        /** @var array<int, list<int>> $groupCache */
+        $groupCache = [];
         $added = 0;
         foreach ($due as [$v, $detail, $nkey]) {
             $done = array_flip($already[$nkey] ?? []);
             $group = $v['target_type'] === 'Group';
-            foreach ($group ? Inbox::dir()->groupMembers($v['target_id']) : [$v['target_id']] as $uid) {
+            $targets = $group
+                ? ($groupCache[$v['target_id']] ??= Inbox::dir()->groupMembers($v['target_id']))
+                : [$v['target_id']];
+            foreach ($targets as $uid) {
                 if ($uid > 0 && !isset($done[$uid])) {
                     InboxBuffer::add($uid, $v['itemtype'], $v['items_id'], Inbox::VALIDATION_REMINDER, $group ? 'group' : 'direct', $detail, [], system: true);
                     $added++;

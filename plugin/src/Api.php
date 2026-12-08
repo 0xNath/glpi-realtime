@@ -18,7 +18,8 @@ use Redis;
  */
 final class Api
 {
-    private const VALID_ITEMTYPE   = '/^[A-Za-z_\\\\]{1,64}$/';
+    private const VALID_ITEMTYPE   = '/^[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*$/';
+    private const MAX_ITEMTYPE_LEN = 64;
     private const VALID_EVENT      = '/^[a-z0-9_]{1,32}$/';
     private const VALID_CHANNELS   = ['direct' => true, 'group' => true, 'other' => true];
     private const MAX_DETAIL_BYTES = 255;
@@ -62,6 +63,7 @@ final class Api
         if (
             !Settings::featureEnabled('bell')
             || $itemsId <= 0
+            || strlen($itemtype) > self::MAX_ITEMTYPE_LEN
             || preg_match(self::VALID_ITEMTYPE, $itemtype) !== 1
             || preg_match(self::VALID_EVENT, $event) !== 1
         ) {
