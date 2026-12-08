@@ -120,7 +120,7 @@ export class RealtimeClient {
   private readonly rooms = new Set<string>();
   /** Items whose presence a list page follows (`watch`), re-sent after reconnection. */
   private watched: string[] = [];
-  /** Last `lock` state per room, for features that start after it arrived. */
+  /** Last `lock` state per `${room}:${scope}`, for late-mounted features (FieldsEditor, LiveTimeline). */
   private readonly locks = new Map<string, Holder | null>();
   /** Last `presence` list per subscribed room, for late-mounted features (FieldsEditor). */
   private readonly presences = new Map<string, PresenceUser[]>();
@@ -180,6 +180,7 @@ export class RealtimeClient {
     this.pendingPings.clear();
     this.regranted.clear();
     this.regrantRetries.clear();
+    this.locks.clear();
     this.presences.clear();
     for (const h of this.timers) this.o.clearTimeout(h);
     this.timers.clear();
@@ -212,6 +213,8 @@ export class RealtimeClient {
     this.accepted.delete(room);
     this.regranted.delete(room);
     this.regrantRetries.delete(room);
+    this.locks.delete(`${room}:fields`);
+    this.locks.delete(`${room}:solution`);
     this.presences.delete(room);
     this.diagnostics.leaveRoom(room);
     if (this.state === "open") this.send({ t: "unsub", room });
@@ -250,8 +253,8 @@ export class RealtimeClient {
     return this.watched.includes(room);
   }
 
-  lockOf(room: string): Holder | null {
-    return this.locks.get(room) ?? null;
+  lockOf(room: string, scope: LockScope = "fields"): Holder | null {
+    return this.locks.get(`${room}:${scope}`) ?? null;
   }
 
   presenceOf(room: string): PresenceUser[] | null {
@@ -411,6 +414,8 @@ export class RealtimeClient {
     this.accepted.delete(room);
     this.regranted.delete(room);
     this.regrantRetries.delete(room);
+    this.locks.delete(`${room}:fields`);
+    this.locks.delete(`${room}:solution`);
     this.presences.delete(room);
     this.diagnostics.leaveRoom(room);
     if (known) this.emit({ v: VERSION, t: "unsubscribed", room, reason: "forbidden" });
@@ -456,6 +461,7 @@ export class RealtimeClient {
           this.joined.clear();
           this.pendingSubs.clear();
           this.subFailures.clear();
+          this.locks.clear();
           this.presences.clear();
           this.diagnostics.clearRooms();
           this.state = "revoked";
@@ -479,6 +485,7 @@ export class RealtimeClient {
         this.subFailures.clear();
         this.regranted.clear();
         this.regrantRetries.clear();
+        this.locks.clear();
         this.presences.clear();
         this.missedPings = 0;
         this.pendingPings.clear();
@@ -546,7 +553,7 @@ export class RealtimeClient {
         if (this.state === "open") this.diagnostics.setState("degraded");
         break;
       case "lock":
-        if (msg.scope === "fields") this.locks.set(msg.room, msg.holder);
+        if (this.rooms.has(msg.room)) this.locks.set(`${msg.room}:${msg.scope}`, msg.holder);
         break;
       case "presence":
         if (this.rooms.has(msg.room)) this.presences.set(msg.room, msg.users);
@@ -591,6 +598,7 @@ export class RealtimeClient {
     this.pendingPings.clear();
     this.regranted.clear();
     this.regrantRetries.clear();
+    this.locks.clear();
     this.presences.clear();
     this.joined.clear();
     this.pendingSubs.clear();

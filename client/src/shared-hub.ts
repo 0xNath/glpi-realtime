@@ -1,4 +1,4 @@
-import { type ClientMsg, parse, type ServerMsg, type ServerMsgOf, VERSION } from "./protocol.ts";
+import { type ClientMsg, type LockScope, parse, type ServerMsg, type ServerMsgOf, VERSION } from "./protocol.ts";
 
 /**
  * Pure WebSocket multiplexer shared across browser tabs inside a `SharedWorker`.
@@ -65,7 +65,10 @@ interface PendingWireReq {
   readonly room?: string | undefined;
   readonly kind?: string | undefined;
   readonly key?: string | undefined;
+  readonly scope?: LockScope | undefined;
   readonly prevOwner?: string | undefined;
+  readonly prevReason?: "solution" | "pending" | undefined;
+  readonly wasWatcher?: boolean | undefined;
 }
 
 type LockKey = string; // `${room}:${scope}`
@@ -111,6 +114,9 @@ export class SharedHub {
   private readonly presenceCache = new Map<string, ServerMsgOf<"presence">>();
   private readonly lockCache = new Map<LockKey, ServerMsgOf<"lock">>();
   private readonly localLockOwner = new Map<LockKey, string>();
+  private readonly localLockReason = new Map<LockKey, "solution" | "pending">();
+  /** Sibling ports that received a synthetic in-flight lock holder and need rollback on upstream error. */
+  private readonly syntheticLockPorts = new Map<LockKey, Set<string>>();
   private readonly draftInfos = new Map<DraftKey, ServerMsgOf<"draft_info">>();
   private readonly localDraftOwner = new Map<DraftKey, string>();
   private readonly pendingDraftRequesters = new Map<DraftKey, string>();
@@ -335,18 +341,28 @@ export class SharedHub {
         return;
       }
       case "lock": {
-        const scope = wire.scope ?? "fields";
+        const scope: LockScope = wire.scope ?? "fields";
         const key = lockKey(wire.room, scope);
         const currentOwner = this.localLockOwner.get(key);
+        const prevReason = this.localLockReason.get(key);
         if (currentOwner && currentOwner !== p.id && !wire.force && this.ports.has(currentOwner)) {
-          // Another tab in this browser already holds (or has an in-flight claim on) the lock:
-          // report its virtual holder without overwriting ownership or forwarding a competing lock.
+          // Another tab in this browser already holds (or has an in-flight claim on) the lock.
+          // If the server's latest lock frame already has an active holder (our tab or a remote
+          // colleague while our tab's forced takeover is in flight), report that holder rather
+          // than masking a remote holder behind a synthetic sibling.
           const cached = this.lockCache.get(key);
-          if (cached?.holder && this.hello && cached.holder.conn === this.hello.conn) {
+          if (cached?.holder) {
             this.sendMsgToPort(p.id, withClientId(this.virtualize(cached, p.id), clientId));
             return;
           }
           if (this.hello) {
+            const reason = scope === "fields" ? prevReason : undefined;
+            let synth = this.syntheticLockPorts.get(key);
+            if (!synth) {
+              synth = new Set();
+              this.syntheticLockPorts.set(key, synth);
+            }
+            synth.add(p.id);
             const synthetic: ServerMsgOf<"lock"> = {
               v: VERSION,
               t: "lock",
@@ -357,14 +373,31 @@ export class SharedHub {
                 id: this.hello.user.id,
                 name: this.hello.user.name,
                 since: Math.floor(this.now() / 1000),
+                ...(reason ? { reason } : {}),
               },
             };
             this.sendMsgToPort(p.id, withClientId(synthetic, clientId));
             return;
           }
         }
+        const nextReason =
+          scope === "fields" && (wire.reason === "solution" || wire.reason === "pending") ? wire.reason : undefined;
         this.localLockOwner.set(key, p.id);
-        this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: "lock", key, prevOwner: currentOwner });
+        if (nextReason) {
+          this.localLockReason.set(key, nextReason);
+        } else {
+          this.localLockReason.delete(key);
+        }
+        this.sendUpstream(wire, {
+          portId: p.id,
+          clientId,
+          room: wire.room,
+          kind: "lock",
+          key,
+          scope,
+          prevOwner: currentOwner,
+          prevReason,
+        });
         return;
       }
       case "unlock": {
@@ -372,6 +405,7 @@ export class SharedHub {
         const key = lockKey(wire.room, scope);
         if (this.localLockOwner.get(key) !== p.id) return;
         this.localLockOwner.delete(key);
+        this.localLockReason.delete(key);
         this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room });
         return;
       }
@@ -386,27 +420,20 @@ export class SharedHub {
           );
           return;
         }
+        const wasWatcher = this.draftWatchers.get(key)?.delete(p.id) ?? false;
         this.localDraftOwner.set(key, p.id);
         this.pendingHandoffDelivery.delete(key);
-        this.draftWatchers.get(key)?.delete(p.id);
-        this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: wire.t, key, prevOwner: owner });
+        this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: wire.t, key, prevOwner: owner, wasWatcher });
         return;
       }
       case "draft_take": {
         const key = draftKey(wire.room, wire.kind, wire.draft_id);
         const prevOwner = this.localDraftOwner.get(key);
+        const wasWatcher = this.draftWatchers.get(key)?.delete(p.id) ?? false;
         this.localDraftOwner.set(key, p.id);
         this.pendingHandoffDelivery.delete(key);
-        this.draftWatchers.get(key)?.delete(p.id);
-        this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: "draft_take", key, prevOwner });
-        // The server unwatches the taking connection on `draft_take`; re-register watching
-        // upstream if another sibling tab in this SharedWorker is still following the draft.
-        if ((this.draftWatchers.get(key)?.size ?? 0) > 0) {
-          this.sendUpstream(
-            { t: "draft_watch", room: wire.room, kind: wire.kind, draft_id: wire.draft_id ?? "default", on: true },
-            { portId: "", clientId: undefined, room: wire.room, kind: "draft_watch", key },
-          );
-        }
+        this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: "draft_take", key, prevOwner, wasWatcher });
+        this.resyncSiblingDraftWatch(wire.room, wire.kind, wire.draft_id, key);
         return;
       }
       case "draft_end": {
@@ -446,8 +473,8 @@ export class SharedHub {
         if (prefix && typeof wire.to_conn === "string" && wire.to_conn.startsWith(prefix)) {
           const targetPortId = wire.to_conn.slice(prefix.length);
           if (this.ports.has(targetPortId) && this.roomPorts.get(wire.room)?.has(targetPortId)) {
+            const targetWasWatcher = this.draftWatchers.get(key)?.delete(targetPortId) ?? false;
             this.localDraftOwner.set(key, targetPortId);
-            this.draftWatchers.get(key)?.delete(targetPortId);
             const info = this.draftInfos.get(key);
             if (info) {
               const updated: ServerMsgOf<"draft_info"> = { ...info, away: false };
@@ -459,14 +486,17 @@ export class SharedHub {
             // Fetch the authoritative draft from the server so the target tab receives `ServerMsg::Draft` and calls continueWith().
             this.sendUpstream(
               { t: "draft_take", room: wire.room, kind: wire.kind, draft_id: wire.draft_id ?? "default" },
-              { portId: targetPortId, clientId: undefined, room: wire.room, kind: "draft_take", key, prevOwner: p.id },
+              {
+                portId: targetPortId,
+                clientId: undefined,
+                room: wire.room,
+                kind: "draft_take",
+                key,
+                prevOwner: p.id,
+                wasWatcher: targetWasWatcher,
+              },
             );
-            if ((this.draftWatchers.get(key)?.size ?? 0) > 0) {
-              this.sendUpstream(
-                { t: "draft_watch", room: wire.room, kind: wire.kind, draft_id: wire.draft_id ?? "default", on: true },
-                { portId: "", clientId: undefined, room: wire.room, kind: "draft_watch", key },
-              );
-            }
+            this.resyncSiblingDraftWatch(wire.room, wire.kind, wire.draft_id, key);
           } else {
             this.sendMsgToPort(
               p.id,
@@ -552,6 +582,8 @@ export class SharedHub {
         this.presenceCache.clear();
         this.lockCache.clear();
         this.localLockOwner.clear();
+        this.localLockReason.clear();
+        this.syntheticLockPorts.clear();
         this.draftInfos.clear();
         this.localDraftOwner.clear();
         this.pendingDraftRequesters.clear();
@@ -630,8 +662,16 @@ export class SharedHub {
       case "lock": {
         const key = lockKey(msg.room, msg.scope);
         this.lockCache.set(key, withClientId(msg, undefined));
+        this.syntheticLockPorts.delete(key);
         if (!msg.holder || (this.hello && msg.holder.conn !== this.hello.conn)) {
           this.localLockOwner.delete(key);
+          this.localLockReason.delete(key);
+        } else if (msg.scope === "fields") {
+          if (msg.holder.reason === "solution" || msg.holder.reason === "pending") {
+            this.localLockReason.set(key, msg.holder.reason);
+          } else {
+            this.localLockReason.delete(key);
+          }
         }
         for (const pid of this.roomPorts.get(msg.room) ?? []) {
           const out = this.virtualize(msg, pid);
@@ -656,6 +696,7 @@ export class SharedHub {
                 this.pendingDraftRequesters.delete(key);
                 this.pendingHandoffDelivery.set(key, requester);
                 this.draftWatchers.get(key)?.delete(requester);
+                this.resyncSiblingDraftWatch(msg.room, msg.kind, msg.draft_id, key);
               }
             }
           }
@@ -686,6 +727,7 @@ export class SharedHub {
                 this.pendingDraftRequesters.delete(key);
                 this.pendingHandoffDelivery.set(key, requester);
                 this.draftWatchers.get(key)?.delete(requester);
+                this.resyncSiblingDraftWatch(msg.room, msg.kind, msg.draft_id, key);
               }
             }
           }
@@ -746,21 +788,62 @@ export class SharedHub {
       }
       case "error": {
         if (pending) {
-          if (pending.kind === "lock" && pending.key && this.localLockOwner.get(pending.key) === pending.portId) {
-            if (pending.prevOwner && this.ports.has(pending.prevOwner)) {
-              this.localLockOwner.set(pending.key, pending.prevOwner);
-            } else {
-              this.localLockOwner.delete(pending.key);
+          if (pending.kind === "lock" && pending.key) {
+            const rolledBack = this.localLockOwner.get(pending.key) === pending.portId;
+            if (rolledBack) {
+              if (pending.prevOwner && this.ports.has(pending.prevOwner)) {
+                this.localLockOwner.set(pending.key, pending.prevOwner);
+                if (pending.prevReason) {
+                  this.localLockReason.set(pending.key, pending.prevReason);
+                } else {
+                  this.localLockReason.delete(pending.key);
+                }
+              } else {
+                this.localLockOwner.delete(pending.key);
+                this.localLockReason.delete(pending.key);
+              }
+            }
+            const synth = this.syntheticLockPorts.get(pending.key);
+            if (synth && (rolledBack || !this.localLockOwner.has(pending.key)) && pending.room && pending.scope) {
+              this.syntheticLockPorts.delete(pending.key);
+              const fallback: ServerMsgOf<"lock"> = this.lockCache.get(pending.key) ?? {
+                v: VERSION,
+                t: "lock",
+                room: pending.room,
+                scope: pending.scope,
+                holder: null,
+              };
+              const members = this.roomPorts.get(pending.room);
+              for (const pid of synth) {
+                if (pid !== pending.portId && members?.has(pid)) {
+                  this.sendMsgToPort(pid, withClientId(this.virtualize(fallback, pid), undefined));
+                }
+              }
             }
           } else if (
             (pending.kind === "draft" || pending.kind === "draft_patch" || pending.kind === "draft_take") &&
-            pending.key &&
-            this.localDraftOwner.get(pending.key) === pending.portId
+            pending.key
           ) {
-            if (pending.prevOwner && (pending.prevOwner === "away" || this.ports.has(pending.prevOwner))) {
-              this.localDraftOwner.set(pending.key, pending.prevOwner);
-            } else {
-              this.localDraftOwner.delete(pending.key);
+            if (this.localDraftOwner.get(pending.key) === pending.portId) {
+              if (pending.prevOwner && (pending.prevOwner === "away" || this.ports.has(pending.prevOwner))) {
+                this.localDraftOwner.set(pending.key, pending.prevOwner);
+              } else {
+                this.localDraftOwner.delete(pending.key);
+              }
+            }
+            if (
+              pending.wasWatcher &&
+              pending.room &&
+              this.localDraftOwner.get(pending.key) !== pending.portId &&
+              this.roomPorts.get(pending.room)?.has(pending.portId) &&
+              this.draftInfos.has(pending.key)
+            ) {
+              let watchers = this.draftWatchers.get(pending.key);
+              if (!watchers) {
+                watchers = new Set();
+                this.draftWatchers.set(pending.key, watchers);
+              }
+              watchers.add(pending.portId);
             }
           }
 
@@ -918,6 +1001,8 @@ export class SharedHub {
     this.presenceCache.clear();
     this.lockCache.clear();
     this.localLockOwner.clear();
+    this.localLockReason.clear();
+    this.syntheticLockPorts.clear();
     this.draftInfos.clear();
     this.localDraftOwner.clear();
     this.pendingDraftRequesters.clear();
@@ -938,8 +1023,14 @@ export class SharedHub {
     // Release any lock owned by this port in `room`.
     for (const scope of ["fields", "solution"] as const) {
       const key = lockKey(room, scope);
+      const synth = this.syntheticLockPorts.get(key);
+      if (synth) {
+        synth.delete(portId);
+        if (synth.size === 0) this.syntheticLockPorts.delete(key);
+      }
       if (this.localLockOwner.get(key) === portId) {
         this.localLockOwner.delete(key);
+        this.localLockReason.delete(key);
         if (this.ws && this.joinedRooms.has(room)) {
           this.sendUpstream({ t: "unlock", room, ...(scope !== "fields" ? { scope } : {}) }, { portId, clientId: undefined, room });
         }
@@ -1038,6 +1129,10 @@ export class SharedHub {
     this.lockCache.delete(lockKey(room, "solution"));
     this.localLockOwner.delete(lockKey(room, "fields"));
     this.localLockOwner.delete(lockKey(room, "solution"));
+    this.localLockReason.delete(lockKey(room, "fields"));
+    this.localLockReason.delete(lockKey(room, "solution"));
+    this.syntheticLockPorts.delete(lockKey(room, "fields"));
+    this.syntheticLockPorts.delete(lockKey(room, "solution"));
     this.roomComposers.delete(room);
     const prefix = `${room}:`;
     for (const key of Array.from(this.draftInfos.keys())) {
@@ -1055,6 +1150,19 @@ export class SharedHub {
     for (const key of Array.from(this.draftWatchers.keys())) {
       if (key.startsWith(prefix)) this.draftWatchers.delete(key);
     }
+  }
+
+  /**
+   * The server unwatches a connection when it takes over or receives a handoff of a draft.
+   * Re-register `draft_watch(on: true)` upstream if another sibling tab in this SharedWorker
+   * is still following the same draft so its live preview keeps receiving updates.
+   */
+  private resyncSiblingDraftWatch(room: string, kind: string, draftId: string | undefined, key: DraftKey): void {
+    if ((this.draftWatchers.get(key)?.size ?? 0) === 0) return;
+    this.sendUpstream(
+      { t: "draft_watch", room, kind, draft_id: draftId || "default", on: true },
+      { portId: "", clientId: undefined, room, kind: "draft_watch", key },
+    );
   }
 
   private replayRoomState(portId: string, room: string): void {

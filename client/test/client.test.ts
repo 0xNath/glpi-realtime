@@ -511,3 +511,47 @@ test("Pass 3: RealtimeClient.send ignores non-open socket and swallows WebSocket
   };
   assert.doesNotThrow(() => c.send({ t: "ping" }), "send() must catch WebSocket.send throws cleanly");
 });
+
+test("RealtimeClient caches both fields and solution locks and clears them on unsubscribe, forbidden, reconnect, and close", () => {
+  FakeWs.all = [];
+  const c = new RealtimeClient({
+    url: "wss://x/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  c.start();
+  const ws = FakeWs.all[0]!;
+  ws.serverSays({ t: "hello", conn: "c1", user: { id: 1, name: "Alice" }, ping_interval: 30, lock_ttl: 30 });
+  c.subscribe("Ticket:9");
+  ws.serverSays({ t: "subscribed", room: "Ticket:9", id: ws.sent.at(-1)!.id });
+  ws.serverSays({ t: "lock", room: "Ticket:9", scope: "fields", holder: { conn: "bob", id: 2, name: "Bob", since: 1 } });
+  ws.serverSays({ t: "lock", room: "Ticket:9", scope: "solution", holder: { conn: "carol", id: 3, name: "Carol", since: 2 } });
+
+  assert.equal(c.lockOf("Ticket:9")?.conn, "bob");
+  assert.equal(c.lockOf("Ticket:9", "fields")?.conn, "bob");
+  assert.equal(c.lockOf("Ticket:9", "solution")?.conn, "carol", "solution scope lock must be cached for late-mounted LiveTimeline");
+
+  // Unsubscribe clears cached locks for that room.
+  c.unsubscribe("Ticket:9");
+  assert.equal(c.lockOf("Ticket:9", "fields"), null, "unsubscribe must clear cached fields lock");
+  assert.equal(c.lockOf("Ticket:9", "solution"), null, "unsubscribe must clear cached solution lock");
+
+  // Forbidden unsubscribed (rights lost) clears cached locks for that room.
+  c.subscribe("Ticket:11");
+  ws.serverSays({ t: "subscribed", room: "Ticket:11", id: ws.sent.at(-1)!.id });
+  ws.serverSays({ t: "lock", room: "Ticket:11", scope: "fields", holder: { conn: "bob", id: 2, name: "Bob", since: 3 } });
+  ws.serverSays({ t: "lock", room: "Ticket:11", scope: "solution", holder: { conn: "carol", id: 3, name: "Carol", since: 4 } });
+  ws.serverSays({ t: "unsubscribed", room: "Ticket:11", reason: "forbidden" });
+  assert.equal(c.lockOf("Ticket:11", "fields"), null, "forbidden must clear cached fields lock");
+  assert.equal(c.lockOf("Ticket:11", "solution"), null, "forbidden must clear cached solution lock");
+
+  // Close / reconnect clears cached locks so stale holders never leak across disconnects.
+  c.subscribe("Ticket:10");
+  ws.serverSays({ t: "subscribed", room: "Ticket:10", id: ws.sent.at(-1)!.id });
+  ws.serverSays({ t: "lock", room: "Ticket:10", scope: "fields", holder: { conn: "bob", id: 2, name: "Bob", since: 5 } });
+  ws.serverSays({ t: "lock", room: "Ticket:10", scope: "solution", holder: { conn: "carol", id: 3, name: "Carol", since: 6 } });
+  ws.serverCloses(1006);
+  assert.equal(c.lockOf("Ticket:10", "fields"), null, "onClose must clear stale cached fields lock");
+  assert.equal(c.lockOf("Ticket:10", "solution"), null, "onClose must clear stale cached solution lock");
+});
