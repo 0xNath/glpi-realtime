@@ -49,6 +49,7 @@ impl Connection {
                 since,
                 stale_until: None,
                 composing: None,
+                has_locked: false,
             },
         );
         self.app
@@ -177,16 +178,18 @@ impl Connection {
     }
 
     async fn leave(&mut self, r: &Room) {
-        if self.rooms.remove(r).is_some() {
-            self.release(r).await;
+        if let Some(j) = self.rooms.remove(r) {
+            self.release(r, j.has_locked).await;
         }
     }
 
     /// What this connection holds in a room it left: its membership, locks, presence
     /// and drafts.
-    pub(super) async fn release(&self, r: &Room) {
+    pub(super) async fn release(&self, r: &Room, had_lock: bool) {
         self.app.hub.leave(r, self.reg.id);
-        self.app.locks.release_all(r, &self.conn).await;
+        if had_lock {
+            self.app.locks.release_all(r, &self.conn).await;
+        }
         if !self.app.hub.has_room(r) {
             self.app.locks.forget(r);
         }

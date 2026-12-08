@@ -52,6 +52,9 @@ impl Connection {
         if !allowed {
             return self.error(ErrorCode::Forbidden, "cannot edit this item", id);
         }
+        if let Some(j) = self.rooms.get_mut(&r) {
+            j.has_locked = true;
+        }
         let mut me = self.holder();
         me.reason = reason;
         match self.app.locks.acquire(&r, scope, me, force).await {
@@ -382,6 +385,9 @@ impl Connection {
             }
             Err(DraftError::InvalidTarget) => {
                 self.error(ErrorCode::BadRequest, "unknown target connection", id)
+            }
+            Err(DraftError::StaleRev) => {
+                self.error(ErrorCode::BadRequest, "stale draft revision", id)
             }
             Err(_) => self.unavailable(id),
         }

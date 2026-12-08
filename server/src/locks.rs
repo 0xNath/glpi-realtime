@@ -119,13 +119,22 @@ struct Changed {
     from: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Known {
+    /// Last lock state broadcast to every local room member.
+    Broadcast(Option<Box<Holder>>),
+    /// Observed via a per-connection `state()` read; must be swept for TTL expiry without
+    /// suppressing the next `refresh()` broadcast to already-subscribed local members.
+    Seeded,
+}
+
 pub struct Locks {
     store: Store,
     hub: Arc<Hub>,
     instance: String,
     ttl_ms: u64,
     /// Last state pushed per local room and scope, to push only changes.
-    known: Mutex<HashMap<(Room, Scope), Option<Holder>>>,
+    known: Mutex<HashMap<(Room, Scope), Known>>,
     /// Per-room weak lock serializing `refresh` even across empty -> re-join transitions
     /// without ever leaking entries once no refresh is active.
     refresh_locks: RefreshLocks,
@@ -378,10 +387,11 @@ impl Locks {
                 return;
             }
             let k = (room.clone(), scope);
-            if known.get(&k) == Some(&holder) {
+            if matches!(known.get(&k), Some(Known::Broadcast(prev)) if prev.as_deref() == holder.as_ref())
+            {
                 return;
             }
-            known.insert(k, holder.clone());
+            known.insert(k, Known::Broadcast(holder.clone().map(Box::new)));
         }
         let text = protocol::encode(
             &ServerMsg::Lock {
@@ -395,8 +405,17 @@ impl Locks {
     }
 
     /// The state of one scope, for a reply or a connection that just joined.
+    /// Marks the scope as `Known::Seeded` when a lock is held so `sweep` notices TTL expiry
+    /// even if another instance wrote the lock before this instance joined the room, without
+    /// suppressing the next `refresh()` broadcast to already-subscribed local members.
     pub async fn state(&self, room: &Room, scope: Scope) -> Option<ServerMsg> {
         let holder = self.holder(room, scope).await.ok()?;
+        if holder.is_some() {
+            let mut known = self.known.lock().expect("locks poisoned");
+            if self.hub.has_room(room) {
+                known.entry((room.clone(), scope)).or_insert(Known::Seeded);
+            }
+        }
         Some(ServerMsg::Lock {
             room: room.to_string(),
             scope,
@@ -426,7 +445,7 @@ impl Locks {
                 .lock()
                 .expect("locks poisoned")
                 .iter()
-                .filter(|(_, h)| h.is_some())
+                .filter(|(_, h)| matches!(h, Known::Broadcast(Some(_)) | Known::Seeded))
                 .map(|(k, _)| k.clone())
                 .collect();
             for (room, scope) in held {

@@ -554,3 +554,62 @@ async fn binary_frames_are_rate_limited_and_close_on_policy() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn cookie_tossing_does_not_block_valid_session_cookie() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let tok = session(&vk, 89, "Alice").await;
+    let fake_hex = "f".repeat(64);
+
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("Origin", HeaderValue::from_str(ORIGIN).unwrap());
+    // Preceded by malformed and repeated unknown cookies of the same name (duplicates must
+    // deduplicate before hitting the 4-distinct-token cap).
+    let fake_1 = "a".repeat(64);
+    let fake_2 = "b".repeat(64);
+    let fake_3 = "c".repeat(64);
+    let fake_4 = "d".repeat(64);
+    req.headers_mut().insert(
+        "Cookie",
+        HeaderValue::from_str(&format!(
+            "glpi_rt=garbage; glpi_rt={fake_hex}; glpi_rt={fake_hex}; glpi_rt={fake_hex}; glpi_rt={fake_hex}; glpi_rt={tok}"
+        ))
+        .unwrap(),
+    );
+
+    let res = tokio_tungstenite::connect_async(req).await;
+    assert!(
+        res.is_ok(),
+        "valid session cookie after tossed/duplicated cookies must succeed: {res:?}"
+    );
+    let (mut ws, _) = res.unwrap();
+    let hello = recv(&mut ws).await;
+    assert_eq!(hello["user"]["id"], 89);
+
+    // 4 distinct unknown valid-format tokens ahead of the valid one must hit the cap -> 401.
+    let mut capped = format!("ws://{addr}/ws").into_client_request().unwrap();
+    capped
+        .headers_mut()
+        .insert("Origin", HeaderValue::from_str(ORIGIN).unwrap());
+    capped.headers_mut().insert(
+        "Cookie",
+        HeaderValue::from_str(&format!(
+            "glpi_rt={fake_1}; glpi_rt={fake_2}; glpi_rt={fake_3}; glpi_rt={fake_4}; glpi_rt={tok}"
+        ))
+        .unwrap(),
+    );
+    let err = tokio_tungstenite::connect_async(capped).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            tokio_tungstenite::tungstenite::Error::Http(ref r) if r.status() == 401
+        ),
+        "5th distinct token must be capped with 401: {err:?}"
+    );
+    srv.stop().await.unwrap();
+}

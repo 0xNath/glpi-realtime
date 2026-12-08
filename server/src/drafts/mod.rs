@@ -292,13 +292,13 @@ impl Drafts {
         })
     }
 
-    fn mark_writer(&self, room: &Room, conn: &str) {
+    fn mark_writer(&self, room: &Room, conn: &str) -> bool {
         self.local_writers
             .lock()
             .expect("drafts poisoned")
             .entry(room.clone())
             .or_default()
-            .insert(conn.to_string());
+            .insert(conn.to_string())
     }
 
     fn is_local_writer(&self, room: &Room, conn: &str) -> bool {
@@ -400,7 +400,6 @@ impl Drafts {
             return Err(DraftError::InvalidMeta);
         }
         let expected_conn = writer.conn.clone();
-        self.mark_writer(room, &expected_conn);
         let draft = Draft {
             writer,
             html,
@@ -415,6 +414,7 @@ impl Drafts {
             .await
         {
             Ok(stored) => {
+                self.mark_writer(room, &expected_conn);
                 metrics::counter!("rt_drafts_total", "op" => "write").increment(1);
                 self.changed_with(room, kind, draft_id, Some(Some(stored)))
                     .await;
@@ -461,7 +461,6 @@ impl Drafts {
         }
         let html = apply_utf8_patch(&cur.html, prefix, suffix, insert)?;
         let expected_conn = writer.conn.clone();
-        self.mark_writer(room, &expected_conn);
         let draft = Draft {
             writer,
             html,
@@ -484,6 +483,7 @@ impl Drafts {
             .await
         {
             Ok(stored) => {
+                self.mark_writer(room, &expected_conn);
                 metrics::counter!("rt_drafts_total", "op" => "patch").increment(1);
                 self.changed_with(room, kind, draft_id, Some(Some(stored)))
                     .await;
@@ -583,7 +583,7 @@ impl Drafts {
     }
 
     /// Takes over a draft whose writer is inactive/gone, open for handoff, or the same user.
-    /// Returns it, now ours.
+    /// Returns it, now ours. Uses CAS on `d.rev` so concurrent writer edits are never clobbered.
     pub async fn take(
         &self,
         room: &Room,
@@ -592,36 +592,59 @@ impl Drafts {
         me: Holder,
         grant: &Grant,
     ) -> Result<Option<Draft>, DraftError> {
-        let Some(mut d) = self.get(room, kind, draft_id).await? else {
-            return Ok(None);
-        };
         if !kind.allows(grant) {
             return Ok(None);
         }
-        let prev_conn = d.writer.conn.clone();
-        let can_take = d.writer.conn == me.conn
-            || d.writer.id == me.id
-            || d.handoff_open
-            || self.writer_away(room, &d.writer.conn).await;
-        if !can_take {
-            return Err(DraftError::Locked(Box::new(d)));
+        let mut retried = false;
+        loop {
+            let Some(mut d) = self.get(room, kind, draft_id).await? else {
+                return Ok(None);
+            };
+            let prev_conn = d.writer.conn.clone();
+            let expected_rev = d.rev;
+            let can_take = d.writer.conn == me.conn
+                || d.writer.id == me.id
+                || d.handoff_open
+                || self.writer_away(room, &d.writer.conn).await;
+            if !can_take {
+                return Err(DraftError::Locked(Box::new(d)));
+            }
+            d.writer = me.clone();
+            d.handoff_open = false;
+            d.updated = now();
+            match self
+                .store_draft(
+                    room,
+                    kind,
+                    draft_id,
+                    &d,
+                    &prev_conn,
+                    "owner",
+                    Some(expected_rev),
+                )
+                .await
+            {
+                Ok(stored) => {
+                    self.mark_writer(room, &me.conn);
+                    metrics::counter!("rt_drafts_total", "op" => "take").increment(1);
+                    self.changed_with(room, kind, draft_id, Some(Some(stored.clone())))
+                        .await;
+                    return Ok(Some(stored));
+                }
+                Err(DraftError::NotFound) => return Ok(None),
+                Err(DraftError::StaleRev) if !retried => {
+                    retried = true;
+                }
+                Err(DraftError::StaleRev) => {
+                    let cur = self.get(room, kind, draft_id).await?;
+                    return match cur {
+                        Some(d) => Err(DraftError::Locked(Box::new(d))),
+                        None => Ok(None),
+                    };
+                }
+                Err(e) => return Err(e),
+            }
         }
-        self.mark_writer(room, &me.conn);
-        d.writer = me;
-        d.handoff_open = false;
-        d.updated = now();
-        let stored = match self
-            .store_draft(room, kind, draft_id, &d, &prev_conn, "owner", None)
-            .await
-        {
-            Ok(s) => s,
-            Err(DraftError::NotFound) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        metrics::counter!("rt_drafts_total", "op" => "take").increment(1);
-        self.changed_with(room, kind, draft_id, Some(Some(stored.clone())))
-            .await;
-        Ok(Some(stored))
     }
 
     /// Allowed member asks the active writer for the hand.
@@ -686,98 +709,159 @@ impl Drafts {
         if !kind.allows(grant) {
             return Err(DraftError::Forbidden);
         }
-        let Some(mut d) = self.get(room, kind, draft_id).await? else {
-            return Err(DraftError::NotFound);
-        };
-        if d.writer.conn != caller_conn {
-            return Err(DraftError::Locked(Box::new(d)));
-        }
-        match to_conn {
-            None => {
-                d.handoff_open = true;
-                d.updated = now();
-                let stored = self
-                    .store_draft(room, kind, draft_id, &d, caller_conn, "owner", None)
-                    .await?;
-                metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
-                self.changed_with(room, kind, draft_id, Some(Some(stored)))
-                    .await;
-                Ok(())
+        let mut retried = false;
+        loop {
+            let Some(mut d) = self.get(room, kind, draft_id).await? else {
+                return Err(DraftError::NotFound);
+            };
+            if d.writer.conn != caller_conn {
+                return Err(DraftError::Locked(Box::new(d)));
             }
-            Some(target_conn) => {
-                let target_uuid =
-                    Uuid::parse_str(target_conn).map_err(|_| DraftError::InvalidTarget)?;
-                if target_conn == caller_conn {
+            let expected_rev = d.rev;
+            match to_conn {
+                None => {
+                    d.handoff_open = true;
+                    d.updated = now();
+                    let stored = match self
+                        .store_draft(
+                            room,
+                            kind,
+                            draft_id,
+                            &d,
+                            caller_conn,
+                            "owner",
+                            Some(expected_rev),
+                        )
+                        .await
+                    {
+                        Ok(s) => s,
+                        Err(DraftError::StaleRev) if !retried => {
+                            retried = true;
+                            continue;
+                        }
+                        Err(DraftError::StaleRev) => {
+                            let cur = self.get(room, kind, draft_id).await?;
+                            return match cur {
+                                None => Err(DraftError::NotFound),
+                                Some(cur) if cur.writer.conn != caller_conn => {
+                                    Err(DraftError::Locked(Box::new(cur)))
+                                }
+                                Some(_) => Err(DraftError::StaleRev),
+                            };
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
+                    self.changed_with(room, kind, draft_id, Some(Some(stored)))
+                        .await;
                     return Ok(());
                 }
-                let local_member = self.hub.has_room_member(room, target_uuid);
-                if local_member {
-                    let Some(target_grant) = self.hub.room_member_grant(room, target_uuid) else {
-                        return Err(DraftError::Forbidden);
-                    };
-                    if !kind.allows(&target_grant) {
+                Some(target_conn) => {
+                    let target_uuid =
+                        Uuid::parse_str(target_conn).map_err(|_| DraftError::InvalidTarget)?;
+                    if target_conn == caller_conn {
+                        return Ok(());
+                    }
+                    let local_member = self.hub.has_room_member(room, target_uuid);
+                    if local_member {
+                        let Some(target_grant) = self.hub.room_member_grant(room, target_uuid)
+                        else {
+                            return Err(DraftError::Forbidden);
+                        };
+                        if !kind.allows(&target_grant) {
+                            return Err(DraftError::Forbidden);
+                        }
+                    }
+                    let entries = self
+                        .store
+                        .presence_list(room)
+                        .await
+                        .map_err(|_| DraftError::Unavailable)?;
+                    let entry: Entry = entries
+                        .get(target_conn)
+                        .and_then(|raw| serde_json::from_str(raw).ok())
+                        .ok_or(DraftError::InvalidTarget)?;
+                    if !local_member && !entry.draft_kinds.is_some_and(|m| kind.in_mask(m)) {
                         return Err(DraftError::Forbidden);
                     }
+                    // Re-verify local target grant after `presence_list().await` in case a regrant arrived.
+                    if local_member
+                        && !self
+                            .hub
+                            .room_member_grant(room, target_uuid)
+                            .is_some_and(|g| kind.allows(&g))
+                    {
+                        return Err(DraftError::Forbidden);
+                    }
+                    d.writer = Holder {
+                        conn: target_conn.to_string(),
+                        id: entry.uid,
+                        name: entry.name,
+                        since: now(),
+                        avatar: entry.avatar,
+                        reason: None,
+                        anon: entry.anon,
+                    };
+                    d.handoff_open = false;
+                    d.updated = now();
+                    let stored = match self
+                        .store_draft(
+                            room,
+                            kind,
+                            draft_id,
+                            &d,
+                            caller_conn,
+                            "owner",
+                            Some(expected_rev),
+                        )
+                        .await
+                    {
+                        Ok(s) => s,
+                        Err(DraftError::StaleRev) if !retried => {
+                            retried = true;
+                            continue;
+                        }
+                        Err(DraftError::StaleRev) => {
+                            let cur = self.get(room, kind, draft_id).await?;
+                            return match cur {
+                                None => Err(DraftError::NotFound),
+                                Some(cur) if cur.writer.conn != caller_conn => {
+                                    Err(DraftError::Locked(Box::new(cur)))
+                                }
+                                Some(_) => Err(DraftError::StaleRev),
+                            };
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
+                    self.unwatch(room, kind, draft_id, target_uuid);
+                    let msg = Arc::new(draft_msg(room, kind, draft_id, Some(&stored)));
+                    // Mark before `send_to_room_conn` so a concurrent disconnect (`hub.leave`
+                    // -> `writer_left` -> `take_local_writer`) cannot race ahead of `mark_writer`
+                    // and leak a dead connection ID; roll back if delivery did not reach a local member.
+                    let inserted = self.mark_writer(room, target_conn);
+                    let delivered = self.hub.send_to_room_conn(
+                        room,
+                        target_uuid,
+                        Delivery::DraftFrame(room.clone(), msg, kind),
+                    );
+                    if !delivered {
+                        if inserted {
+                            self.take_local_writer(room, target_conn);
+                        }
+                        self.publish(&BusMsg::DeliverDraft {
+                            room: room.to_string(),
+                            kind,
+                            draft_id: draft_id.to_string(),
+                            to_conn: target_conn.to_string(),
+                            from: self.instance.clone(),
+                        })
+                        .await;
+                    }
+                    self.changed_with(room, kind, draft_id, Some(Some(stored)))
+                        .await;
+                    return Ok(());
                 }
-                let entries = self
-                    .store
-                    .presence_list(room)
-                    .await
-                    .map_err(|_| DraftError::Unavailable)?;
-                let entry: Entry = entries
-                    .get(target_conn)
-                    .and_then(|raw| serde_json::from_str(raw).ok())
-                    .ok_or(DraftError::InvalidTarget)?;
-                if !local_member && !entry.draft_kinds.is_some_and(|m| kind.in_mask(m)) {
-                    return Err(DraftError::Forbidden);
-                }
-                // Re-verify local target grant after `presence_list().await` in case a regrant arrived.
-                if local_member
-                    && !self
-                        .hub
-                        .room_member_grant(room, target_uuid)
-                        .is_some_and(|g| kind.allows(&g))
-                {
-                    return Err(DraftError::Forbidden);
-                }
-                if local_member {
-                    self.mark_writer(room, target_conn);
-                }
-                d.writer = Holder {
-                    conn: target_conn.to_string(),
-                    id: entry.uid,
-                    name: entry.name,
-                    since: now(),
-                    avatar: entry.avatar,
-                    reason: None,
-                    anon: entry.anon,
-                };
-                d.handoff_open = false;
-                d.updated = now();
-                let stored = self
-                    .store_draft(room, kind, draft_id, &d, caller_conn, "owner", None)
-                    .await?;
-                metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
-                self.unwatch(room, kind, draft_id, target_uuid);
-                let msg = Arc::new(draft_msg(room, kind, draft_id, Some(&stored)));
-                let delivered = self.hub.send_to_room_conn(
-                    room,
-                    target_uuid,
-                    Delivery::DraftFrame(room.clone(), msg, kind),
-                );
-                if !delivered {
-                    self.publish(&BusMsg::DeliverDraft {
-                        room: room.to_string(),
-                        kind,
-                        draft_id: draft_id.to_string(),
-                        to_conn: target_conn.to_string(),
-                        from: self.instance.clone(),
-                    })
-                    .await;
-                }
-                self.changed_with(room, kind, draft_id, Some(Some(stored)))
-                    .await;
-                Ok(())
             }
         }
     }
@@ -917,15 +1001,15 @@ impl Drafts {
                 Err(_) => return,
             },
         };
-        let watchers: Vec<(mpsc::Sender<Delivery>, bool)> = {
+        let watchers: Vec<(Uuid, mpsc::Sender<Delivery>, bool)> = {
             let mut w = self.watchers.lock().expect("drafts poisoned");
             let slot = (kind, draft_id.to_string());
             let list = w
                 .get(room)
                 .and_then(|by_room| by_room.get(&slot))
                 .map(|m| {
-                    m.values()
-                        .map(|w| (w.tx.clone(), kind.allows(&w.grant)))
+                    m.iter()
+                        .map(|(id, w)| (*id, w.tx.clone(), kind.allows(&w.grant)))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -941,13 +1025,13 @@ impl Drafts {
         };
         if !watchers.is_empty() {
             let content = Arc::new(draft_msg(room, kind, draft_id, draft.as_ref()));
-            for (tx, ok) in watchers {
-                if ok {
-                    let _ = tx.try_send(Delivery::DraftFrame(
-                        room.clone(),
-                        Arc::clone(&content),
-                        kind,
-                    ));
+            for (id, tx, ok) in watchers {
+                if ok
+                    && let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(
+                        Delivery::DraftFrame(room.clone(), Arc::clone(&content), kind),
+                    )
+                {
+                    self.hub.close_slow(id);
                 }
             }
         }
@@ -963,14 +1047,31 @@ impl Drafts {
     }
 
     /// What a member sees after subscribing: who writes each active draft (no content).
+    /// Reads room presence at most once across all active drafts.
     pub async fn infos(&self, room: &Room) -> Vec<(Kind, ServerMsg)> {
         let mut out = vec![];
         let Ok(keys) = self.list_keys(room).await else {
             return out;
         };
+        let mut presence: Option<Result<HashMap<String, String>, ()>> = None;
         for (kind, draft_id) in keys {
             if let Ok(Some(d)) = self.get(room, kind, &draft_id).await {
-                let away = d.handoff_open || self.writer_away(room, &d.writer.conn).await;
+                let away = if d.handoff_open {
+                    true
+                } else {
+                    if presence.is_none() {
+                        presence = Some(self.store.presence_list(room).await.map_err(|_| ()));
+                    }
+                    match presence.as_ref().expect("populated") {
+                        Ok(entries) => match entries.get(&d.writer.conn) {
+                            Some(raw) => {
+                                serde_json::from_str::<Entry>(raw).is_ok_and(|e| !e.active)
+                            }
+                            None => true,
+                        },
+                        Err(()) => false,
+                    }
+                };
                 out.push((kind, info(room, kind, &draft_id, Some(&d), away)));
             }
         }
@@ -1102,23 +1203,25 @@ impl Drafts {
                             }
                             if let Some(grant) = self.hub.room_member_grant(&room, target_uuid)
                                 && kind.allows(&grant)
+                                && let Ok(Some(d)) = self.get(&room, kind, &draft_id).await
                             {
-                                self.mark_writer(&room, &to_conn);
-                                if let Ok(Some(d)) = self.get(&room, kind, &draft_id).await {
-                                    self.unwatch(&room, kind, &draft_id, target_uuid);
-                                    let frame =
-                                        Arc::new(draft_msg(&room, kind, &draft_id, Some(&d)));
-                                    let sent = self.hub.send_to_room_conn(
-                                        &room,
-                                        target_uuid,
-                                        Delivery::DraftFrame(room.clone(), frame, kind),
-                                    );
-                                    if !sent {
-                                        // Target left concurrently before delivery: clear local mark
-                                        // and push so remaining members see `away: true`.
+                                self.unwatch(&room, kind, &draft_id, target_uuid);
+                                let frame = Arc::new(draft_msg(&room, kind, &draft_id, Some(&d)));
+                                // Mark before `send_to_room_conn` so a concurrent disconnect cannot
+                                // bypass `take_local_writer` and leak a dead connection ID.
+                                let inserted = self.mark_writer(&room, &to_conn);
+                                let sent = self.hub.send_to_room_conn(
+                                    &room,
+                                    target_uuid,
+                                    Delivery::DraftFrame(room.clone(), frame, kind),
+                                );
+                                if !sent {
+                                    if inserted {
                                         self.take_local_writer(&room, &to_conn);
-                                        self.push(&room, kind, &draft_id).await;
                                     }
+                                    // Target left concurrently before delivery: push so
+                                    // remaining members see `away: true`.
+                                    self.push(&room, kind, &draft_id).await;
                                 }
                             }
                         }
@@ -1250,6 +1353,67 @@ mod tests {
         assert_eq!(
             apply_utf8_patch(&huge, MAX_HTML, 0, "b"),
             Err(DraftError::TooLarge)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_write_does_not_leak_local_writers() {
+        let registry = crate::registry::Registry::new(10, 100);
+        let hub = Hub::new(registry);
+        let drafts = Drafts::new(Store::disconnected(), hub, 3600);
+        let room = Room::parse("Ticket:55", &["Ticket".into()]).unwrap();
+        let holder = crate::locks::holder(Uuid::new_v4(), 1, "Alice", None, None);
+
+        let res = drafts
+            .write(
+                &room,
+                Kind::Followup,
+                "d1",
+                holder,
+                "<p>hi</p>".into(),
+                false,
+                BTreeMap::new(),
+            )
+            .await;
+        assert_eq!(res, Err(DraftError::Unavailable));
+        assert!(
+            drafts.local_writers.lock().unwrap().is_empty(),
+            "failed write must not leak a local_writers entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_draft_watcher_is_closed_on_full_channel() {
+        let registry = crate::registry::Registry::new(10, 100);
+        let reg = registry.register(1, "hash1").unwrap();
+        let hub = Hub::new(Arc::clone(&registry));
+        let drafts = Drafts::new(Store::disconnected(), hub, 3600);
+        let room = Room::parse("Ticket:56", &["Ticket".into()]).unwrap();
+        let grant = Grant::from_flags([
+            ("read".into(), true),
+            ("add_followup".into(), true),
+            ("see_private_followup".into(), true),
+        ]);
+        let (tx, _rx) = mpsc::channel(1);
+        // Fill the single-slot delivery channel so the next draft push hits TrySendError::Full.
+        tx.try_send(Delivery::Resync).unwrap();
+        drafts.watch(&room, Kind::Followup, "d1", reg.id, tx, grant);
+        let draft = Draft {
+            writer: crate::locks::holder(Uuid::new_v4(), 2, "Bob", None, None),
+            html: "<p>hello</p>".into(),
+            private: false,
+            meta: BTreeMap::new(),
+            updated: 1,
+            rev: 1,
+            handoff_open: true,
+        };
+        drafts
+            .push_with(&room, Kind::Followup, "d1", Some(Some(draft)))
+            .await;
+        assert_eq!(
+            *reg.close.borrow(),
+            Some(crate::protocol::ByeReason::Slow),
+            "slow draft watcher must be closed with ByeReason::Slow instead of silently dropping frames"
         );
     }
 }

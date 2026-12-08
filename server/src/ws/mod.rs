@@ -62,20 +62,42 @@ pub async fn handler(
         return reject(StatusCode::FORBIDDEN, "origin");
     }
 
-    let cookies = headers
+    let cookies: Vec<&str> = headers
         .get_all(header::COOKIE)
         .iter()
-        .filter_map(|v| v.to_str().ok());
-    let Some(token) =
-        auth::cookie_value(cookies, &app.cfg.security.cookie_name).and_then(auth::valid_token)
-    else {
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    // Accept up to 4 distinct valid-format session tokens in case a sibling subdomain or
+    // older path tossed a stale/malformed cookie of the same name ahead of ours.
+    let mut seen_tokens: Vec<&str> = Vec::new();
+    for raw in auth::cookie_values(cookies, &app.cfg.security.cookie_name) {
+        if let Some(tok) = auth::valid_token(raw)
+            && !seen_tokens.contains(&tok)
+        {
+            seen_tokens.push(tok);
+            if seen_tokens.len() >= 4 {
+                break;
+            }
+        }
+    }
+    let hashes: Vec<String> = seen_tokens.into_iter().map(auth::token_hash).collect();
+    if hashes.is_empty() {
         return reject(StatusCode::UNAUTHORIZED, "unauthorized");
-    };
-    let hash = auth::token_hash(token);
+    }
 
-    let session = match tokio::time::timeout(Duration::from_secs(2), app.store.session(&hash)).await
-    {
-        Ok(Ok(Some(s))) => s,
+    let lookup = tokio::time::timeout(Duration::from_secs(2), async {
+        for h in hashes {
+            match app.store.session(&h).await {
+                Ok(Some(s)) => return Ok(Some((h, s))),
+                Ok(None) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    })
+    .await;
+    let (hash, session) = match lookup {
+        Ok(Ok(Some(found))) => found,
         Ok(Ok(None)) => return reject(StatusCode::UNAUTHORIZED, "unauthorized"),
         Ok(Err(e)) => {
             warn!(error = %e, "valkey error during handshake");
@@ -128,6 +150,9 @@ struct Joined {
     stale_until: Option<Instant>,
     /// Answer being written in this room's timeline.
     composing: Option<String>,
+    /// Whether this connection ever attempted to acquire a lock in this room (skips lock release
+    /// Valkey round-trips on leave/disconnect for read-only viewers).
+    has_locked: bool,
 }
 
 struct Connection {

@@ -229,7 +229,7 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
     );
     tokio::spawn(Arc::clone(&state.locks).listen(Arc::clone(&cfg), stop_rx.clone()));
     tokio::spawn(Arc::clone(&state.drafts).listen(Arc::clone(&cfg), stop_rx.clone()));
-    tokio::spawn(status::announce(
+    let status_join = tokio::spawn(status::announce(
         Arc::clone(&cfg),
         store.clone(),
         Arc::clone(&registry),
@@ -317,6 +317,7 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
                     if let Some(mj) = metrics_join {
                         mj.await.context("metrics listener task panicked")??;
                     }
+                    let _ = tokio::time::timeout(Duration::from_secs(2), status_join).await;
                     Ok(())
                 }),
             )
@@ -332,6 +333,7 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
                     if let Some(mj) = metrics_join {
                         mj.await.context("metrics listener task panicked")??;
                     }
+                    let _ = tokio::time::timeout(Duration::from_secs(2), status_join).await;
                     let _ = std::fs::remove_file(&path);
                     Ok(())
                 }),

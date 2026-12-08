@@ -8,6 +8,7 @@
 pub(super) const WRITE: &str = r#"
 local cur = redis.call('GET', KEYS[1])
 local next_rev = 1
+local owned_pre_img = false
 if cur then
   local decoded = cjson.decode(cur)
   if decoded.writer.conn ~= ARGV[1] then
@@ -26,8 +27,11 @@ else
   end
   local slot = redis.call('HGET', KEYS[2], ARGV[5])
   if slot then
-    if string.sub(slot, 1, 4) == 'img:' and slot ~= ('img:' .. ARGV[1]) then
-      return {'locked_slot', ''}
+    if string.sub(slot, 1, 4) == 'img:' then
+      if slot ~= ('img:' .. ARGV[1]) then
+        return {'locked_slot', ''}
+      end
+      owned_pre_img = true
     end
   else
     local existing = redis.call('HGETALL', KEYS[2])
@@ -44,10 +48,17 @@ redis.call('HSET', KEYS[2], ARGV[5], '1')
 redis.call('HEXPIRE', KEYS[2], ARGV[4], 'FIELDS', 1, ARGV[5])
 if not cur and KEYS[3] and KEYS[3] ~= '' then
   local imgs = redis.call('HGETALL', KEYS[3])
-  local ttl_ms = tonumber(ARGV[4]) * 1000
-  for i = 1, #imgs, 2 do
-    redis.call('HEXPIRE', KEYS[3], ARGV[4], 'FIELDS', 1, imgs[i])
-    redis.call('PEXPIRE', ARGV[8] .. imgs[i], ttl_ms)
+  if owned_pre_img then
+    local ttl_ms = tonumber(ARGV[4]) * 1000
+    for i = 1, #imgs, 2 do
+      redis.call('HEXPIRE', KEYS[3], ARGV[4], 'FIELDS', 1, imgs[i])
+      redis.call('PEXPIRE', ARGV[8] .. imgs[i], ttl_ms)
+    end
+  elseif #imgs > 0 then
+    for i = 1, #imgs, 2 do
+      redis.call('DEL', ARGV[8] .. imgs[i])
+    end
+    redis.call('DEL', KEYS[3])
   end
 end
 return {'ok', encoded}
@@ -78,7 +89,7 @@ return 0
 /// to full `ttl_secs` by `WRITE` once the draft is created) to prevent both pre-draft image
 /// poisoning and 24 h room-slot lockout.
 /// KEYS: `[draft_key, image_key, image_index_key, room_index_key]`
-/// ARGV: `[caller_conn, image_id, image_json, ttl_secs, max_images, index_field, max_drafts]`
+/// ARGV: `[caller_conn, image_id, image_json, ttl_secs, max_images, index_field, max_drafts, image_key_prefix]`
 pub(super) const PUT_IMAGE: &str = r#"
 local cur = redis.call('GET', KEYS[1])
 local slot = nil
@@ -96,6 +107,15 @@ else
     local drafts = redis.call('HGETALL', KEYS[4])
     if (#drafts / 2) >= tonumber(ARGV[7]) then
       return 'too_many_drafts'
+    end
+  end
+  if slot ~= ('img:' .. ARGV[1]) then
+    local stale = redis.call('HGETALL', KEYS[3])
+    for i = 1, #stale, 2 do
+      redis.call('DEL', ARGV[8] .. stale[i])
+    end
+    if #stale > 0 then
+      redis.call('DEL', KEYS[3])
     end
   end
   eff_ttl = math.min(eff_ttl, 60)
