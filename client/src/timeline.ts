@@ -241,6 +241,10 @@ export class LiveTimeline {
   private users: PresenceUser[] = [];
   /** Events arrived while the tab was hidden: reload when it is shown. */
   private dirty = false;
+  /** Timestamp of the most recent timeline event received by this tab (guards against stale sibling broadcasts). */
+  private lastEventAt = 0;
+  /** Fetch timestamp of the newest timeline snapshot applied to this tab (prevents out-of-order rollback). */
+  private lastAppliedAt = 0;
   /** Floating "jump to live entry" pill while newly inserted items are off-screen. */
   private jumpLive: { handle: JumpPillHandle; count: number; target: Element } | null = null;
   /** Shared answer drafts (step 5): Join / Take over on the placeholders. */
@@ -259,9 +263,12 @@ export class LiveTimeline {
       if (msg.room !== room) return;
       const timeline = this.timeline();
       if (!timeline) return;
-      // Only adopt sibling HTML when the URL matches our tab and we need/benefit from an update.
+      // Only adopt sibling HTML when the URL matches our tab and it is at least as fresh as our latest event/apply.
       const myUrl = tabUrl(this.doc, timeline);
       if (myUrl !== msg.url) return;
+      const watermark = Math.max(this.lastEventAt, this.lastAppliedAt);
+      const fetchedAt = typeof msg.fetchedAt === "number" && Number.isFinite(msg.fetchedAt) ? msg.fetchedAt : null;
+      if (watermark > 0 && (fetchedAt === null || fetchedAt < watermark)) return;
       if (this.timer !== null) {
         clearTimeout(this.timer);
         this.timer = null;
@@ -269,7 +276,8 @@ export class LiveTimeline {
       this.dirty = false;
       const changed = this.pending;
       this.pending = new Set();
-      this.applyHtml(timeline, msg.html, changed);
+      const res = this.applyHtml(timeline, msg.html, changed);
+      if (res && fetchedAt !== null) this.lastAppliedAt = Math.max(this.lastAppliedAt, fetchedAt);
       this.onSharedTimeline?.();
     });
     if (options.drafts !== false) {
@@ -316,6 +324,7 @@ export class LiveTimeline {
     }
     client.on("event", (m) => {
       if (m.room !== room || !TIMELINE_EVENTS.test(m.kind)) return;
+      this.lastEventAt = Date.now();
       if (this.locksEnabled && m.kind === "solution.add" && m.by.id !== client.user?.id) {
         this.solutionDoneBy = m.by.name || "GLPI";
         this.applySolution();
@@ -586,13 +595,18 @@ export class LiveTimeline {
     const timeline = this.timeline();
     const url = timeline ? tabUrl(this.doc, timeline) : null;
     if (!timeline || !url) return null;
+    const fetchedAt = Date.now();
     const changed = this.pending;
     this.pending = new Set();
     const resp = await fetch(url, { credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" } }).catch(() => null);
     if (!resp?.ok) return null;
     const html = await resp.text();
+    if (fetchedAt < this.lastAppliedAt) return null;
     const res = this.applyHtml(timeline, html, changed);
-    if (res) this.tabs?.broadcastTimeline(this.room, url, html);
+    if (res) {
+      this.lastAppliedAt = Math.max(this.lastAppliedAt, fetchedAt);
+      this.tabs?.broadcastTimeline(this.room, url, html, fetchedAt);
+    }
     return res;
   }
 

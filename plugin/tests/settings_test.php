@@ -114,12 +114,17 @@ $PLUGIN_HOOKS = [];
 plugin_init_realtime();
 $tags = $PLUGIN_HOOKS[Hooks::ADD_HEADER_TAG]['realtime'] ?? [];
 $featuresTag = null;
+$userTag = null;
 foreach ($tags as $tag) {
     if (($tag['properties']['name'] ?? '') === 'glpi-realtime-features') {
         $featuresTag = $tag['properties']['content'] ?? null;
     }
+    if (($tag['properties']['name'] ?? '') === 'glpi-realtime-user') {
+        $userTag = $tag['properties']['content'] ?? null;
+    }
 }
 check($featuresTag === 'presence,locks,timeline,drafts,bell', 'default meta tag lists all 5 features');
+check($userTag === 'u7:central:p4', 'default meta tag emits user/interface/profile scope');
 check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime']['Ticket']), 'ConcurrencyGuard registered when locks enabled');
 check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']['ITILSolution']), 'SolutionGuard registered when timeline and locks enabled');
 
