@@ -66,10 +66,36 @@ test("regrant: asks GLPI for a new grant, then subscribes again", async () => {
   assert.ok(c.isJoined("Ticket:1"));
 });
 
-test("regrant still subscribes again when GLPI fails, the server decides", async () => {
-  const { ws } = setup(() => Promise.reject(new Error("offline")));
+test("regrant still subscribes again after retries when GLPI keeps failing, the server decides", async () => {
+  FakeWs.all = [];
+  const timers: (() => void)[] = [];
+  let calls = 0;
+  const c = new RealtimeClient({
+    url: "wss://glpi.test/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    setTimeout: (fn) => timers.push(fn),
+    clearTimeout: () => {},
+    random: () => 0.5,
+    regrantJitterMs: 0,
+    regrant: () => {
+      calls++;
+      return Promise.reject(new Error("offline"));
+    },
+  });
+  c.subscribe("Ticket:1");
+  c.start();
+  const ws = FakeWs.all[0]!;
+  ws.serverSays(hello);
+  ws.serverSays({ id: ws.sent[0]!.id, t: "subscribed", room: "Ticket:1" });
   ws.serverSays({ t: "regrant", room: "Ticket:1" });
   await tick();
+  // Two transient retries before falling back to sub so the server decides.
+  timers.shift()!();
+  await tick();
+  timers.shift()!();
+  await tick();
+  assert.equal(calls, 3);
+  assert.equal(ws.sent.length, 2);
   assert.equal(ws.sent.at(-1)!.t, "sub");
 });
 

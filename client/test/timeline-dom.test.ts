@@ -71,7 +71,7 @@ function setup(t: TestContext, served: string[] = []) {
   };
   const tl = new LiveTimeline(document, client, ROOM, "en");
   const timeline = () => document.querySelector(".itil-timeline")!;
-  return { document, tl, sent, emit, fetched, timeline };
+  return { document, client, tl, sent, emit, fetched, timeline };
 }
 
 const settle = async () => {
@@ -474,4 +474,47 @@ test("orphaned live jump pill is dismissed before creating replacement and solut
     true,
     "LiveTimeline renews solution fields lock even if acquired via draft takeover",
   );
+});
+
+test("LiveTimeline detects solution takeover across reconnect and preserves pending keys on failed refresh or invalid sibling HTML", async (t) => {
+  const updatedHtml = `<div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "edited-v2")}</div>`;
+  let failNext = true;
+  const { document, emit, client, tl } = setup(t, [updatedHtml]);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    if (failNext) {
+      failNext = false;
+      return { ok: false, status: 503, text: async () => "" } as Response;
+    }
+    return { ok: true, status: 200, text: async () => updatedHtml } as Response;
+  }) as typeof fetch;
+  t.after(() => (globalThis.fetch = origFetch));
+
+  // 1. Fast self-reconnect replaying our own previous conn must NOT trigger solutionLost.
+  emit("lock", { room: ROOM, scope: "solution", holder: { id: ME.id, name: ME.name, conn: ME.conn, since: 1 } });
+  client.conn = "c-me-fast";
+  emit("lock", { room: ROOM, scope: "solution", holder: { id: ME.id, name: ME.name, conn: ME.conn, since: 1 } });
+  assert.doesNotMatch(
+    document.getElementById("glpi-rt-solution-note")?.textContent ?? "",
+    /took over/,
+    "own previous conn replayed on fast reconnect is not a solution takeover",
+  );
+
+  // Genuine solution takeover across reconnect conn change must show solutionLost note.
+  emit("lock", { room: ROOM, scope: "solution", holder: { id: ME.id, name: ME.name, conn: "c-me-fast", since: 1 } });
+  client.conn = "c-me-reconnected";
+  emit("lock", { room: ROOM, scope: "solution", holder: { id: BOB.id, name: BOB.name, conn: BOB.conn, since: 2 } });
+  assert.match(
+    document.getElementById("glpi-rt-solution-note")?.textContent ?? "",
+    /Bob took over the solution/,
+    "solution takeover detected even after client.conn changed on reconnect",
+  );
+
+  // 2. Failed refresh must preserve pending edited item keys so the retry replaces ITILFollowup:1!
+  emit("event", { room: ROOM, kind: "followup.update", by: { id: BOB.id, name: BOB.name }, item: { type: "ITILFollowup", id: 1 } });
+  const r1 = await tl.refresh();
+  assert.equal(r1, null, "failed fetch returns null");
+  const r2 = await tl.refresh();
+  assert.deepEqual(r2?.replaced, ["ITILFollowup:1"], "pending key preserved across failed refresh");
+  assert.match(document.querySelector('[data-items-id="1"]')?.textContent ?? "", /edited-v2/);
 });

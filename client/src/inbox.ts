@@ -761,7 +761,12 @@ export class InboxApi {
   private async json(url: string, body?: unknown): Promise<unknown> {
     const init: RequestInit = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: glpiHeaders(globalThis.document, body !== undefined) };
     if (body !== undefined) init.body = JSON.stringify(body);
-    const resp = await this.fetchFn(url, init);
+    let resp: Response;
+    try {
+      resp = await this.fetchFn(url, init);
+    } catch {
+      return null;
+    }
     const cacheHeader = resp.headers?.get?.("X-GLPI-Realtime-Cache");
     if (cacheHeader) this.onCacheHeader?.(cacheHeader);
     if (!resp.ok && resp.status !== 403) return null;

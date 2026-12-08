@@ -21,6 +21,8 @@ export interface TransportOptions {
   scope?: string | null;
   /** Time (ms) to wait for the SharedWorker to send `ready` before falling back to direct WS. */
   readyTimeoutMs?: number;
+  /** Time (ms) to wait for the SharedWorker's first server message after `ready` before trying direct WS. */
+  handshakeTimeoutMs?: number;
   /** Called whenever the active transport is determined (or switches to direct fallback). */
   onTransport?: (kind: TransportKind) => void;
 }
@@ -36,11 +38,13 @@ interface SharedWorkerLike {
 }
 
 const DEFAULT_READY_TIMEOUT_MS = 1_500;
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
 
 export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket {
   const win = opts.win ?? (typeof window !== "undefined" ? window : undefined);
   const NativeWs = ((win as unknown as { WebSocket?: typeof WebSocket } | undefined)?.WebSocket ?? globalThis.WebSocket);
   const readyTimeoutMs = opts.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+  const handshakeTimeoutMs = opts.handshakeTimeoutMs ?? Math.max(readyTimeoutMs, DEFAULT_HANDSHAKE_TIMEOUT_MS);
   let sharedDisabled =
     !win
     || opts.scope === null
@@ -57,6 +61,8 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
     private worker: SharedWorkerLike | null = null;
     private ready = false;
     private closed = false;
+    /** True when this connection fell back to direct WS after a worker-side handshake failure. */
+    private fallbackCandidate = false;
     private readonly queued: string[] = [];
     private readyTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly onPageHideBound: (ev: Event) => void;
@@ -88,17 +94,23 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
         const worker = new SW(opts.workerUrl, { name: workerName });
         this.worker = worker;
         worker.onerror = () => {
-          if (!this.ready && !this.closed) this.fallbackToDirect();
+          if (this.worker !== worker || this.closed) return;
+          if (!this.ready) this.fallbackToDirect(true);
+          else if (!sharedVerified) this.fallbackToDirect(false);
+          else this.handleWorkerClose(1006);
         };
-        worker.port.onmessage = (ev) => this.handleWorkerMsg(ev.data);
+        worker.port.onmessage = (ev) => {
+          if (this.worker !== worker || this.closed) return;
+          this.handleWorkerMsg(ev.data);
+        };
         worker.port.start();
         win.addEventListener("pagehide", this.onPageHideBound);
         this.readyTimer = setTimeout(() => {
-          if (!this.ready && !this.closed) this.fallbackToDirect();
+          if (!this.ready && !this.closed) this.fallbackToDirect(true);
         }, readyTimeoutMs);
         (this.readyTimer as { unref?: () => void }).unref?.();
       } catch {
-        this.fallbackToDirect();
+        this.fallbackToDirect(true);
       }
     }
 
@@ -122,17 +134,18 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
       win?.removeEventListener("pagehide", this.onPageHideBound);
       win?.removeEventListener("pageshow", this.onPageShowBound);
       if (this.direct) {
-        this.direct.close(code);
+        const direct = this.direct;
         this.direct = null;
-      }
-      if (this.worker) {
-        this.post({ type: "close", code });
         try {
-          this.worker.port.close();
+          // WHATWG WebSocket.close only permits 1000 or 3000-4999.
+          if (code === 1000 || (code >= 3000 && code <= 4999)) direct.close(code);
+          else direct.close();
         } catch {
           /* ignore */
         }
-        this.worker = null;
+      }
+      if (this.worker) {
+        this.detachWorker(code);
       }
     }
 
@@ -148,11 +161,12 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
           this.post({ type: "send", text });
         }
         // If the SharedWorker's first WebSocket handshake hangs without delivering hello
-        // (e.g. strict worker network context or self-signed cert), fall back to direct WS.
+        // (e.g. strict worker network context or self-signed cert), try direct WS without
+        // permanently disabling SharedWorker unless direct WS proves it succeeds.
         if (!sharedVerified) {
           this.readyTimer = setTimeout(() => {
-            if (!sharedVerified && !this.closed) this.fallbackToDirect();
-          }, readyTimeoutMs);
+            if (!sharedVerified && !this.closed) this.fallbackToDirect(false);
+          }, handshakeTimeoutMs);
           (this.readyTimer as { unref?: () => void }).unref?.();
         }
         return;
@@ -169,41 +183,50 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
       }
       if (msg.type === "close" && typeof msg.code === "number") {
         if (!sharedVerified && msg.code !== 1000 && msg.code !== CLOSE_REVOKED) {
-          this.fallbackToDirect();
+          this.fallbackToDirect(false);
           return;
         }
-        this.closed = true;
-        this.clearReadyTimer();
-        win?.removeEventListener("pagehide", this.onPageHideBound);
-        win?.removeEventListener("pageshow", this.onPageShowBound);
-        try {
-          this.worker?.port.close();
-        } catch {
-          /* ignore */
-        }
-        this.worker = null;
-        this.onclose?.({ code: msg.code });
+        this.handleWorkerClose(msg.code);
       }
     }
 
-    private fallbackToDirect(): void {
-      sharedDisabled = true;
+    private detachWorker(closeCode?: number): void {
+      const worker = this.worker;
+      if (!worker) return;
+      this.worker = null;
+      worker.onerror = null;
+      worker.port.onmessage = null;
+      if (closeCode !== undefined) {
+        try {
+          worker.port.postMessage({ type: "close", code: closeCode } satisfies PortToWorker);
+        } catch {
+          /* ignore */
+        }
+      }
+      try {
+        worker.port.close();
+      } catch {
+        /* ignore */
+      }
+    }
+
+    private handleWorkerClose(code: number): void {
+      if (this.closed) return;
+      this.closed = true;
       this.clearReadyTimer();
       win?.removeEventListener("pagehide", this.onPageHideBound);
       win?.removeEventListener("pageshow", this.onPageShowBound);
-      if (this.worker) {
-        try {
-          this.worker.port.postMessage({ type: "close", code: 1001 } satisfies PortToWorker);
-        } catch {
-          /* ignore */
-        }
-        try {
-          this.worker.port.close();
-        } catch {
-          /* ignore */
-        }
-        this.worker = null;
-      }
+      this.detachWorker();
+      this.onclose?.({ code });
+    }
+
+    private fallbackToDirect(permanent: boolean): void {
+      if (permanent) sharedDisabled = true;
+      else this.fallbackCandidate = true;
+      this.clearReadyTimer();
+      win?.removeEventListener("pagehide", this.onPageHideBound);
+      win?.removeEventListener("pageshow", this.onPageShowBound);
+      this.detachWorker(1001);
       this.openDirect();
     }
 
@@ -211,7 +234,14 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
       opts.onTransport?.("direct");
       const ws = new NativeWs(this.url);
       this.direct = ws;
-      ws.onmessage = (ev) => this.onmessage?.(ev);
+      ws.onmessage = (ev) => {
+        if (this.fallbackCandidate) {
+          // Direct WS succeeded where SharedWorker failed (e.g. worker cert/CSP): latch fallback.
+          sharedDisabled = true;
+          this.fallbackCandidate = false;
+        }
+        this.onmessage?.(ev);
+      };
       ws.onclose = (ev) => this.onclose?.(ev);
       for (const text of this.queued.splice(0)) {
         try {
@@ -226,7 +256,7 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
       try {
         this.worker?.port.postMessage(msg);
       } catch {
-        if (!this.ready && !this.closed) this.fallbackToDirect();
+        if (!this.ready && !this.closed) this.fallbackToDirect(true);
       }
     }
 

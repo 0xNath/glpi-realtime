@@ -46,7 +46,7 @@ function setup(t: TestContext) {
     $(sel).dispatchEvent(e);
     return e;
   };
-  return { document, editor, sent, emit, $, bar, fire };
+  return { document, client, editor, sent, emit, $, bar, fire };
 }
 
 test("an edit asks for the lock; nothing is blocked while the fields are free", (t) => {
@@ -294,4 +294,37 @@ test("unrelated forbidden errors do not poison editor.state.forbidden, and subsc
   // Re-subscribing after rights are restored clears forbidden so edits request locks again.
   emit("subscribed", { room: ROOM });
   assert.equal(editor.state.forbidden, false, "subscribed resets forbidden");
+});
+
+test("FieldsEditor detects takeover across reconnect conn change, ignores fast self-reconnect replay, marks stale on resync, and resets on two-step replaced form", (t) => {
+  const { document, client, emit, editor } = setup(t);
+  // 1. We hold the lock on conn c-me; fast reconnect replays our own old conn before server reaps it.
+  emit("lock", { room: ROOM, holder: holder(ME) });
+  assert.equal(editor.state.mode(), "mine");
+  client.conn = "c-me-fast";
+  emit("lock", { room: ROOM, holder: holder(ME) });
+  assert.notEqual(editor.state.mode(), "lost", "own previous conn replayed on fast reconnect is not a takeover");
+
+  // Re-acquire on c-me-fast, then reconnect to c-me-2 while Bob took over -> MUST be lost!
+  emit("lock", { room: ROOM, holder: { ...holder(ME), conn: "c-me-fast" } });
+  client.conn = "c-me-2";
+  emit("lock", { room: ROOM, holder: holder(BOB) });
+  assert.equal(editor.state.mode(), "lost", "takeover across reconnect conn change must be reported as lost");
+
+  // 2. Two-step GLPI tab reload (removes old form -> attach sees null -> inserts new form -> attach resets stale/lost).
+  const tab = document.getElementById("tab")!;
+  document.getElementById("itil-form")!.remove();
+  editor.attach();
+  const newForm = document.createElement("form");
+  newForm.id = "itil-form";
+  newForm.innerHTML = `<input name="name" value="Fresh"><button name="update" type="submit">Save</button>`;
+  tab.prepend(newForm);
+  editor.attach();
+  assert.equal(editor.state.lost, false, "two-step replaced form resets lost");
+  assert.equal(editor.state.stale, false, "two-step replaced form resets stale");
+
+  // 3. Server sends resync -> fields marked stale so user refreshes before overwriting missed changes.
+  emit("lock", { room: ROOM, holder: null });
+  emit("resync", {});
+  assert.equal(editor.state.mode(), "stale", "resync marks fields stale");
 });

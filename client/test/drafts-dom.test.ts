@@ -853,3 +853,87 @@ test("SharedDrafts: slow rev-1 image resolution cannot overwrite newer rev-2 pre
   assert.ok(!iframe.srcdoc.includes("rev1"), "rev 1 must not reappear");
   drafts.destroy();
 });
+
+test("reopening answer block with a new TinyMCE instance re-binds live edits, submit respects defaultPrevented, and failed image/handoff recover", async () => {
+  const { document, drafts, emit, sent } = setup();
+  const { block, editor: ed1 } = answerBlock(document);
+  const area = block.querySelector<HTMLTextAreaElement>("textarea[name='content']")!;
+
+  // 1. Open, edit, close.
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  ed1.type("<p>first</p>");
+  await debounce();
+  assert.equal(sent.filter((m) => m.t === "draft").length, 1);
+  block.dispatchEvent(event("hidden.bs.collapse", {}, { bubbles: true }));
+
+  // 2. GLPI destroys TinyMCE and mounts a brand-new Editor instance on the SAME block element.
+  let html2 = "";
+  const listeners2: Array<() => void> = [];
+  const ed2 = {
+    initialized: true,
+    getContent: () => html2,
+    setContent: (h: string) => { html2 = h; },
+    on: (_ev: string, fn: () => void) => listeners2.push(fn),
+    type: (h: string) => { html2 = h; listeners2.forEach((f) => f()); },
+  };
+  (globalThis as any).tinymce = { get: (id: string) => (id === area.id ? ed2 : null) };
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+  await debounce(); // let initial opened() scheduleSave finish while editor is empty
+  ed2.type("<p>second editor instance</p>");
+  await debounce();
+  const afterReopen = sent.filter((m) => m.t === "draft");
+  assert.equal(afterReopen.length, 2, "new TinyMCE instance on reused block must trigger draft share");
+  assert.ok(afterReopen[1].html.includes("second editor instance"));
+
+  // 3. Submit prevented by validation / solution lock must NOT stop sharing or wipe draft.
+  const form = document.createElement("form");
+  block.append(form);
+  form.addEventListener("submit", (e) => e.preventDefault());
+  form.dispatchEvent(event("submit", {}, { bubbles: true, cancelable: true }));
+  ed2.type("<p>still sharing after prevented submit</p>");
+  await debounce();
+  assert.equal(sent.filter((m) => m.t === "draft").length, 3, "prevented submit must not stop sharing");
+
+  // 4. Failed draft_image_put removes image from uploadedImages so retry uploads it again.
+  const png = "iVBORw0KGgoA";
+  ed2.type(`<p><img src="data:image/png;base64,${png}"></p>`);
+  await debounce();
+  const putIdx = sent.findIndex((m) => m.t === "draft_image_put");
+  assert.ok(putIdx >= 0);
+  emit("error", { id: putIdx + 1, code: "internal", message: "temporarily unavailable" });
+  ed2.type(`<p>retry <img src="data:image/png;base64,${png}"></p>`);
+  await debounce();
+  assert.equal(sent.filter((m) => m.t === "draft_image_put").length, 2, "failed image upload retried on next save");
+
+  // 5. Failed draft_handoff restores writer's shared state.
+  const handoffBtn = block.querySelector<HTMLButtonElement>(".glpi-rt-draft-bar button");
+  assert.ok(handoffBtn, "Hand off button present");
+  handoffBtn.click();
+  const handoffIdx = sent.findIndex((m) => m.t === "draft_handoff");
+  assert.ok(handoffIdx >= 0);
+  emit("error", { id: handoffIdx + 1, code: "internal", message: "temporarily unavailable" });
+  ed2.type("<p>after failed handoff</p>");
+  await debounce();
+  assert.ok(
+    sent.filter((m) => m.t === "draft").some((m) => m.html.includes("after failed handoff")),
+    "failed handoff restores writer sharing",
+  );
+
+  // 6. Handoff failing with `locked` (someone else already took over) must NOT restore shared mode.
+  const handoffBtn2 = block.querySelector<HTMLButtonElement>(".glpi-rt-draft-bar button");
+  assert.ok(handoffBtn2, "Hand off button restored");
+  handoffBtn2.click();
+  const handoffIdx2 = sent.map((m) => m.t).lastIndexOf("draft_handoff");
+  emit("error", { id: handoffIdx2 + 1, code: "locked", message: "someone else writes it" });
+  const draftsBeforeLocked = sent.filter((m) => m.t === "draft").length;
+  ed2.type("<p>should stay local after locked handoff</p>");
+  await debounce();
+  assert.equal(
+    sent.filter((m) => m.t === "draft").length,
+    draftsBeforeLocked,
+    "locked handoff error must not restore live sharing",
+  );
+  drafts.destroy();
+});

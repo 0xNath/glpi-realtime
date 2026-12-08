@@ -390,3 +390,12 @@ test("custom plugin event preserves detail.message through parseList and renders
   assert.equal(eventText(parsed!.items[0]!, "priority", en), "Sensitive data detected");
   assert.equal(eventText(item({ event: "unknown_custom", detail: null }), "priority", en), en.events.updated);
 });
+
+test("InboxApi.list/act/assign catch network errors cleanly instead of throwing unhandled rejections", async () => {
+  const { InboxApi } = await import("../src/inbox.ts");
+  const api = new InboxApi("/glpi", async () => {
+    throw new TypeError("Failed to fetch");
+  });
+  assert.equal(await api.list(), null, "network error resolves to null instead of rejecting");
+  assert.equal(await api.assign("Ticket:1"), null);
+});

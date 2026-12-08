@@ -229,6 +229,10 @@ export class LiveTimeline {
   private readonly onSharedTimeline: (() => void) | null;
   private composing: string | null = null;
   private solutionHolder: Holder | null = null;
+  /** Whether we held the solution lock on our previous/current connection (survives conn ID change on reconnect). */
+  private solutionMine = false;
+  /** Connection ID under which we held the solution lock (prevents false self-takeover on fast reconnect). */
+  private solutionConn: string | null = null;
   /** Who holds the item's fields (step 4 lock). */
   private fieldsHolder: Holder | null = null;
   /** We hold the fields for an answer that changes the status. */
@@ -236,7 +240,10 @@ export class LiveTimeline {
   /** "ce ticket", "this change"... */
   private readonly it: string;
   private solutionDoneBy: string | null = null;
-  private pending = new Set<string>();
+  /** Someone else took over our active solution lock: keep showing the warning in applySolution(). */
+  private solutionLostBy: string | null = null;
+  /** Edited item keys awaiting DOM replacement mapped to their latest event timestamp. */
+  private pending = new Map<string, number>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private users: PresenceUser[] = [];
   /** Events arrived while the tab was hidden: reload when it is shown. */
@@ -269,15 +276,19 @@ export class LiveTimeline {
       const watermark = Math.max(this.lastEventAt, this.lastAppliedAt);
       const fetchedAt = typeof msg.fetchedAt === "number" && Number.isFinite(msg.fetchedAt) ? msg.fetchedAt : null;
       if (watermark > 0 && (fetchedAt === null || fetchedAt < watermark)) return;
+      const changed = new Set(this.pending.keys());
+      const res = this.applyHtml(timeline, msg.html, changed);
+      if (!res) return;
       if (this.timer !== null) {
         clearTimeout(this.timer);
         this.timer = null;
       }
       this.dirty = false;
-      const changed = this.pending;
-      this.pending = new Set();
-      const res = this.applyHtml(timeline, msg.html, changed);
-      if (res && fetchedAt !== null) this.lastAppliedAt = Math.max(this.lastAppliedAt, fetchedAt);
+      const cutoff = fetchedAt ?? Date.now();
+      for (const [k, ts] of Array.from(this.pending.entries())) {
+        if (ts <= cutoff) this.pending.delete(k);
+      }
+      if (fetchedAt !== null) this.lastAppliedAt = Math.max(this.lastAppliedAt, fetchedAt);
       this.onSharedTimeline?.();
     });
     if (options.drafts !== false) {
@@ -328,9 +339,16 @@ export class LiveTimeline {
           return;
         }
         if (m.room !== room || m.scope !== "solution") return;
-        const wasMine = this.solutionHolder?.conn === client.conn && !!client.conn;
+        const wasMine = this.solutionMine;
+        const prevSolutionConn = this.solutionConn;
         this.solutionHolder = m.holder;
-        if (wasMine && m.holder && m.holder.conn !== client.conn) this.note(this.t.solutionLost(m.holder.name));
+        this.solutionMine = !!m.holder && m.holder.conn === client.conn && !!client.conn;
+        this.solutionConn = this.solutionMine ? client.conn : null;
+        if (wasMine && m.holder && !this.solutionMine && m.holder.conn !== prevSolutionConn) {
+          this.solutionLostBy = m.holder.name;
+        } else if (this.solutionMine || !m.holder) {
+          this.solutionLostBy = null;
+        }
         this.applySolution();
       });
     }
@@ -341,7 +359,7 @@ export class LiveTimeline {
         this.solutionDoneBy = m.by.name || "GLPI";
         this.applySolution();
       }
-      if (m.item) this.pending.add(`${m.item.type}:${m.item.id}`);
+      if (m.item) this.pending.set(`${m.item.type}:${m.item.id}`, this.lastEventAt);
       this.schedule();
     });
     client.on("subscribed", (m) => {
@@ -392,7 +410,13 @@ export class LiveTimeline {
 
   private done(): void {
     if (this.locksEnabled) {
-      if (this.composing === "solution") this.client.unlock(this.room, "solution");
+      if (this.composing === "solution") {
+        this.client.unlock(this.room, "solution");
+        if (this.solutionLostBy) {
+          this.solutionLostBy = null;
+          this.applySolution();
+        }
+      }
       this.releaseFields();
     }
     this.composing = null;
@@ -494,11 +518,13 @@ export class LiveTimeline {
     const fields = this.fieldsBusy() ? this.fieldsHolder!.name : null;
     const why = this.solutionDoneBy
       ? this.t.solutionDone(this.solutionDoneBy)
-      : other
-        ? this.t.solutionBusy(other)
-        : fields
-          ? this.t.fieldsBusy(fields, this.it)
-          : "";
+      : this.solutionLostBy
+        ? this.t.solutionLost(this.solutionLostBy)
+        : other
+          ? this.t.solutionBusy(other)
+          : fields
+            ? this.t.fieldsBusy(fields, this.it)
+            : "";
     this.doc.querySelectorAll<HTMLElement>("[data-bs-target='#new-ITILSolution-block']").forEach((b) => {
       if (b.closest(SEL.solutionBlock)) return; // its own close button
       b.classList.toggle("disabled", !!why);
@@ -608,17 +634,18 @@ export class LiveTimeline {
     const url = timeline ? tabUrl(this.doc, timeline) : null;
     if (!timeline || !url) return null;
     const fetchedAt = Date.now();
-    const changed = this.pending;
-    this.pending = new Set();
+    const changed = new Set(this.pending.keys());
     const resp = await fetch(url, { credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" } }).catch(() => null);
     if (!resp?.ok) return null;
-    const html = await resp.text();
-    if (fetchedAt < this.lastAppliedAt) return null;
+    const html = await resp.text().catch(() => null);
+    if (html === null || fetchedAt < this.lastAppliedAt) return null;
     const res = this.applyHtml(timeline, html, changed);
-    if (res) {
-      this.lastAppliedAt = Math.max(this.lastAppliedAt, fetchedAt);
-      this.tabs?.broadcastTimeline(this.room, url, html, fetchedAt);
+    if (!res) return null;
+    for (const [k, ts] of Array.from(this.pending.entries())) {
+      if (ts <= fetchedAt) this.pending.delete(k);
     }
+    this.lastAppliedAt = Math.max(this.lastAppliedAt, fetchedAt);
+    this.tabs?.broadcastTimeline(this.room, url, html, fetchedAt);
     return res;
   }
 

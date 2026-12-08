@@ -178,19 +178,29 @@ function attachCard(el: HTMLElement, id: number): void {
   if (!Popover) return;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let popover: BootstrapPopoverInstance | null = null;
+  let boundTip: Element | null = null;
   const overCard = () => !!popover?.tip?.matches(":hover");
+  const isActivePopover = () => {
+    if (!popover) return false;
+    return typeof Popover.getInstance === "function" ? Popover.getInstance(el) === popover : true;
+  };
   const scheduleHide = () => {
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
+      if (!el.isConnected || !isActivePopover()) return;
       if (overCard() || el.matches(":hover")) return scheduleHide();
-      popover?.hide();
+      try {
+        popover?.hide();
+      } catch {
+        /* already disposed */
+      }
     }, 300);
   };
   const show = async () => {
     clearTimeout(hideTimer);
     const html = await cardHtml(id);
     if (!html || !el.isConnected || !el.matches(":hover, :focus")) return;
-    if (!popover) {
+    if (!popover || !isActivePopover()) {
       popover = new Popover(el, {
         html: true,
         sanitize: false, // GLPI's own HTML, as in GLPI's helper
@@ -212,7 +222,11 @@ function attachCard(el: HTMLElement, id: number): void {
     const active = popover;
     document.querySelectorAll(".popover").forEach((p) => p !== active.tip && p.classList.contains("glpi-rt-card") && p.remove());
     active.show();
-    active.tip?.addEventListener("mouseleave", scheduleHide);
+    if (active.tip && active.tip !== boundTip) {
+      boundTip?.removeEventListener("mouseleave", scheduleHide);
+      boundTip = active.tip;
+      active.tip.addEventListener("mouseleave", scheduleHide);
+    }
   };
   el.tabIndex = 0;
   el.addEventListener("mouseenter", () => void show());

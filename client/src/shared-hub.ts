@@ -18,6 +18,8 @@ export const MAX_WATCHED_ROOMS = 200;
 export const PORT_HEARTBEAT_MS = 10_000;
 /** Maximum silence from a port before it is pruned as a crashed/frozen tab (ms). */
 export const PORT_STALE_MS = 30_000;
+/** Close code sent by RealtimeClient when its missed-pong watchdog detects a dead socket. */
+export const CLOSE_HEARTBEAT_TIMEOUT = 4008;
 
 export interface PortLike {
   postMessage(msg: unknown): void;
@@ -96,10 +98,13 @@ export class SharedHub {
 
   private ws: UpstreamSocket | null = null;
   private hello: ServerMsgOf<"hello"> | null = null;
+  private lastUpstreamAt = 0;
+  private upstreamPingIntervalMs = 0;
   private lastSentActive = true;
   private lastSentWatchKey = "";
 
   private readonly joinedRooms = new Set<string>();
+  private readonly watchedRooms = new Set<string>();
   private readonly subInFlight = new Set<string>();
   private readonly roomPorts = new Map<string, Set<string>>();
   private readonly pendingWire = new Map<number, PendingWireReq>();
@@ -208,6 +213,24 @@ export class SharedHub {
       return;
     }
     if (msg.type === "close") {
+      if (
+        msg.code === CLOSE_HEARTBEAT_TIMEOUT &&
+        this.ws &&
+        this.hello &&
+        this.upstreamPingIntervalMs > 0 &&
+        this.now() - this.lastUpstreamAt >= this.upstreamPingIntervalMs
+      ) {
+        // A tab's missed-pong watchdog fired and the upstream socket has also been silent for
+        // at least one ping interval: tear down the half-open upstream socket for all tabs.
+        const dead = this.ws;
+        this.handleUpstreamClose(dead, 1006);
+        try {
+          dead.close(1000);
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
       this.detach(portId);
       return;
     }
@@ -273,7 +296,7 @@ export class SharedHub {
           this.roomPorts.set(room, set);
         }
         set.add(p.id);
-        if (this.joinedRooms.has(room) && !this.regrantPending.has(room)) {
+        if (this.joinedRooms.has(room) && !this.regrantPending.has(room) && !this.subInFlight.has(room)) {
           // Room already subscribed upstream: replay subscribed + cached state locally.
           this.sendMsgToPort(p.id, { v: VERSION, ...(clientId !== undefined ? { id: clientId } : {}), t: "subscribed", room });
           this.replayRoomState(p.id, room);
@@ -286,8 +309,6 @@ export class SharedHub {
           return;
         }
         if (!this.subInFlight.has(room)) {
-          this.regrantPending.delete(room);
-          this.regrantPort.delete(room);
           this.subInFlight.add(room);
           this.sendUpstream(wire, { portId: p.id, clientId, room, kind: "sub" });
         }
@@ -300,8 +321,9 @@ export class SharedHub {
       case "watch": {
         p.watched = Array.isArray(wire.rooms) ? wire.rooms.filter((r): r is string => typeof r === "string") : [];
         this.syncWatch();
-        // Replay cached presence for watched rooms already known by the worker.
+        // Replay cached presence only for rooms currently joined or actively watched upstream.
         for (const room of p.watched) {
+          if (!this.joinedRooms.has(room) && !this.watchedRooms.has(room)) continue;
           const cached = this.presenceCache.get(room);
           if (cached) this.sendMsgToPort(p.id, cached);
         }
@@ -477,6 +499,7 @@ export class SharedHub {
 
   private handleUpstreamMessage(ws: UpstreamSocket, raw: unknown): void {
     if (ws !== this.ws) return;
+    this.lastUpstreamAt = this.now();
     const msg = parse(raw);
     if (!msg) return;
 
@@ -486,7 +509,9 @@ export class SharedHub {
     switch (msg.t) {
       case "hello": {
         this.hello = msg;
+        this.upstreamPingIntervalMs = msg.ping_interval > 0 ? Math.max(5_000, msg.ping_interval * 1000) : 0;
         this.joinedRooms.clear();
+        this.watchedRooms.clear();
         this.subInFlight.clear();
         this.presenceCache.clear();
         this.lockCache.clear();
@@ -551,7 +576,9 @@ export class SharedHub {
         return;
       }
       case "presence": {
-        this.presenceCache.set(msg.room, msg);
+        if (this.roomPorts.has(msg.room) || this.watchedRooms.has(msg.room)) {
+          this.presenceCache.set(msg.room, msg);
+        }
         const delivered = new Set<string>();
         for (const pid of this.roomPorts.get(msg.room) ?? []) {
           delivered.add(pid);
@@ -745,6 +772,16 @@ export class SharedHub {
                   if (set.size === 0) this.roomPorts.delete(room);
                 }
               }
+            } else if (this.regrantPending.has(room)) {
+              const chosen = this.regrantPort.get(room);
+              const subs = this.roomPorts.get(room);
+              if (subs && subs.size > 0 && (!chosen || !subs.has(chosen))) {
+                const next = subs.values().next().value;
+                if (next) {
+                  this.regrantPort.set(room, next);
+                  this.sendMsgToPort(next, { v: VERSION, t: "regrant", room });
+                }
+              }
             }
             return;
           }
@@ -792,6 +829,13 @@ export class SharedHub {
       }
       case "watching": {
         const active = new Set(msg.rooms);
+        this.watchedRooms.clear();
+        for (const r of active) this.watchedRooms.add(r);
+        for (const room of Array.from(this.presenceCache.keys())) {
+          if (!this.joinedRooms.has(room) && !this.roomPorts.has(room) && !active.has(room)) {
+            this.presenceCache.delete(room);
+          }
+        }
         for (const p of this.ports.values()) {
           if (p.watched.length === 0) continue;
           const rooms = p.watched.filter((r) => active.has(r));
@@ -829,7 +873,10 @@ export class SharedHub {
   private resetUpstream(): void {
     this.ws = null;
     this.hello = null;
+    this.lastUpstreamAt = 0;
+    this.upstreamPingIntervalMs = 0;
     this.joinedRooms.clear();
+    this.watchedRooms.clear();
     this.subInFlight.clear();
     this.pendingWire.clear();
     this.presenceCache.clear();
@@ -912,7 +959,7 @@ export class SharedHub {
       this.clearRoomCaches(room);
     } else {
       this.releasePortDrafts(portId, room);
-      if (this.regrantPending.has(room) && this.regrantPort.get(room) === portId) {
+      if (this.regrantPending.has(room) && this.regrantPort.get(room) === portId && !this.subInFlight.has(room)) {
         // The tab chosen to refresh the grant left before replying: delegate regrant to a survivor.
         const next = set.values().next().value;
         if (next) {
@@ -949,7 +996,7 @@ export class SharedHub {
   }
 
   private clearRoomCaches(room: string): void {
-    this.presenceCache.delete(room);
+    if (!this.watchedRooms.has(room)) this.presenceCache.delete(room);
     this.lockCache.delete(lockKey(room, "fields"));
     this.lockCache.delete(lockKey(room, "solution"));
     this.localLockOwner.delete(lockKey(room, "fields"));
@@ -998,6 +1045,14 @@ export class SharedHub {
       if (union.size >= MAX_WATCHED_ROOMS) break;
     }
     const rooms = Array.from(union).sort();
+    for (const room of Array.from(this.watchedRooms)) {
+      if (!union.has(room)) {
+        this.watchedRooms.delete(room);
+        if (!this.joinedRooms.has(room) && !this.roomPorts.has(room)) {
+          this.presenceCache.delete(room);
+        }
+      }
+    }
     const key = rooms.join(",");
     if (key === this.lastSentWatchKey) return;
     this.lastSentWatchKey = key;
