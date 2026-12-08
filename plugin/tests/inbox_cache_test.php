@@ -91,6 +91,17 @@ InboxCache::invalidateAll();
 InboxCache::set(7, $ctxBase, $payload, $genBeforeDb);
 check(InboxCache::get(7, $ctxBase) === null, 'stale DB result stamped with pre-invalidation gen is ignored');
 
+// 4c2. Concurrent per-user invalidateUsers([7]) between get() and set($expectedGen) never caches stale DB output.
+check(InboxCache::get(7, $ctxBase) === null, 'miss observes pre-query per-user generation');
+$userGenBeforeDb = InboxCache::$lastGen;
+InboxCache::invalidateUsers([7]);
+InboxCache::set(7, $ctxBase, $payload, $userGenBeforeDb);
+check(InboxCache::get(7, $ctxBase) === null, 'stale DB result stamped with pre-invalidateUsers gen is ignored');
+// Fresh query after invalidateUsers([7]) populates and hits cleanly.
+check(InboxCache::get(7, $ctxBase) === null, 'fresh miss observes bumped per-user generation');
+InboxCache::set(7, $ctxBase, $payload, InboxCache::$lastGen);
+check(InboxCache::get(7, $ctxBase) === $payload, 'fresh DB result after invalidateUsers hits cleanly');
+
 // 4d. Entity transfer invalidates all cached inboxes on flush (old-entity technicians lose cached titles).
 InboxCache::set(7, $ctxBase, $payload);
 InboxCache::set(8, $ctxBase, $payload);

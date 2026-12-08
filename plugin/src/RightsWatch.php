@@ -163,15 +163,19 @@ final class RightsWatch
                 foreach ($chunk as $i => $uid) {
                     $hashes = is_array($res[$i] ?? null) ? $res[$i] : [];
                     $toDel = [Valkey::key('us:' . $uid)];
+                    $validHashes = [];
                     foreach ($hashes as $h) {
                         if (is_string($h) && $h !== '') {
-                            Grants::revokeSession($r, $h);
+                            $validHashes[] = $h;
                             $toDel[] = SessionToken::sessionKey($h);
-                            $toDel[] = Valkey::key('gs:' . $h);
                         }
                     }
+                    // Delete session keys first so keyspace revocation disconnects WebSockets immediately.
                     foreach (array_chunk($toDel, 200) as $delChunk) {
                         $r->del($delChunk);
+                    }
+                    foreach ($validHashes as $h) {
+                        Grants::revokeSession($r, $h);
                     }
                 }
             }
@@ -251,26 +255,59 @@ final class RightsWatch
             $index = Valkey::key('us:' . $uid);
             $hashes = $sessionsByUid[$uid] ?? [];
             $toDel = [$index];
+            $validHashes = [];
             foreach ($hashes as $h) {
                 if (is_string($h) && $h !== '') {
+                    $validHashes[] = $h;
                     $toDel[] = SessionToken::sessionKey($h);
-                    $toDel[] = Valkey::key('gs:' . $h);
                 }
             }
+            // Delete session keys first so keyspace revocation disconnects WebSockets immediately.
             foreach (array_chunk($toDel, 200) as $delChunk) {
                 $r->del($delChunk);
             }
+            foreach ($validHashes as $h) {
+                Grants::revokeSession($r, $h);
+            }
         }
 
-        $rooms = [];
+        // Check liveness of regrant session hashes in one pipeline to prune expired entries from rt:us:{uid}.
+        $regrant = array_values(array_diff($regrant, $revoke));
+        /** @var list<array{0: int, 1: string}> $regrantPairs */
+        $regrantPairs = [];
         foreach ($regrant as $uid) {
             foreach ($sessionsByUid[$uid] ?? [] as $h) {
-                if (!is_string($h) || $h === '') {
+                if (is_string($h) && $h !== '') {
+                    $regrantPairs[] = [$uid, $h];
+                }
+            }
+        }
+        $rooms = [];
+        foreach (array_chunk($regrantPairs, 200) as $chunk) {
+            $pipe = $r->multi(Redis::PIPELINE);
+            foreach ($chunk as [, $h]) {
+                $pipe->exists(SessionToken::sessionKey($h));
+            }
+            $alive = $pipe->exec();
+            /** @var array<int, list<string>> $deadByUid */
+            $deadByUid = [];
+            foreach ($chunk as $i => [$uid, $h]) {
+                $exists = is_array($alive) ? ($alive[$i] ?? false) : true;
+                $isLive = is_int($exists) ? $exists > 0 : (bool) $exists;
+                if (!$isLive) {
+                    $deadByUid[$uid][] = $h;
                     continue;
                 }
                 foreach (Grants::revokeSession($r, $h) as $room) {
                     $rooms[$room][] = $h;
                 }
+            }
+            if ($deadByUid !== []) {
+                $prune = $r->multi(Redis::PIPELINE);
+                foreach ($deadByUid as $uid => $deadHashes) {
+                    $prune->sRem(Valkey::key('us:' . $uid), ...$deadHashes);
+                }
+                $prune->exec();
             }
         }
         if ($allUids !== []) {

@@ -15,6 +15,9 @@ use Session;
  */
 final class InboxBuffer
 {
+    /** Column size of `glpi_plugin_realtime_notifications.detail` (`VARCHAR(255)`). */
+    public const MAX_DETAIL_CHARS = 255;
+
     /** @internal tests: receives (rows, cleanups) instead of the database. */
     public static ?\Closure $writer = null;
 
@@ -50,9 +53,91 @@ final class InboxBuffer
             'items_id' => $id,
             'event'    => $event,
             'channel'  => $channel,
-            'detail'   => $detail === [] ? '' : (string) json_encode($detail), // unencodable: no detail
+            'detail'   => self::encodeDetail($detail),
         ] + ($system ? ['actor_users_id' => 0] : []); // GLPI's own alert: whoever's request ran the task
         Events::ensureFlush();
+    }
+
+    /**
+     * Encodes notification detail JSON for `VARCHAR(255)` storage: preserves unescaped UTF-8,
+     * substitutes invalid UTF-8 bytes rather than returning `false`, and progressively trims
+     * long `reason` / `fields` values so serialized JSON never overflows 255 characters.
+     *
+     * @param array<string, mixed> $detail
+     */
+    public static function encodeDetail(array $detail): string
+    {
+        if ($detail === []) {
+            return '';
+        }
+        $flags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
+        $json = json_encode($detail, $flags);
+        if (!is_string($json)) {
+            return '';
+        }
+        if (mb_strlen($json, 'UTF-8') <= self::MAX_DETAIL_CHARS) {
+            return $json;
+        }
+        // Trim free-text `reason` first while keeping valid JSON and metadata (e.g. `actors`).
+        if (isset($detail['reason']) && is_string($detail['reason'])) {
+            $reason = $detail['reason'];
+            $lo = 1;
+            $hi = mb_strlen($reason, 'UTF-8');
+            $best = '';
+            while ($lo <= $hi) {
+                $mid = intdiv($lo + $hi, 2);
+                $candidate = $detail;
+                $candidate['reason'] = mb_substr($reason, 0, $mid, 'UTF-8') . '…';
+                $encoded = json_encode($candidate, $flags);
+                if (is_string($encoded) && mb_strlen($encoded, 'UTF-8') <= self::MAX_DETAIL_CHARS) {
+                    $best = $encoded;
+                    $lo = $mid + 1;
+                } else {
+                    $hi = $mid - 1;
+                }
+            }
+            if ($best !== '') {
+                return $best;
+            }
+            unset($detail['reason']);
+            if ($detail === []) {
+                return '';
+            }
+            $json = json_encode($detail, $flags);
+            if (is_string($json) && mb_strlen($json, 'UTF-8') <= self::MAX_DETAIL_CHARS) {
+                return $json;
+            }
+        }
+        // Trim `fields` list if accumulated field names grew past the column limit.
+        if (isset($detail['fields']) && is_array($detail['fields'])) {
+            while (count($detail['fields']) > 1) {
+                array_pop($detail['fields']);
+                $encoded = json_encode($detail, $flags);
+                if (is_string($encoded) && mb_strlen($encoded, 'UTF-8') <= self::MAX_DETAIL_CHARS) {
+                    return $encoded;
+                }
+            }
+            unset($detail['fields']);
+            if ($detail === []) {
+                return '';
+            }
+            $json = json_encode($detail, $flags);
+            if (is_string($json) && mb_strlen($json, 'UTF-8') <= self::MAX_DETAIL_CHARS) {
+                return $json;
+            }
+        }
+        // Drop remaining keys from the end until the payload fits.
+        while ($detail !== []) {
+            array_pop($detail);
+            if ($detail === []) {
+                return '';
+            }
+            $encoded = json_encode($detail, $flags);
+            if (is_string($encoded) && mb_strlen($encoded, 'UTF-8') <= self::MAX_DETAIL_CHARS) {
+                return $encoded;
+            }
+        }
+        return '';
     }
 
     /** Unassigned items: no row per technician (thousands), they are listed when read. */

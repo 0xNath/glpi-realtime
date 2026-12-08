@@ -136,10 +136,12 @@ final class Events
         } catch (Throwable $e) {
             \Toolbox::logInFile('realtime', 'event not recorded: ' . $e->getMessage() . "\n");
         }
-        try {
-            InboxRecorder::record($item, $action);
-        } catch (Throwable $e) {
-            \Toolbox::logInFile('realtime', 'notification not recorded: ' . $e->getMessage() . "\n");
+        if (Settings::featureEnabled('bell')) {
+            try {
+                InboxRecorder::record($item, $action);
+            } catch (Throwable $e) {
+                \Toolbox::logInFile('realtime', 'notification not recorded: ' . $e->getMessage() . "\n");
+            }
         }
         try {
             RightsWatch::record($item, $action);
@@ -349,7 +351,7 @@ final class Events
             // Rights changed: only the sessions concerned get new grants.
             foreach (RightsWatch::flush($r) as $room => $hashes) {
                 foreach (array_chunk(array_values(array_unique($hashes)), self::MAX_RECIPIENTS) as $chunk) {
-                    $r->publish(Valkey::key('ev'), json_encode(['room' => $room, 'by' => $by, 'regrant' => true, 'sessions' => $chunk], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+                    $r->publish(Valkey::key('ev'), json_encode(['room' => $room, 'by' => $by, 'regrant' => true, 'sessions' => $chunk], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
                 }
             }
         });
@@ -368,7 +370,7 @@ final class Events
         $payload = json_encode([
             'by'     => ['id' => 0, 'name' => ''],
             'notify' => [['to' => [$uid], 'kind' => 'test']],
-        ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
         return (bool) Valkey::run(static function (Redis $r) use ($payload): bool {
             return $r->publish(Valkey::key('ev'), $payload) !== false;
         }, false);
@@ -400,7 +402,7 @@ final class Events
         foreach ($groups as $g => $notify) {
             $author = $g === 'system' ? ['id' => 0, 'name' => ''] : $by;
             foreach (array_chunk($notify, self::MAX_PER_MESSAGE) as $chunk) {
-                $out[] = json_encode(['by' => $author, 'notify' => $chunk], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                $out[] = json_encode(['by' => $author, 'notify' => $chunk], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
             }
         }
         return $out;
@@ -423,7 +425,7 @@ final class Events
                 'by'      => $by,
                 'regrant' => $i === 0 && $b['regrant'],
                 'events'  => $chunk,
-            ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
         }
         return $out;
     }

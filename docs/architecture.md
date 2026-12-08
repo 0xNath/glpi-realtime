@@ -173,11 +173,12 @@ To minimize database load while preserving GLPI's per-item `READ` checks:
     only while the leader tab is hidden (`document.visibilityState !== "visible"`) so
     copying the URL from the address bar never includes the counter.
 - **Valkey bell cache (`InboxCache`) + SQL batching**: `InboxStore::list()` caches per-user
-  responses in Valkey (`rt:ic:{uid}`, scoped by session context and stamped with a global
-  `rt:ic:gen` generation token, 60 s TTL, invalidated immediately on writes, read-state
-  changes, entity transfers, `ajax/assign.php`, preference updates, and `RightsWatch`,
-  reported via the `X-GLPI-Realtime-Cache` response header) and batches existence and
-  user-name SQL lookups on cache misses, while multi-recipient notification fan-out
+  responses in Valkey (`rt:ic:{uid}`, scoped by session context and stamped with both a
+  global `rt:ic:gen` and per-user `_g` generation token, 60 s TTL, invalidated immediately
+  on writes, read-state changes, shared-read propagation/mode changes, entity transfers,
+  `ajax/assign.php`, preference updates, and `RightsWatch`, reported via the
+  `X-GLPI-Realtime-Cache` response header) and batches existence, user-name, and cron
+  `notifiedBatch()` SQL lookups on cache misses, while multi-recipient notification fan-out
   batches user preferences via `InboxPreferences::getMany()`.
 
 ```mermaid

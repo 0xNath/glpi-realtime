@@ -84,4 +84,22 @@ $s6->fields = ['itemtype' => 'Ticket', 'items_id' => 9];
 SolutionGuard::onAdd($s6);
 check($taken && is_array($s6->input), 'release failure swallowed');
 
+// If counting existing solutions throws after GET_LOCK was acquired, the lock must be released immediately.
+$locks = [];
+SolutionGuard::$mutex = static function (string $name, bool $take) use (&$locks): bool {
+    if ($take) {
+        $locks[$name] = true;
+    } else {
+        unset($locks[$name]);
+    }
+    return true;
+};
+SolutionGuard::$counter = static function (): int {
+    throw new RuntimeException('db timeout');
+};
+$s7 = new ITILSolution();
+$s7->input = ['itemtype' => 'Ticket', 'items_id' => 10];
+SolutionGuard::onPreAdd($s7);
+check($locks === [] && is_array($s7->input), 'exception during existing() releases GET_LOCK immediately');
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

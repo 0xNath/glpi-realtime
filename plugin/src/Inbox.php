@@ -99,6 +99,9 @@ final class Inbox
 
     public static function cronSlaalert(\CronTask $task): int
     {
+        if (!Settings::featureEnabled('bell')) {
+            return 0;
+        }
         $now = time();
         $task->addVolume(InboxAlerts::slaAlerts($now) + InboxAlerts::planningRecalls($now) + InboxAlerts::validationReminders($now));
         // Written and published now, not only at the end of the process (setup.php registers

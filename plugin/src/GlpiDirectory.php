@@ -21,8 +21,12 @@ final class GlpiDirectory implements Directory
         'Problem' => ['Problem_User', 'Group_Problem', 'problems_id'],
     ];
 
-    /** Item type => profile right name, for STEAL ("see items I am not an actor of"). */
-    private const RIGHTS = ['Ticket' => 'ticket', 'Change' => 'change', 'Problem' => 'problem'];
+    /** Item type => [profile right name, bit] for "see items I am not an actor of". */
+    private const RIGHTS = [
+        'Ticket'  => ['ticket', \Ticket::STEAL],
+        'Change'  => ['change', \CommonITILObject::READALL],
+        'Problem' => ['problem', \CommonITILObject::READALL],
+    ];
 
     public function actors(string $itemtype, int $id): array
     {
@@ -188,11 +192,12 @@ final class GlpiDirectory implements Directory
 
     public function others(string $itemtype, int $entities_id): array
     {
-        $right = self::RIGHTS[$itemtype] ?? null;
-        if ($right === null) {
+        $spec = self::RIGHTS[$itemtype] ?? null;
+        if ($spec === null) {
             return [];
         }
-        $candidates = $this->centralUsers($entities_id, $right, \Ticket::STEAL);
+        [$right, $bit] = $spec;
+        $candidates = $this->centralUsers($entities_id, $right, $bit);
         $prefs = InboxPreferences::getMany($candidates);
         return array_values(array_filter($candidates, static fn(int $uid) => (bool) ($prefs[$uid]['notify_others'] ?? false)));
     }
@@ -265,9 +270,8 @@ final class GlpiDirectory implements Directory
 
     public function dueTickets(int $from, int $to): array
     {
-        global $DB;
         $out = [];
-        $rows = $DB->request([
+        $rows = $this->paged([
             'SELECT' => ['id', 'time_to_resolve'],
             'FROM'   => \Ticket::getTable(),
             'WHERE'  => [
@@ -278,7 +282,7 @@ final class GlpiDirectory implements Directory
                     ['time_to_resolve' => ['<=', date('Y-m-d H:i:s', $to)]],
                 ],
             ],
-        ]);
+        ], 'id');
         foreach ($rows as $row) {
             $ttr = strtotime((string) $row['time_to_resolve']);
             if ($ttr !== false) {
@@ -329,7 +333,6 @@ final class GlpiDirectory implements Directory
     public function dueRecalls(int $from, int $to): array
     {
         global $DB;
-        $out = [];
         $rows = $this->paged([
             'SELECT' => ['id', 'itemtype', 'items_id', 'users_id', 'when'],
             'FROM'   => 'glpi_planningrecalls',
@@ -342,6 +345,7 @@ final class GlpiDirectory implements Directory
                 ],
             ],
         ], 'id');
+        $candidates = [];
         foreach ($rows as $row) {
             $when = strtotime((string) $row['when']);
             $taskType = (string) $row['itemtype'];
@@ -349,21 +353,93 @@ final class GlpiDirectory implements Directory
             if ($when === false || $taskId <= 0) {
                 continue;
             }
-            if ($taskType === 'ProjectTask') {
-                [$type, $id] = ['ProjectTask', $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_projecttasks', 'WHERE' => ['id' => $taskId]])->count() > 0 ? $taskId : 0];
-            } else {
-                [$table, $type] = self::TASKS[$taskType];
-                $fk = self::LINKS[$type][2];
-                $task = $DB->request(['SELECT' => [$fk], 'FROM' => $table, 'WHERE' => ['id' => $taskId]])->current();
-                $id = (int) ($task[$fk] ?? 0);
-                // Like GLPI: no reminder once the parent is solved or closed (nor in the trash).
-                $parent = $id > 0 ? $DB->request(['SELECT' => ['status', 'is_deleted'], 'FROM' => $type::getTable(), 'WHERE' => ['id' => $id]])->current() : null;
-                if (!$parent || !empty($parent['is_deleted']) || in_array((int) $parent['status'], [\CommonITILObject::SOLVED, \CommonITILObject::CLOSED], true)) {
-                    $id = 0;
+            $candidates[] = ['users_id' => (int) $row['users_id'], 'task_type' => $taskType, 'task_id' => $taskId, 'when' => $when];
+        }
+        if ($candidates === []) {
+            return [];
+        }
+        $out = [];
+        $parentTables = [
+            'Ticket'  => \Ticket::getTable(),
+            'Change'  => \Change::getTable(),
+            'Problem' => \Problem::getTable(),
+        ];
+        foreach (array_chunk($candidates, 200) as $chunk) {
+            $projectIds = [];
+            /** @var array<string, list<int>> $taskIdsByType */
+            $taskIdsByType = [];
+            foreach ($chunk as $c) {
+                if ($c['task_type'] === 'ProjectTask') {
+                    $projectIds[$c['task_id']] = $c['task_id'];
+                } elseif (isset(self::TASKS[$c['task_type']])) {
+                    $taskIdsByType[$c['task_type']][] = $c['task_id'];
                 }
             }
-            if ($id > 0) {
-                $out[] = ['users_id' => (int) $row['users_id'], 'itemtype' => $type, 'items_id' => $id, 'when' => $when, 'task' => "$taskType:$taskId"];
+            /** @var array<int, true> $aliveProjectTasks */
+            $aliveProjectTasks = [];
+            if ($projectIds !== []) {
+                foreach ($DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_projecttasks', 'WHERE' => ['id' => array_values($projectIds)]]) as $r) {
+                    $aliveProjectTasks[(int) $r['id']] = true;
+                }
+            }
+            /** @var array<string, array<int, int>> $taskToParent */
+            $taskToParent = [];
+            /** @var array<string, list<int>> $parentIdsByType */
+            $parentIdsByType = [];
+            foreach (self::TASKS as $taskType => [$table, $parentType]) {
+                $ids = $taskIdsByType[$taskType] ?? [];
+                if ($ids === []) {
+                    continue;
+                }
+                $fk = self::LINKS[$parentType][2];
+                foreach ($DB->request(['SELECT' => ['id', $fk], 'FROM' => $table, 'WHERE' => ['id' => array_values(array_unique($ids))]]) as $r) {
+                    $pid = (int) ($r[$fk] ?? 0);
+                    if ($pid > 0) {
+                        $taskToParent[$taskType][(int) $r['id']] = $pid;
+                        $parentIdsByType[$parentType][] = $pid;
+                    }
+                }
+            }
+            /** @var array<string, array<int, true>> $openParents */
+            $openParents = [];
+            foreach ($parentTables as $parentType => $parentTable) {
+                $pids = $parentIdsByType[$parentType] ?? [];
+                if ($pids === []) {
+                    continue;
+                }
+                foreach ($DB->request([
+                    'SELECT' => ['id'],
+                    'FROM'   => $parentTable,
+                    'WHERE'  => [
+                        'id'         => array_values(array_unique($pids)),
+                        'is_deleted' => 0,
+                        'NOT'        => ['status' => [\CommonITILObject::SOLVED, \CommonITILObject::CLOSED]],
+                    ],
+                ]) as $r) {
+                    $openParents[$parentType][(int) $r['id']] = true;
+                }
+            }
+            foreach ($chunk as $c) {
+                $taskType = $c['task_type'];
+                $taskId = $c['task_id'];
+                if ($taskType === 'ProjectTask') {
+                    if (!isset($aliveProjectTasks[$taskId])) {
+                        continue;
+                    }
+                    $type = 'ProjectTask';
+                    $id = $taskId;
+                } elseif (isset(self::TASKS[$taskType])) {
+                    $parentType = self::TASKS[$taskType][1];
+                    $pid = $taskToParent[$taskType][$taskId] ?? 0;
+                    if ($pid <= 0 || !isset($openParents[$parentType][$pid])) {
+                        continue;
+                    }
+                    $type = $parentType;
+                    $id = $pid;
+                } else {
+                    continue;
+                }
+                $out[] = ['users_id' => $c['users_id'], 'itemtype' => $type, 'items_id' => $id, 'when' => $c['when'], 'task' => "$taskType:$taskId"];
             }
         }
         return $out;
@@ -423,15 +499,60 @@ final class GlpiDirectory implements Directory
 
     public function notified(string $itemtype, int $id, string $event, string $detail): array
     {
+        $key = "$itemtype|$id|$event|$detail";
+        return $this->notifiedBatch([[$itemtype, $id, $event, $detail]])[$key] ?? [];
+    }
+
+    public function notifiedBatch(array $queries): array
+    {
         global $DB;
+        if ($queries === []) {
+            return [];
+        }
+        /** @var array<string, true> $wanted */
+        $wanted = [];
+        /** @var array<string, array{itemtype: string, event: string, by_id: array<int, list<string>>}> $groups */
+        $groups = [];
+        foreach ($queries as [$itemtype, $id, $event, $detail]) {
+            if ($id <= 0) {
+                continue;
+            }
+            $wanted["$itemtype|$id|$event|$detail"] = true;
+            $gk = "$itemtype|$event";
+            if (!isset($groups[$gk])) {
+                $groups[$gk] = ['itemtype' => $itemtype, 'event' => $event, 'by_id' => []];
+            }
+            $groups[$gk]['by_id'][$id][] = $detail;
+        }
         $out = [];
-        $rows = $DB->request([
-            'SELECT' => ['users_id'],
-            'FROM'   => Inbox::TABLE,
-            'WHERE'  => ['itemtype' => $itemtype, 'items_id' => $id, 'event' => $event, 'detail' => $detail],
-        ]);
-        foreach ($rows as $row) {
-            $out[] = (int) $row['users_id'];
+        foreach ($groups as $g) {
+            foreach (array_chunk($g['by_id'], 200, true) as $idToDetails) {
+                $idChunk = array_keys($idToDetails);
+                $chunkDetails = [];
+                foreach ($idToDetails as $details) {
+                    foreach ($details as $d) {
+                        $chunkDetails[$d] = $d;
+                    }
+                }
+                foreach (array_chunk(array_values($chunkDetails), 200) as $detailChunk) {
+                    $rows = $DB->request([
+                        'SELECT' => ['items_id', 'detail', 'users_id'],
+                        'FROM'   => Inbox::TABLE,
+                        'WHERE'  => [
+                            'itemtype' => $g['itemtype'],
+                            'items_id' => $idChunk,
+                            'event'    => $g['event'],
+                            'detail'   => $detailChunk,
+                        ],
+                    ]);
+                    foreach ($rows as $row) {
+                        $k = $g['itemtype'] . '|' . (int) $row['items_id'] . '|' . $g['event'] . '|' . (string) $row['detail'];
+                        if (isset($wanted[$k])) {
+                            $out[$k][] = (int) $row['users_id'];
+                        }
+                    }
+                }
+            }
         }
         return $out;
     }

@@ -15,6 +15,19 @@ use GlpiPlugin\Realtime\Inbox;
 use GlpiPlugin\Realtime\InboxAlerts;
 use GlpiPlugin\Realtime\InboxBuffer;
 use GlpiPlugin\Realtime\InboxPreferences;
+use GlpiPlugin\Realtime\Settings;
+
+if (!class_exists('CronTask')) {
+    final class CronTask
+    {
+        public int $volume = 0;
+
+        public function addVolume(int $volume): void
+        {
+            $this->volume += $volume;
+        }
+    }
+}
 
 if (!defined('DAY_TIMESTAMP')) {
     define('DAY_TIMESTAMP', 86400);
@@ -167,5 +180,42 @@ $dir->validations = [['id' => 6, 'itemtype' => 'Ticket', 'items_id' => 1, 'submi
 check($rows(fn() => InboxAlerts::validationReminders($now)) === [], 'no interval: never');
 $dir->validations = [];
 $dir->notifiedRows = [];
+
+// --- Batched notifiedBatch() lookup (zero N+1 queries) -----------------------------------------
+$dir->due = [1 => $now + 45 * 60, 3 => $now - 600];
+$dir->notifiedBatchCalls = 0;
+$run();
+check($dir->notifiedBatchCalls === 1, 'slaAlerts batches notified lookup in a single call (' . $dir->notifiedBatchCalls . ')');
+$dir->due = [];
+
+$dir->recalls = [
+    ['users_id' => 7, 'itemtype' => 'Ticket', 'items_id' => 1, 'when' => $now - 120, 'task' => 'TicketTask:3'],
+    ['users_id' => 13, 'itemtype' => 'ProjectTask', 'items_id' => 4, 'when' => $now - 60, 'task' => 'ProjectTask:4'],
+];
+$dir->notifiedBatchCalls = 0;
+$rows(fn() => InboxAlerts::planningRecalls($now));
+check($dir->notifiedBatchCalls === 1, 'planningRecalls batches notified lookup in a single call (' . $dir->notifiedBatchCalls . ')');
+$dir->recalls = [];
+
+$dir->validations = [
+    ['id' => 1, 'itemtype' => 'Ticket', 'items_id' => 1, 'submitted' => $now - 3 * 3600, 'interval' => 7200, 'target_type' => 'User', 'target_id' => 72],
+    ['id' => 2, 'itemtype' => 'Change', 'items_id' => 3, 'submitted' => $now - 25 * 3600, 'interval' => 86400, 'target_type' => 'Group', 'target_id' => 9],
+];
+$dir->notifiedBatchCalls = 0;
+$rows(fn() => InboxAlerts::validationReminders($now));
+check($dir->notifiedBatchCalls === 1, 'validationReminders batches notified lookup in a single call (' . $dir->notifiedBatchCalls . ')');
+
+// --- feature_bell=0 short-circuits cronSlaalert ------------------------------------------------
+Config::$values = ['feature_bell' => '0'];
+Settings::reset();
+$dir->due = [1 => $now + 45 * 60];
+$dir->notifiedBatchCalls = 0;
+$task = new CronTask();
+check(Inbox::cronSlaalert($task) === 0, 'cronSlaalert returns 0 when feature_bell is disabled');
+check($task->volume === 0 && $dir->notifiedBatchCalls === 0 && InboxBuffer::pendingRows() === [], 'cronSlaalert skips alert queries when feature_bell is disabled');
+Config::$values = [];
+Settings::reset();
+$dir->due = [];
+$dir->validations = [];
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

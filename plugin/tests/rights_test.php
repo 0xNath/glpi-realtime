@@ -50,10 +50,30 @@ Events::onUpdate(new ProfileRight(['id' => 9, 'profiles_id' => 4, 'name' => 'tic
 Events::flush();
 check($r->exists(Valkey::key('g:' . $h . ':Ticket:5')) === 0, 'profile rights changed: grants of its users deleted');
 
-// Deactivated: sessions revoked (the server closes the connections).
+// Deactivated: sessions revoked (the server closes the connections) AND room grants cleaned up.
+Grants::write(new Ticket(['id' => 5]));
 Events::onUpdate(new User(['id' => 7, 'is_active' => 0], ['is_active']));
 Events::flush();
-check($r->exists(SessionToken::sessionKey($h)) === 0 && $r->exists(Valkey::key('us:7')) === 0, 'user deactivated: sessions revoked');
+check(
+    $r->exists(SessionToken::sessionKey($h)) === 0
+        && $r->exists(Valkey::key('us:7')) === 0
+        && $r->exists(Valkey::key('g:' . $h . ':Ticket:5')) === 0
+        && $r->sIsMember(Valkey::key('gi:Ticket:5'), $h) === false,
+    'user deactivated: sessions and room grants revoked'
+);
+
+// Regrant prunes dead/expired hashes from rt:us:{uid}.
+SessionToken::ensure(7);
+$liveH = (string) SessionToken::currentHash();
+$deadH = str_repeat('d', 64);
+$r->sAdd(Valkey::key('us:7'), $deadH);
+Events::onAdd(new Group_User(['id' => 20, 'users_id' => 7, 'groups_id' => 3]));
+Events::flush();
+check(
+    $r->sIsMember(Valkey::key('us:7'), $deadH) === false
+        && $r->sIsMember(Valkey::key('us:7'), $liveH) === true,
+    'RightsWatch::flush prunes dead hashes from us:{uid} while keeping live ones'
+);
 Events::onUpdate(new User(['id' => 7, 'is_active' => 1, 'realname' => 'x'], ['realname']));
 check(RightsWatch::pending()['revoke'] === [], 'other user updates: nothing');
 

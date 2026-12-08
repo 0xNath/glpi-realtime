@@ -46,8 +46,9 @@ interface Directory
     public function privateViewers(string $where, int $entities_id): array;
 
     /**
-     * Technicians covering the entity who may see items they are not actors of (STEAL
-     * right on the item type) and asked to be told (`notify_others` preference).
+     * Technicians covering the entity who may see items they are not actors of (`Ticket::STEAL`
+     * on Ticket, `CommonITILObject::READALL` on Change/Problem) and asked to be told
+     * (`notify_others` preference).
      *
      * @return list<int>
      */
@@ -100,4 +101,13 @@ interface Directory
 
     /** Users who already have this notification (same item, event and detail). @return list<int> */
     public function notified(string $itemtype, int $id, string $event, string $detail): array;
+
+    /**
+     * Batched `notified()` lookup for multiple `(itemtype, id, event, detail)` tuples.
+     * Returns `array<string, list<int>>` keyed by `"$itemtype|$id|$event|$detail"`.
+     *
+     * @param list<array{0: string, 1: int, 2: string, 3: string}> $queries
+     * @return array<string, list<int>>
+     */
+    public function notifiedBatch(array $queries): array;
 }

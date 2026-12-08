@@ -61,7 +61,7 @@ final class InboxCache
             implode(',', $entities),
             implode(',', $groups),
             $lang,
-            Session::haveRight('ticket', \Ticket::STEAL) ? '1' : '0',
+            InboxStore::canSeeOthers() ? '1' : '0',
             $withRead ? '1' : '0',
             $full ? '1' : '0',
         ];
@@ -80,7 +80,7 @@ final class InboxCache
         if ($uid <= 0) {
             return null;
         }
-        /** @var array{gen: string, raw: ?string}|null $fetched */
+        /** @var array{gen: string, ugen: string, raw: ?string}|null $fetched */
         $fetched = Valkey::run(static function (Redis $r) use ($uid, $ctx): ?array {
             $res = $r->multi(Redis::PIPELINE)
                 ->hGetAll(Valkey::key(self::GEN_SUFFIX))
@@ -92,18 +92,21 @@ final class InboxCache
             $genMap = $res[0];
             $userMap = $res[1];
             $expectedGen = is_string($genMap['v'] ?? null) ? $genMap['v'] : '0';
+            $expectedUGen = is_string($userMap['_g'] ?? null) ? $userMap['_g'] : '';
             $payload = $userMap[$ctx] ?? null;
             return [
-                'gen' => $expectedGen,
-                'raw' => is_string($payload) ? $payload : null,
+                'gen'  => $expectedGen,
+                'ugen' => $expectedUGen,
+                'raw'  => is_string($payload) ? $payload : null,
             ];
         }, null);
         if ($fetched === null) {
             return null;
         }
         $observedGen = $fetched['gen'];
+        $observedUGen = $fetched['ugen'];
         $raw = $fetched['raw'];
-        self::$lastGen = $observedGen;
+        self::$lastGen = $observedGen . ':' . $observedUGen;
         if (!is_string($raw) || $raw === '') {
             self::$lastOutcome = 'miss';
             return null;
@@ -112,6 +115,7 @@ final class InboxCache
         if (
             !is_array($envelope)
             || ($envelope['g'] ?? null) !== $observedGen
+            || ($envelope['ug'] ?? null) !== $observedUGen
             || !is_array($envelope['d'] ?? null)
         ) {
             self::$lastOutcome = 'miss';
@@ -129,8 +133,9 @@ final class InboxCache
 
     /**
      * Stores the `InboxStore::list()` array for `$uid` and `$ctx` with a bounded TTL.
-     * Each context field embeds the generation observed BEFORE querying the DB so neither
-     * concurrent invalidations nor writing a sibling context can resurrect stale entries.
+     * Each context field embeds both the global generation and per-user `_g` generation
+     * observed BEFORE querying the DB so neither concurrent `invalidateAll()`, concurrent
+     * `invalidateUsers()`, nor writing a sibling context can resurrect stale entries.
      *
      * @param array<string, mixed> $list
      */
@@ -140,16 +145,25 @@ final class InboxCache
             return;
         }
         Valkey::run(static function (Redis $r) use ($uid, $ctx, $list, $expectedGen): void {
-            $gen = $expectedGen;
-            if ($gen === null) {
-                $genMap = $r->hGetAll(Valkey::key(self::GEN_SUFFIX));
-                $gen = is_array($genMap) && is_string($genMap['v'] ?? null) ? $genMap['v'] : '0';
+            $key = Valkey::key(self::USER_PREFIX . $uid);
+            $sep = $expectedGen !== null ? strpos($expectedGen, ':') : false;
+            if ($expectedGen !== null && $sep !== false) {
+                $gen = substr($expectedGen, 0, $sep);
+                $uGen = substr($expectedGen, $sep + 1);
+            } else {
+                $res = $r->multi(Redis::PIPELINE)
+                    ->hGetAll(Valkey::key(self::GEN_SUFFIX))
+                    ->hGetAll($key)
+                    ->exec();
+                $genMap = is_array($res) && is_array($res[0] ?? null) ? $res[0] : [];
+                $userMap = is_array($res) && is_array($res[1] ?? null) ? $res[1] : [];
+                $gen = $expectedGen ?? (is_string($genMap['v'] ?? null) ? $genMap['v'] : '0');
+                $uGen = is_string($userMap['_g'] ?? null) ? $userMap['_g'] : '';
             }
-            $json = json_encode(['g' => $gen, 'd' => $list]);
+            $json = json_encode(['g' => $gen, 'ug' => $uGen, 'd' => $list]);
             if (!is_string($json)) {
                 return;
             }
-            $key = Valkey::key(self::USER_PREFIX . $uid);
             $r->multi(Redis::PIPELINE)
                 ->hSet($key, $ctx, $json)
                 ->expire($key, self::TTL)
@@ -158,7 +172,9 @@ final class InboxCache
     }
 
     /**
-     * Invalidates cached inbox payloads for the given user IDs.
+     * Invalidates cached inbox payloads for the given user IDs and stamps a fresh per-user
+     * `_g` generation token so any in-flight `InboxStore::list()` DB query started before
+     * invalidation cannot populate stale data afterwards.
      *
      * @param list<int> $uids
      */
@@ -169,9 +185,14 @@ final class InboxCache
             return;
         }
         $keys = array_map(static fn(int $u) => Valkey::key(self::USER_PREFIX . $u), $clean);
-        $run = static function (Redis $r) use ($keys): void {
-            foreach (array_chunk($keys, 200) as $chunk) {
-                $r->del($chunk);
+        $uGen = bin2hex(random_bytes(8));
+        $run = static function (Redis $r) use ($keys, $uGen): void {
+            foreach (array_chunk($keys, 100) as $chunk) {
+                $pipe = $r->multi(Redis::PIPELINE);
+                foreach ($chunk as $key) {
+                    $pipe->del($key)->hSet($key, '_g', $uGen)->expire($key, self::TTL);
+                }
+                $pipe->exec();
             }
         };
         if ($client !== null) {

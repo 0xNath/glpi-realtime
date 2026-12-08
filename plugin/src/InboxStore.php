@@ -107,29 +107,52 @@ final class InboxStore
 
         global $DB;
         $prefs = InboxPreferences::get($uid);
-        $where = ['users_id' => $uid];
-        if (!$withRead) {
-            $where['is_read'] = 0;
-        }
-        $rows = [];
-        foreach ($DB->request(['FROM' => Inbox::TABLE, 'WHERE' => $where, 'ORDER' => ['date_creation DESC', 'id DESC'], 'LIMIT' => self::MAX_ROWS]) as $r) {
+        $unreadRows = [];
+        foreach ($DB->request([
+            'FROM'  => Inbox::TABLE,
+            'WHERE' => ['users_id' => $uid, 'is_read' => 0],
+            'ORDER' => ['date_creation DESC', 'id DESC'],
+            'LIMIT' => self::MAX_ROWS,
+        ]) as $r) {
             if (InboxView::wanted($r, $prefs)) {
-                $rows[] = $r;
+                $unreadRows[] = $r;
+            }
+        }
+        $readRows = [];
+        if ($withRead) {
+            foreach ($DB->request([
+                'FROM'  => Inbox::TABLE,
+                'WHERE' => ['users_id' => $uid, 'is_read' => 1],
+                'ORDER' => ['date_creation DESC', 'id DESC'],
+                'LIMIT' => self::MAX_ROWS,
+            ]) as $r) {
+                if (InboxView::wanted($r, $prefs)) {
+                    $readRows[] = $r;
+                }
             }
         }
 
-        // Collect unique (itemtype, id) candidates up to MAX_ITEMS, then batch-filter
-        // deleted/missing rows in one query per type before GLPI's per-item READ check.
+        // Collect unique (itemtype, id) candidates up to MAX_ITEMS: prioritize unread rows
+        // and unassigned tickets before read history so read items never crowd out unread
+        // notifications, while both queries leverage KEY user_unread without filesort.
+        /** @var array<string, array{0: string, 1: int}> $candidates */
         $candidates = [];
+        /** @var array<string, list<int>> $byType */
         $byType = [];
-        foreach ($rows as $r) {
+        /** @var list<array<string, mixed>> $rows */
+        $rows = [];
+        foreach ($unreadRows as $r) {
             $type = (string) $r['itemtype'];
             $id = (int) $r['items_id'];
             $key = $type . ':' . $id;
-            if (!isset($candidates[$key]) && count($candidates) < self::MAX_ITEMS) {
+            if (!isset($candidates[$key])) {
+                if (count($candidates) >= self::MAX_ITEMS) {
+                    continue;
+                }
                 $candidates[$key] = [$type, $id];
                 $byType[$type][] = $id;
             }
+            $rows[] = $r;
         }
         foreach (self::unassigned($uid) as $t) {
             $id = $t['id'];
@@ -144,6 +167,19 @@ final class InboxStore
                 'channel' => 'broadcast', 'detail' => '', 'is_read' => 0, 'actor_users_id' => 0,
                 'date_creation' => $t['date_creation'],
             ];
+        }
+        foreach ($readRows as $r) {
+            $type = (string) $r['itemtype'];
+            $id = (int) $r['items_id'];
+            $key = $type . ':' . $id;
+            if (!isset($candidates[$key])) {
+                if (count($candidates) >= self::MAX_ITEMS) {
+                    continue;
+                }
+                $candidates[$key] = [$type, $id];
+                $byType[$type][] = $id;
+            }
+            $rows[] = $r;
         }
         $alive = self::existingIds($byType);
         $entityNames = [];
@@ -203,6 +239,9 @@ final class InboxStore
                 'roles'   => $roles,
             ];
         }
+        if ($withRead && count($items) > 1) {
+            usort($items, static fn(array $a, array $b): int => ($b['ts'] <=> $a['ts']) ?: ($b['id'] <=> $a['id']));
+        }
         $requesterIds = [];
         if ($full) {
             foreach ($objects as $o) {
@@ -249,10 +288,20 @@ final class InboxStore
             'users'          => $users,
             'counts'         => InboxView::counts($items, $prefs),
             'preferences'    => $prefs,
-            'can_see_others' => Session::haveRight('ticket', \Ticket::STEAL),
+            'can_see_others' => self::canSeeOthers(),
         ];
-        InboxCache::set($uid, $ctx, $result, $genBeforeQuery);
+        if ($genBeforeQuery !== null) {
+            InboxCache::set($uid, $ctx, $result, $genBeforeQuery);
+        }
         return $result;
+    }
+
+    /** Whether the session can see items it is not an actor of (matches GlpiDirectory::others). */
+    public static function canSeeOthers(): bool
+    {
+        return Session::haveRight('ticket', \Ticket::STEAL)
+            || Session::haveRight('change', CommonITILObject::READALL)
+            || Session::haveRight('problem', CommonITILObject::READALL);
     }
 
     /**

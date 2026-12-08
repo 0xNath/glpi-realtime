@@ -9,6 +9,7 @@
 
 use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\InboxPreferences;
+use GlpiPlugin\Realtime\InboxStore;
 use GlpiPlugin\Realtime\Request;
 
 Session::checkLoginUser();
@@ -28,4 +29,4 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 } else {
     $prefs = InboxPreferences::get($uid);
 }
-echo json_encode(['preferences' => $prefs, 'can_see_others' => Session::haveRight('ticket', Ticket::STEAL)]);
+echo json_encode(['preferences' => $prefs, 'can_see_others' => InboxStore::canSeeOthers()]);

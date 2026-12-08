@@ -53,8 +53,14 @@ function plugin_realtime_install(): bool
             PRIMARY KEY (`id`),
             KEY `user_unread` (`users_id`, `is_read`, `date_creation`),
             KEY `item` (`itemtype`, `items_id`, `users_id`),
-            KEY `date_mod` (`date_mod`)
+            KEY `date_mod` (`date_mod`),
+            KEY `date_creation` (`date_creation`)
         ) ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation} ROW_FORMAT=DYNAMIC");
+    } else {
+        $idx = $DB->doQuery("SHOW INDEX FROM `" . Inbox::TABLE . "` WHERE Key_name = 'date_creation'");
+        if ($idx instanceof \mysqli_result && $idx->num_rows === 0) {
+            $DB->doQuery("ALTER TABLE `" . Inbox::TABLE . "` ADD KEY `date_creation` (`date_creation`)");
+        }
     }
 
     // Last visit of each user on each ticket, change or problem: the timeline marks what

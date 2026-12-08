@@ -94,6 +94,7 @@ final class SharedRead
         }
         $DB->updateOrInsert(self::TABLE, ['unread_mode' => $mode], ['entities_id' => $entities_id]);
         self::$cache = [];
+        InboxCache::invalidateAll();
     }
 
     /**
@@ -170,6 +171,9 @@ final class SharedRead
             }
         }
         $told = array_values(array_unique($told));
+        if ($told !== []) {
+            InboxCache::invalidateUsers($told);
+        }
         foreach ($told as $v) {
             InboxBuffer::sync($v);
         }
