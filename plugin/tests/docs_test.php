@@ -316,12 +316,118 @@ $expect(str_contains($triage, 'Read(docs/**)'), 'claude.yml triage restricts Rea
 $expect(str_contains($reviewBlock[1] ?? '', 'persist-credentials: false'), 'claude.yml review sets persist-credentials: false');
 
 // --- Version parity across setup.php, server/Cargo.toml and docs/install.md --------------
-preg_match("/define\\('PLUGIN_REALTIME_VERSION', '([^']+)'\\)/", $read('plugin/setup.php'), $vSetup);
+$setupPhp = $read('plugin/setup.php');
+preg_match("/define\\('PLUGIN_REALTIME_VERSION', '([^']+)'\\)/", $setupPhp, $vSetup);
 preg_match('/^version = "([^"]+)"/m', $read('server/Cargo.toml'), $vCargo);
 preg_match('/^VERSION=([0-9]+\.[0-9]+\.[0-9]+)/m', $install, $vInstall);
 $pluginVersion = $vSetup[1] ?? '';
 $expect($pluginVersion !== '' && $pluginVersion === ($vCargo[1] ?? ''), "server/Cargo.toml version matches setup.php ($pluginVersion)");
 $expect($pluginVersion !== '' && $pluginVersion === ($vInstall[1] ?? ''), "docs/install.md VERSION matches setup.php ($pluginVersion)");
+
+// --- GLPI Marketplace metadata (plugin.xml & plugin/setup.php) ---------------------------
+$xmlPrev = libxml_use_internal_errors(true);
+$xml = simplexml_load_string($read('plugin.xml'));
+libxml_clear_errors();
+libxml_use_internal_errors($xmlPrev);
+$expect($xml instanceof SimpleXMLElement, 'plugin.xml is well-formed XML');
+if ($xml instanceof SimpleXMLElement) {
+    $supportedTags = [
+        'name', 'key', 'state', 'logo', 'description',
+        'homepage', 'download', 'issues', 'readme', 'changelog',
+        'authors', 'versions', 'langs', 'license', 'tags', 'screenshots',
+    ];
+    $actualTags = [];
+    foreach ($xml->children() as $tagName => $_child) {
+        $actualTags[] = $tagName;
+    }
+    $unsupported = array_values(array_diff($actualTags, $supportedTags));
+    $missing = array_values(array_diff($supportedTags, $actualTags));
+    $expect($unsupported === [], 'plugin.xml uses only supported GLPI catalog XML tags' . ($unsupported === [] ? '' : ': ' . implode(', ', $unsupported)));
+    $expect($missing === [], 'plugin.xml includes all required and Marketplace sub-icon tags' . ($missing === [] ? '' : ': ' . implode(', ', $missing)));
+    $expect((string) $xml->key === 'realtime', 'plugin.xml <key> is realtime');
+
+    // Author parity between plugin.xml and plugin/setup.php.
+    preg_match("/'author'\\s*=>\\s*'([^']+)'/", $setupPhp, $aSetup);
+    $setupAuthor = $aSetup[1] ?? '';
+    $xmlAuthors = [];
+    foreach ($xml->authors->author as $a) {
+        $xmlAuthors[] = (string) $a;
+    }
+    $expect($setupAuthor === 'Nathanaël Renaud' && $xmlAuthors === [$setupAuthor], "plugin.xml <authors> matches setup.php author ($setupAuthor)");
+
+    // Latest version & valid version children.
+    $firstVersion = isset($xml->versions->version[0]) ? (string) $xml->versions->version[0]->num : '';
+    $expect($firstVersion === $pluginVersion, "plugin.xml latest version matches setup.php ($pluginVersion)");
+    $badVersionChildren = [];
+    foreach ($xml->versions->version as $ver) {
+        foreach ($ver->children() as $prop => $_val) {
+            if (!in_array($prop, ['num', 'compatibility', 'download_url'], true)) {
+                $badVersionChildren[] = $prop;
+            }
+        }
+    }
+    $expect($badVersionChildren === [], 'plugin.xml <version> entries contain only <num>, <compatibility>, <download_url>');
+
+    // Languages match en_GB + shipped .po catalogs and respect the 10-char catalog limit.
+    $expectedLangs = ['en_GB'];
+    foreach ($poFiles as $poFile) {
+        $expectedLangs[] = basename($poFile, '.po');
+    }
+    sort($expectedLangs);
+    $xmlLangs = [];
+    $longLangs = [];
+    foreach ($xml->langs->lang as $langNode) {
+        $l = (string) $langNode;
+        $xmlLangs[] = $l;
+        if (strlen($l) > 10) {
+            $longLangs[] = $l;
+        }
+    }
+    $sortedXmlLangs = $xmlLangs;
+    sort($sortedXmlLangs);
+    $expect($sortedXmlLangs === $expectedLangs && $longLangs === [], 'plugin.xml <langs> matches shipped catalogs and respects 10-char limit');
+
+    // Tags respect the 25-byte catalog DB limit.
+    $longTags = [];
+    foreach ($xml->tags->children() as $lang => $group) {
+        foreach ($group->tag as $t) {
+            $tv = (string) $t;
+            if (strlen($tv) > 25) {
+                $longTags[] = "$lang:$tv";
+            }
+        }
+    }
+    $expect($longTags === [], 'plugin.xml <tags> entries fit within 25 bytes');
+
+    // Every blob/master/<path> URL in <readme>, <changelog>, and <description><long> resolves to a real file.
+    $blobPrefix = 'https://github.com/0xNath/glpi-realtime/blob/master/';
+    $repoLinks = [(string) $xml->readme, (string) $xml->changelog];
+    foreach ($xml->description->long->children() as $descNode) {
+        preg_match_all('~' . preg_quote($blobPrefix, '~') . '([^\s)#]+)~', (string) $descNode, $lm);
+        foreach ($lm[0] as $u) {
+            $repoLinks[] = $u;
+        }
+    }
+    foreach (array_values(array_unique($repoLinks)) as $url) {
+        $rel = str_starts_with($url, $blobPrefix) ? explode('#', substr($url, strlen($blobPrefix)), 2)[0] : '';
+        $expect($rel !== '' && is_file("$root/$rel"), "plugin.xml repo link resolves to $rel");
+    }
+
+    // Logo and screenshots format & uniqueness.
+    $rawImgPrefix = 'https://raw.githubusercontent.com/0xNath/glpi-realtime/master/docs/img/';
+    $logoUrl = (string) $xml->logo;
+    $expect($logoUrl === $rawImgPrefix . 'logo.png' && is_file("$root/docs/img/logo.png"), 'plugin.xml <logo> points to existing docs/img/logo.png');
+    $shots = [];
+    $badShots = [];
+    foreach ($xml->screenshots->screenshot as $s) {
+        $su = (string) $s;
+        $shots[] = $su;
+        if (!str_starts_with($su, $rawImgPrefix) || !str_ends_with($su, '.png')) {
+            $badShots[] = $su;
+        }
+    }
+    $expect($shots !== [] && $badShots === [] && count($shots) === count(array_unique($shots)), 'plugin.xml <screenshots> has ' . count($shots) . ' unique docs/img/*.png URLs');
+}
 
 // --- Every plugin/tests/*_test.php is invoked by scripts/test-php.sh ---------------------
 $testPhpSh = $read('scripts/test-php.sh');

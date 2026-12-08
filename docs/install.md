@@ -25,6 +25,30 @@ header of [`deploy/examples/compose.yaml`](../deploy/examples/compose.yaml)) and
 everything in **Setup > Plugins > Realtime**. For a host installation on Debian, Ubuntu or
 RHEL, the [`.deb` and `.rpm` packages](#with-packages-deb-rpm) replace step 3 below.
 
+## From the GLPI Marketplace
+
+Installing **Realtime** from GLPI's in-app Marketplace downloads
+`glpi-plugin-realtime-<version>.tar.bz2` into `<GLPI>/marketplace/realtime/`, which
+provides the PHP plugin and the browser client. Because the plugin fails open, GLPI keeps
+working unchanged right away; open **Setup > Plugins > Realtime** for the live checklist
+of what remains to set up:
+
+1. **Server** (same version as the plugin): install `glpi-realtime` using a
+   [`.deb` or `.rpm` package](#with-packages-deb-rpm), the container image
+   `ghcr.io/0xnath/glpi-realtime:<version>` ([With containers](#with-containers)), or the
+   binary from `glpi-realtime-<version>-linux-<arch>.tar.gz`
+   ([step 3](#3-server-user-configuration-service-once)).
+2. **Valkey**: configure Valkey ≥ 9.0 (or Redis ≥ 7.4) with the two ACL users
+   ([step 4](#4-valkey-once)).
+3. **Web server**: proxy `/ws` to the server over HTTPS ([step 5](#5-web-server-once)).
+4. **Verify**: check **Setup > Plugins > Realtime** or run
+   `php bin/console plugins:realtime:check` ([step 6](#6-check)).
+
+Do **not** run `deploy/install.sh` alongside a Marketplace-managed plugin: it copies a
+second plugin tree into `<GLPI>/plugins/realtime/`. When you update the plugin through
+the GLPI Marketplace, update the server package, container image, or binary to the same
+version (and reload PHP if opcache does not revalidate files automatically).
+
 ## 1. Download a release
 
 From [Releases](https://github.com/0xNath/glpi-realtime/releases):

@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="glpi-realtime logo">
+  <defs>
+    <linearGradient id="bgGrad" x1="0.10" y1="0.04" x2="0.90" y2="0.96">
+      <stop offset="0%" stop-color="#2557ad"/>
+      <stop offset="48%" stop-color="#173771"/>
+      <stop offset="100%" stop-color="#0b1c3c"/>
+    </linearGradient>
+    <radialGradient id="topSheen" cx="0.45" cy="0.12" r="0.65">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.13"/>
+      <stop offset="60%" stop-color="#93c5fd" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowLive" cx="0.72" cy="0.25" r="0.45">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.30"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#0b1c3c" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowWarm" cx="0.36" cy="0.68" r="0.44">
+      <stop offset="0%" stop-color="#fec95c" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0b1c3c" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="beaconHalo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#4ade80" stop-opacity="0.55"/>
+      <stop offset="58%" stop-color="#34d399" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rimGrad" x1="0.10" y1="0.02" x2="0.90" y2="0.98">
+      <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.55"/>
+      <stop offset="48%" stop-color="#60a5fa" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.40"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0.18" y1="0.04" x2="0.84" y2="0.98">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="38%" stop-color="#fec95c"/>
+      <stop offset="100%" stop-color="#e89416"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0.18" y1="0.04" x2="0.84" y2="0.98">
+      <stop offset="0%" stop-color="#eef8ff"/>
+      <stop offset="44%" stop-color="#86d7fe"/>
+      <stop offset="100%" stop-color="#3596ee"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="0.20" y1="0.08" x2="0.82" y2="0.94">
+      <stop offset="0%" stop-color="#86efac"/>
+      <stop offset="46%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#16a34a"/>
+    </linearGradient>
+    <linearGradient id="wave1Grad" x1="0.0" y1="0.0" x2="1.0" y2="1.0">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#bbf7d0"/>
+    </linearGradient>
+    <linearGradient id="wave2Grad" x1="0.0" y1="0.0" x2="1.0" y2="1.0">
+      <stop offset="0%" stop-color="#e8f7ff" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.90"/>
+    </linearGradient>
+    <filter id="figShadow" x="-15%" y="-12%" width="134%" height="136%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#040d21" flood-opacity="0.34"/>
+    </filter>
+    <clipPath id="sqClip">
+      <path d="M 156.9 20.0 L 355.1 20.0 C 459.0 20.0 492.0 53.0 492.0 156.9 L 492.0 355.1 C 492.0 459.0 459.0 492.0 355.1 492.0 L 156.9 492.0 C 53.0 492.0 20.0 459.0 20.0 355.1 L 20.0 156.9 C 20.0 53.0 53.0 20.0 156.9 20.0 Z"/>
+    </clipPath>
+    <mask id="cutForeground">
+      <rect width="512" height="512" fill="white"/>
+      <circle cx="192" cy="232" r="76" fill="black"/>
+      <path d="M 112.0 414.0 L 272.0 414.0 Q 300.0 414.0 300.0 386.0 C 300.0 331.3 254.6 308.0 192.0 308.0 C 129.4 308.0 84.0 331.3 84.0 386.0 Q 84.0 414.0 112.0 414.0 Z" fill="black" stroke="black" stroke-width="34" stroke-linejoin="round"/>
+      <rect x="67" y="386" width="250" height="80" fill="black"/>
+    </mask>
+  </defs>
+
+  <g clip-path="url(#sqClip)">
+    <rect width="512" height="512" fill="url(#bgGrad)"/>
+    <rect width="512" height="512" fill="url(#glowLive)"/>
+    <rect width="512" height="512" fill="url(#glowWarm)"/>
+    <ellipse cx="220" cy="36" rx="260" ry="150" fill="url(#topSheen)"/>
+
+    <!-- Subtle radar rings radiating from the live beacon -->
+    <circle cx="356" cy="146" r="144" fill="none" stroke="#93c5fd" stroke-opacity="0.08" stroke-width="2.5"/>
+    <circle cx="356" cy="146" r="224" fill="none" stroke="#93c5fd" stroke-opacity="0.05" stroke-width="2"/>
+
+    <!-- Secondary collaborator behind foreground cutout -->
+    <g filter="url(#figShadow)">
+      <g mask="url(#cutForeground)">
+        <circle cx="336" cy="246" r="47" fill="url(#cyanGrad)"/>
+        <path d="M 274.0 414.0 L 398.0 414.0 Q 422.0 414.0 422.0 390.0 C 422.0 334.4 385.9 312.0 336.0 312.0 C 286.1 312.0 250.0 334.4 250.0 390.0 Q 250.0 414.0 274.0 414.0 Z" fill="url(#cyanGrad)"/>
+      </g>
+    </g>
+
+    <!-- Primary collaborator (GLPI Auror Gold) -->
+    <g filter="url(#figShadow)">
+      <circle cx="192" cy="232" r="59" fill="url(#goldGrad)"/>
+      <path d="M 112.0 414.0 L 272.0 414.0 Q 300.0 414.0 300.0 386.0 C 300.0 331.3 254.6 308.0 192.0 308.0 C 129.4 308.0 84.0 331.3 84.0 386.0 Q 84.0 414.0 112.0 414.0 Z" fill="url(#goldGrad)"/>
+    </g>
+
+    <!-- Real-time live emerald beacon and concentric broadcast waves -->
+    <g>
+      <circle cx="356" cy="146" r="36" fill="url(#beaconHalo)"/>
+      <g filter="url(#figShadow)">
+        <circle cx="356" cy="146" r="19" fill="url(#greenGrad)"/>
+        <path d="M 359.3 98.1 A 48.0 48.0 0 0 1 403.9 142.7" fill="none" stroke="url(#wave1Grad)" stroke-width="20" stroke-linecap="round"/>
+        <path d="M 361.6 66.2 A 80.0 80.0 0 0 1 435.8 140.4" fill="none" stroke="url(#wave2Grad)" stroke-width="20" stroke-linecap="round"/>
+      </g>
+    </g>
+
+    <!-- Luminous inner rim clipped cleanly to exact squircle perimeter -->
+    <path d="M 156.9 20.0 L 355.1 20.0 C 459.0 20.0 492.0 53.0 492.0 156.9 L 492.0 355.1 C 492.0 459.0 459.0 492.0 355.1 492.0 L 156.9 492.0 C 53.0 492.0 20.0 459.0 20.0 355.1 L 20.0 156.9 C 20.0 53.0 53.0 20.0 156.9 20.0 Z" fill="none" stroke="url(#rimGrad)" stroke-width="7"/>
+  </g>
+</svg>
