@@ -36,6 +36,14 @@ ignore = [
     # entry with `cargo update -p pin-project-lite` once 0.2.19 is two weeks old
     # (2026-12-16), as the project's rule for new versions asks.
     { crate = "pin-project-lite@0.2.18", reason = "yanked for a check the server's dependencies do not need; 0.2.19 is too recent (see above)" },
+    # 1.0.229 was yanked on 2026-12-08 after 1.0.230 fixed a rust-version mismatch between
+    # serde_core and serde_derive (serde-rs/serde#3088, #3140) that broke Cargo's fallback
+    # resolver on Rust 1.70, plus an unused attribute on inherent impls (#3133). Neither
+    # affects glpi-realtime (MSRV 1.89). Remove these entries with `cargo update -p serde`
+    # once 1.0.230 is two weeks old (2026-12-22), per the project's rule for new versions.
+    { crate = "serde@1.0.229", reason = "yanked for Rust 1.70 MSRV fallback resolver mismatch (#3088); 1.0.230 is too recent (2026-12-08)" },
+    { crate = "serde_core@1.0.229", reason = "yanked for Rust 1.70 MSRV fallback resolver mismatch (#3088); 1.0.230 is too recent (2026-12-08)" },
+    { crate = "serde_derive@1.0.229", reason = "yanked for Rust 1.70 MSRV fallback resolver mismatch (#3088); 1.0.230 is too recent (2026-12-08)" },
 ]
 
 [licenses]
