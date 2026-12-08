@@ -18,6 +18,7 @@ body {
 #glpi-rt-world-root {
   position: fixed;
   inset: 0;
+  z-index: 1100;
   width: 100vw;
   height: 100vh;
   background: #080f1e;

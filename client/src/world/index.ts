@@ -1,6 +1,7 @@
 import type { WorldEmote } from "../protocol.ts";
 import { createWorldRenderer, type CameraState, type WorldRenderer } from "./engine.ts";
 import { worldLabels } from "./i18n.ts";
+import { resolveWorldAction } from "./input.ts";
 import { buildWorldScene, EYE_HEIGHT, moveWithCollisions, pickInteractable, wingAt } from "./layout.ts";
 import { RadarMinimap } from "./minimap.ts";
 import { WorldNetwork, type WorldNetStatus } from "./network.ts";
@@ -287,23 +288,24 @@ class WorldApp {
       if (code === "ArrowUp" || code === "ArrowDown" || code === "ArrowLeft" || code === "ArrowRight") {
         e.preventDefault();
       }
-      if (key === "e" || code === "KeyE") {
-        if (targeted) interactWith(targeted);
-      } else if (key === "1") {
-        triggerEmote("wave");
-      } else if (key === "2") {
-        triggerEmote("coffee");
-      } else if (key === "3") {
-        triggerEmote("alert");
-      } else if (key === "4") {
-        triggerEmote("celebrate");
-      } else if (key === "h") {
-        controlsBox.hidden = !controlsBox.hidden;
-      } else if (code === "F1" || code === "F2" || code === "F3" || code === "F4" || code === "F5") {
+      if (code === "F1" || code === "F2" || code === "F3" || code === "F4" || code === "F5") {
         e.preventDefault();
-        const idx = Number(code.slice(1)) - 1;
-        const wing = WING_ORDER[idx];
-        if (wing) teleportTo(wing);
+      }
+      const action = resolveWorldAction(e);
+      if (!action) return;
+      switch (action.type) {
+        case "interact":
+          if (targeted) interactWith(targeted);
+          break;
+        case "emote":
+          triggerEmote(action.emote);
+          break;
+        case "toggle_help":
+          controlsBox.hidden = !controlsBox.hidden;
+          break;
+        case "teleport":
+          teleportTo(action.wing);
+          break;
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {

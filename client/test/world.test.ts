@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test } from "node:test";
 
 import { DOT_CLICK_COUNT, DOT_CLICK_WINDOW_MS, installEasterEgg, isEditableTarget, KONAMI_SEQUENCE, worldUrl } from "../src/easteregg.ts";
 import { SharedHub } from "../src/shared-hub.ts";
 import { worldLabels } from "../src/world/i18n.ts";
+import { resolveWorldAction } from "../src/world/input.ts";
 import { buildWorldScene, EYE_HEIGHT, moveWithCollisions, pickInteractable, priorityAccent, wingAt, WORLD_COORD_LIMIT } from "../src/world/layout.ts";
 import { EMOTE_DURATION_MS, MOVE_KEEPALIVE_MS, MOVE_SEND_INTERVAL_MS, WORLD_ROOM, WorldNetwork, type WorldNetStatus } from "../src/world/network.ts";
 import { parseWorldPayload, sanitizeSameOriginUrl } from "../src/world/types.ts";
@@ -536,4 +539,28 @@ test("SharedHub forwards world_move only from World:0 subscribers and fans out w
   });
   assert.equal(p1Msgs.filter((m) => m.type === "message" && JSON.parse(m.text).t === "world_peer").length, 1);
   assert.equal(p2Msgs.filter((m) => m.type === "message" && JSON.parse(m.text).t === "world_peer").length, 0);
+});
+
+test("world controls: AZERTY unshifted digits (1-4), key-repeat suppression, and root z-index above GLPI chrome", () => {
+  // French AZERTY top row emits &, é, ", ' without Shift
+  assert.deepEqual(resolveWorldAction({ code: "Digit1", key: "&", repeat: false }), { type: "emote", emote: "wave" });
+  assert.deepEqual(resolveWorldAction({ code: "Digit2", key: "é", repeat: false }), { type: "emote", emote: "coffee" });
+  assert.deepEqual(resolveWorldAction({ code: "Digit3", key: '"', repeat: false }), { type: "emote", emote: "alert" });
+  assert.deepEqual(resolveWorldAction({ code: "Digit4", key: "'", repeat: false }), { type: "emote", emote: "celebrate" });
+  assert.deepEqual(resolveWorldAction({ code: "Numpad2", key: "2", repeat: false }), { type: "emote", emote: "coffee" });
+  assert.deepEqual(resolveWorldAction({ code: "KeyE", key: "e", repeat: false }), { type: "interact" });
+  assert.deepEqual(resolveWorldAction({ code: "F2", key: "F2", repeat: false }), { type: "teleport", wing: "datacenter" });
+  assert.deepEqual(resolveWorldAction({ code: "KeyH", key: "h", repeat: false }), { type: "toggle_help" });
+
+  // Held-key repeats must never spam tabs or emotes
+  assert.equal(resolveWorldAction({ code: "KeyE", key: "e", repeat: true }), null);
+  assert.equal(resolveWorldAction({ code: "Digit1", key: "&", repeat: true }), null);
+  assert.equal(resolveWorldAction({ code: "KeyH", key: "h", repeat: true }), null);
+  assert.equal(resolveWorldAction({ code: "F2", key: "F2", repeat: true }), null);
+
+  // Fullscreen container stacks cleanly above GLPI navbar (1030) and .glpi-rt-bell (1040)
+  const css = readFileSync(resolve(import.meta.dirname, "../src/world/world.css"), "utf8");
+  const zMatch = css.match(/#glpi-rt-world-root\s*\{[^}]*z-index:\s*(\d+)/s);
+  assert.ok(zMatch, "#glpi-rt-world-root declares explicit z-index");
+  assert.ok(Number(zMatch[1]) >= 1100, `z-index ${zMatch[1]} sits above GLPI chrome & bell`);
 });
