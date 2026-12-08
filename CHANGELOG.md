@@ -74,6 +74,12 @@ in `valkey.conf` to read-only session/grant key selectors (`%R~rt:s:* %R~rt:g:* 
     vanished filter resets, `ListPresence` transient failure & Valkey-restart re-grant
     recovery, `Chime` persistent audio unlock listeners, `Toasts` hover dismissal & bounded
     deduplication, and draft size/handoff/local-storage quota eviction & iframe reuse.
+  - Fixed `ConcurrencyGuard` false conflicts with plugins (such as `escalade` with the
+    "Assign me as an observer" checkbox) that add/modify actors or update the item earlier
+    in the same PHP request before saving the serialized `#itil-form` fields: the guard
+    now snapshots the pre-mutation DB state once per request, preserving real concurrent
+    conflict detection (and blaming the actual concurrent editor) while avoiding
+    self-conflicts.
   - Unblocked `SolutionGuard` on reopened tickets with historical accepted solutions,
     hardened fail-open plugin hooks, added per-user `_g` generation tokens in `InboxCache`
     and immediate `SharedRead` cache invalidation; closed dirty persistent `phpredis`

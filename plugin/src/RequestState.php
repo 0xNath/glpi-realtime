@@ -26,6 +26,7 @@ final class RequestState
         InboxPreferences::reset();
         SharedRead::reset();
         RightsWatch::reset();
+        ConcurrencyGuard::reset();
         SolutionGuard::reset();
         Access::reset();
         Settings::reset();

@@ -142,4 +142,393 @@ $t->input = ['id' => 5, 'status' => 4];
 ConcurrencyGuard::onPreUpdate($t);
 check($t->input === ['id' => 5, 'status' => 4], 'other updates untouched');
 
+// --- Same-request mutations before saving the serialized form (e.g. plugin "escalade") ---
+// Reproduces escalade's timelineClimbAction(): climb.js copies #itil-form (including
+// _glpi_rt_date_mod and _glpi_rt_state) into ticket_details; when "Assign me as observer"
+// is checked, Ticket_User::add() runs first in the same PHP request (adding the observer
+// and bumping date_mod / users_id_lastupdater to user X), then Ticket::update() runs with
+// ticket_details. Without a pre-mutation baseline, ConcurrencyGuard rejects user X's own
+// update and prevents the escalation task from being added.
+User::$db[7] = ['name' => 'alice', 'picture' => null];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 3,
+    'date_mod'             => '2026-12-08 19:00:00',
+    'users_id_lastupdater' => 7,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+ConcurrencyGuard::$actorReader = static function (string $itemtype, int $id) use (&$dbActors): array {
+    return $dbActors;
+};
+ConcurrencyGuard::$rowReader = static function (string $itemtype, int $id) use (&$dbRow): ?array {
+    return $itemtype === 'Ticket' && $id === 42 ? $dbRow : null;
+};
+
+$tEsc = new Ticket($dbRow);
+$escHtml = ConcurrencyGuard::field($tEsc);
+preg_match('/<input type="hidden" name="_glpi_rt_state" value="([0-9a-f]{64})" \/>/', $escHtml, $em);
+$escState = $em[1] ?? '';
+
+// 1. Happy path: no concurrent edit before this request; Ticket_User::add(OBSERVER) runs
+//    first in the same request, bumps date_mod & adds observer, then Ticket::update runs.
+Session::$messages = [];
+$observer = new Ticket_User();
+$observer->input = ['tickets_id' => 42, 'users_id' => 7, 'type' => CommonITILActor::OBSERVER];
+ConcurrencyGuard::onPreActorMutation($observer);
+// Simulate Ticket_User::add() committing to DB and bumping date_mod / lastupdater.
+$dbActors[] = ['user', CommonITILActor::OBSERVER, 7];
+$dbRow['date_mod'] = '2026-12-08 19:05:00';
+$dbRow['users_id_lastupdater'] = 7;
+
+$tAfterObs = new Ticket($dbRow);
+$tAfterObs->input = [
+    'id'                => 42,
+    'groups_id'         => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tAfterObs);
+check($tAfterObs->input === ['id' => 42, 'groups_id' => 3], 'escalade same-request observer add + Ticket::update is allowed');
+check(Session::$messages === [], 'escalade same-request observer add emits no false conflict error');
+
+// 2. Real concurrent conflict before escalade request: Bob changed priority before user X
+//    submitted escalade with observer checkbox. Must still refuse AND name Bob (not Alice).
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 5, // Bob changed priority from 3 -> 5 before this request
+    'date_mod'             => '2026-12-08 19:03:00',
+    'users_id_lastupdater' => 9, // bob
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+$observer2 = new Ticket_User();
+$observer2->input = ['tickets_id' => 42, 'users_id' => 7, 'type' => CommonITILActor::OBSERVER];
+ConcurrencyGuard::onPreActorMutation($observer2);
+// Observer add bumps date_mod and overwrites users_id_lastupdater to Alice (7).
+$dbActors[] = ['user', CommonITILActor::OBSERVER, 7];
+$dbRow['date_mod'] = '2026-12-08 19:05:00';
+$dbRow['users_id_lastupdater'] = 7;
+
+$tConflict = new Ticket($dbRow);
+$tConflict->input = [
+    'id'                => 42,
+    'priority'          => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tConflict);
+check($tConflict->input === false, 'escalade with prior concurrent field edit by Bob is still refused');
+check(str_contains(Session::$messages[0][0] ?? '', 'bob') && Session::$messages[0][1] === ERROR, 'conflict blames concurrent editor Bob, not Alice from same-request observer add');
+
+// 2b. Concurrent edit by GLPI/cron (users_id_lastupdater = 0) before observer add blames GLPI, not Alice.
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 5,
+    'date_mod'             => '2026-12-08 19:03:00',
+    'users_id_lastupdater' => 0,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+ConcurrencyGuard::onPreActorMutation($observer2);
+$dbActors[] = ['user', CommonITILActor::OBSERVER, 7];
+$dbRow['date_mod'] = '2026-12-08 19:05:00';
+$dbRow['users_id_lastupdater'] = 7;
+$tCronConflict = new Ticket($dbRow);
+$tCronConflict->input = [
+    'id'                => 42,
+    'priority'          => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tCronConflict);
+check($tCronConflict->input === false, 'concurrent cron edit before same-request observer add is refused');
+check(str_contains(Session::$messages[0][0] ?? '', 'GLPI') && !str_contains(Session::$messages[0][0] ?? '', 'alice'), 'concurrent cron edit blames GLPI, not Alice');
+
+// 3. Timeline-only side effect before request + observer add in escalade request: allowed!
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 3,
+    'date_mod'             => '2026-12-08 19:02:00', // task checkbox bumped date_mod
+    'users_id_lastupdater' => 9,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+ConcurrencyGuard::onPreActorMutation($observer2);
+$dbActors[] = ['user', CommonITILActor::OBSERVER, 7];
+$dbRow['date_mod'] = '2026-12-08 19:06:00';
+$dbRow['users_id_lastupdater'] = 7;
+
+$tNoiseThenObs = new Ticket($dbRow);
+$tNoiseThenObs->input = [
+    'id'                => 42,
+    'groups_id'         => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tNoiseThenObs);
+check($tNoiseThenObs->input === ['id' => 42, 'groups_id' => 3], 'timeline noise before request + same-request observer add is allowed');
+
+// 4. Same-second concurrent edit by Bob (date_mod stayed 19:00:00, priority changed) + observer add: refused!
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 5,
+    'date_mod'             => '2026-12-08 19:00:00', // same second!
+    'users_id_lastupdater' => 9,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+ConcurrencyGuard::onPreActorMutation($observer2);
+$dbActors[] = ['user', CommonITILActor::OBSERVER, 7];
+$dbRow['date_mod'] = '2026-12-08 19:07:00';
+$dbRow['users_id_lastupdater'] = 7;
+
+$tSameSec = new Ticket($dbRow);
+$tSameSec->input = [
+    'id'                => 42,
+    'priority'          => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tSameSec);
+check($tSameSec->input === false, 'same-second concurrent edit before same-request observer add is still refused');
+
+// 5. Same-request actor delete/purge (parent id in $actor->fields only) + reused actor object: allowed!
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 3,
+    'date_mod'             => '2026-12-08 19:00:00',
+    'users_id_lastupdater' => 7,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+$delActor = new Group_Ticket(['id' => 99, 'tickets_id' => 42, 'groups_id' => 1, 'type' => CommonITILActor::ASSIGN]);
+$delActor->input = ['id' => 99]; // delete() passes only id in input; tickets_id lives in fields
+ConcurrencyGuard::onPreActorMutation($delActor);
+$dbActors = [['user', CommonITILActor::REQUESTER, 11]];
+$dbRow['date_mod'] = '2026-12-08 19:07:30';
+$tAfterDel = new Ticket($dbRow);
+$tAfterDel->input = [
+    'id'                => 42,
+    'groups_id'         => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tAfterDel);
+check($tAfterDel->input === ['id' => 42, 'groups_id' => 3], 'same-request actor delete (parent id in fields) before Ticket::update is allowed');
+
+// Reused actor instance: stale tickets_id in fields must yield to new tickets_id in input.
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 3,
+    'date_mod'             => '2026-12-08 19:00:00',
+    'users_id_lastupdater' => 7,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+$reused = new Ticket_User(['tickets_id' => 999]);
+$reused->input = ['tickets_id' => 42, 'users_id' => 7, 'type' => CommonITILActor::OBSERVER];
+ConcurrencyGuard::onPreActorMutation($reused);
+$dbActors[] = ['user', CommonITILActor::OBSERVER, 7];
+$dbRow['date_mod'] = '2026-12-08 19:07:45';
+$tReused = new Ticket($dbRow);
+$tReused->input = [
+    'id'                => 42,
+    'groups_id'         => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tReused);
+check($tReused->input === ['id' => 42, 'groups_id' => 3], 'reused actor object uses input tickets_id over stale fields tickets_id');
+
+// 6. Same-request programmatic Ticket::update() (no guard field) followed by form update:
+//    allowed when clean before request, still refused (blaming Bob) if modified concurrently.
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 3,
+    'date_mod'             => '2026-12-08 19:00:00',
+    'users_id_lastupdater' => 7,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+$tProg = new Ticket($dbRow);
+$tProg->input = ['id' => 42, 'status' => 4]; // no _glpi_rt_date_mod
+ConcurrencyGuard::onPreUpdate($tProg);
+$dbRow['status'] = 4;
+$dbRow['date_mod'] = '2026-12-08 19:08:00';
+$tForm2 = new Ticket($dbRow);
+$tForm2->input = [
+    'id'                => 42,
+    'groups_id'         => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tForm2);
+check($tForm2->input === ['id' => 42, 'groups_id' => 3], 'same-request programmatic update before form update is allowed');
+
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 5, // Bob edited before this request
+    'date_mod'             => '2026-12-08 19:03:00',
+    'users_id_lastupdater' => 9,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+$tProgConflict = new Ticket($dbRow);
+$tProgConflict->input = ['id' => 42, 'status' => 4];
+ConcurrencyGuard::onPreUpdate($tProgConflict);
+$dbRow['status'] = 4;
+$dbRow['date_mod'] = '2026-12-08 19:08:30';
+$dbRow['users_id_lastupdater'] = 7;
+$tFormConflict = new Ticket($dbRow);
+$tFormConflict->input = [
+    'id'                => 42,
+    'priority'          => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tFormConflict);
+check($tFormConflict->input === false, 'concurrent edit before same-request programmatic update is still refused');
+check(str_contains(Session::$messages[0][0] ?? '', 'bob'), 'programmatic-update conflict blames Bob, not Alice');
+
+// 7. Legacy form (no _glpi_rt_state) + same-request actor mutation: allowed when clean, refused when stale.
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 3,
+    'date_mod'             => '2026-12-08 19:00:00',
+    'users_id_lastupdater' => 7,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+ConcurrencyGuard::onPreActorMutation($observer2);
+$dbActors[] = ['user', CommonITILActor::OBSERVER, 7];
+$dbRow['date_mod'] = '2026-12-08 19:09:00';
+$tLegacyOk = new Ticket($dbRow);
+$tLegacyOk->input = ['id' => 42, 'groups_id' => 3, '_glpi_rt_date_mod' => '2026-12-08 19:00:00'];
+ConcurrencyGuard::onPreUpdate($tLegacyOk);
+check($tLegacyOk->input === ['id' => 42, 'groups_id' => 3], 'legacy form without state + clean same-request observer add is allowed');
+
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 5,
+    'date_mod'             => '2026-12-08 19:03:00',
+    'users_id_lastupdater' => 9,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+ConcurrencyGuard::onPreActorMutation($observer2);
+$dbActors[] = ['user', CommonITILActor::OBSERVER, 7];
+$dbRow['date_mod'] = '2026-12-08 19:09:30';
+$dbRow['users_id_lastupdater'] = 7;
+$tLegacyBad = new Ticket($dbRow);
+$tLegacyBad->input = ['id' => 42, 'priority' => 3, '_glpi_rt_date_mod' => '2026-12-08 19:00:00'];
+ConcurrencyGuard::onPreUpdate($tLegacyBad);
+check($tLegacyBad->input === false, 'legacy form without state + prior concurrent edit is refused');
+check(str_contains(Session::$messages[0][0] ?? '', 'bob'), 'legacy form conflict blames Bob');
+
+// 8. Multiple same-request actor mutations keep the initial write-once baseline.
+ConcurrencyGuard::reset();
+Session::$messages = [];
+$dbRow = [
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 3,
+    'date_mod'             => '2026-12-08 19:00:00',
+    'users_id_lastupdater' => 7,
+];
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::ASSIGN, 7]];
+ConcurrencyGuard::onPreActorMutation($observer2); // captures initial baseline (2 actors)
+$dbActors[] = ['user', CommonITILActor::OBSERVER, 7];
+$dbRow['date_mod'] = '2026-12-08 19:10:00';
+ConcurrencyGuard::onPreActorMutation($delActor); // must NOT overwrite baseline with post-add state
+$dbActors = [['user', CommonITILActor::REQUESTER, 11], ['user', CommonITILActor::OBSERVER, 7]];
+$dbRow['date_mod'] = '2026-12-08 19:10:01';
+$tMulti = new Ticket($dbRow);
+$tMulti->input = [
+    'id'                => 42,
+    'groups_id'         => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tMulti);
+check($tMulti->input === ['id' => 42, 'groups_id' => 3], 'multiple same-request actor mutations preserve initial write-once baseline');
+
+// 9. Fail-closed when readCanonicalRow() returns null during onPreActorMutation.
+ConcurrencyGuard::reset();
+Session::$messages = [];
+ConcurrencyGuard::$rowReader = static fn(): ?array => null;
+ConcurrencyGuard::onPreActorMutation($observer2);
+$tNullRow = new Ticket([
+    'id'                   => 42,
+    'status'               => 2,
+    'priority'             => 5,
+    'date_mod'             => '2026-12-08 19:11:00',
+    'users_id_lastupdater' => 9,
+]);
+$tNullRow->input = [
+    'id'                => 42,
+    'priority'          => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tNullRow);
+check($tNullRow->input === false, 'missing canonical row during actor pre-hook fails closed on stale form');
+
+// 10. Aborted actor mutation ($actor->input === false) and disabled parent itemtype skip DB lookups.
+ConcurrencyGuard::reset();
+$rowReads = 0;
+ConcurrencyGuard::$rowReader = static function () use (&$rowReads): ?array {
+    $rowReads++;
+    return null;
+};
+$aborted = new Ticket_User(['tickets_id' => 42]);
+$aborted->input = false;
+ConcurrencyGuard::onPreActorMutation($aborted);
+check($rowReads === 0, 'aborted actor mutation ($input === false) skips baseline lookup');
+
+Config::$values = ['enabled_itemtypes' => '["Change"]'];
+\GlpiPlugin\Realtime\Settings::reset();
+ConcurrencyGuard::onPreActorMutation($observer2);
+check($rowReads === 0, 'disabled parent itemtype skips baseline lookup');
+Config::$values = [];
+\GlpiPlugin\Realtime\Settings::reset();
+
+// 11. Cross-request (second tab) after RequestState::reset(): still refused!
+\GlpiPlugin\Realtime\RequestState::reset();
+Session::$messages = [];
+$dbRow['date_mod'] = '2026-12-08 19:12:00';
+$dbRow['priority'] = 5;
+$tStaleTab = new Ticket($dbRow);
+$tStaleTab->input = [
+    'id'                => 42,
+    'priority'          => 3,
+    '_glpi_rt_date_mod' => '2026-12-08 19:00:00',
+    '_glpi_rt_state'    => $escState,
+];
+ConcurrencyGuard::onPreUpdate($tStaleTab);
+check($tStaleTab->input === false, 'subsequent request after RequestState::reset() still refuses stale form');
+
+ConcurrencyGuard::$actorReader = null;
+ConcurrencyGuard::$rowReader = null;
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

@@ -137,7 +137,7 @@ function plugin_init_realtime(): void
 
         // One solution at a time, enforced by GLPI.
         if (Settings::featureEnabled('timeline') && Settings::featureEnabled('locks')) {
-            $PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime'] = ['ITILSolution' => [SolutionGuard::class, 'onPreAdd']];
+            $PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']['ITILSolution'] = [SolutionGuard::class, 'onPreAdd'];
         }
 
         // Never save a fields form older than the database (whatever the browsers do).
@@ -147,6 +147,15 @@ function plugin_init_realtime(): void
                 Settings::enabledItemtypes(),
                 [ConcurrencyGuard::class, 'onPreUpdate']
             );
+            // Snapshot the parent item's pre-mutation state once per request before an
+            // actor link is mutated earlier in the same PHP request (e.g. plugins like
+            // escalade adding an observer before calling Ticket::update() with #itil-form).
+            foreach (ConcurrencyGuard::actorLinkClasses() as $actorClass) {
+                $PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime'][$actorClass]    = [ConcurrencyGuard::class, 'onPreActorMutation'];
+                $PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime'][$actorClass] = [ConcurrencyGuard::class, 'onPreActorMutation'];
+                $PLUGIN_HOOKS[Hooks::PRE_ITEM_DELETE]['realtime'][$actorClass] = [ConcurrencyGuard::class, 'onPreActorMutation'];
+                $PLUGIN_HOOKS[Hooks::PRE_ITEM_PURGE]['realtime'][$actorClass]  = [ConcurrencyGuard::class, 'onPreActorMutation'];
+            }
         }
 
         // Administration > Entities > Realtime: shared reading of notifications.

@@ -234,6 +234,11 @@ abstract class CommonDBTM
         return (int) ($this->fields['id'] ?? 0);
     }
 
+    public static function getIndexName(): string
+    {
+        return 'id';
+    }
+
     public function getEntityID(): int
     {
         return (int) ($this->fields['entities_id'] ?? 0);
@@ -386,6 +391,8 @@ final class Problem_User extends CommonITILActor {}
 
 final class Group_Problem extends CommonITILActor {}
 
+final class Problem_Supplier extends CommonITILActor {}
+
 abstract class CommonITILActor extends CommonDBTM
 {
     public const REQUESTER = 1;
@@ -409,6 +416,8 @@ final class TicketValidation extends CommonITILValidation
 final class Change_User extends CommonITILActor {}
 
 final class Change_Group extends CommonITILActor {}
+
+final class Change_Supplier extends CommonITILActor {}
 
 final class Document_Item extends CommonDBTM
 {

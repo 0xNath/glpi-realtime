@@ -128,6 +128,8 @@ foreach ($tags as $tag) {
 check($featuresTag === 'presence,locks,timeline,drafts,bell', 'default meta tag lists all 5 features');
 check($userTag === 'u7:central:p4', 'default meta tag emits user/interface/profile scope');
 check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime']['Ticket']), 'ConcurrencyGuard registered when locks enabled');
+check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']['Ticket_User']), 'ConcurrencyGuard actor baseline hook registered when locks enabled');
+check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_PURGE]['realtime']['Group_Ticket']), 'ConcurrencyGuard actor purge baseline hook registered when locks enabled');
 check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']['ITILSolution']), 'SolutionGuard registered when timeline and locks enabled');
 
 // Locks disabled: neither ConcurrencyGuard nor SolutionGuard registered, meta omits locks.
@@ -143,7 +145,9 @@ foreach ($PLUGIN_HOOKS[Hooks::ADD_HEADER_TAG]['realtime'] ?? [] as $tag) {
 }
 check($featuresTag === 'presence,timeline,drafts,bell', 'meta tag omits locks when feature_locks=0');
 check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime']), 'ConcurrencyGuard not registered when feature_locks=0');
-check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']), 'SolutionGuard not registered when feature_locks=0');
+check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']), 'neither SolutionGuard nor actor baseline hooks registered when feature_locks=0');
+check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_DELETE]['realtime']), 'actor delete baseline hooks not registered when feature_locks=0');
+check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_PURGE]['realtime']), 'actor purge baseline hooks not registered when feature_locks=0');
 
 // Timeline disabled, locks enabled: ConcurrencyGuard registered, SolutionGuard not registered.
 Config::$values = ['feature_timeline' => '0'];
@@ -151,7 +155,8 @@ Settings::reset();
 $PLUGIN_HOOKS = [];
 plugin_init_realtime();
 check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime']['Ticket']), 'ConcurrencyGuard stays registered when only timeline is disabled');
-check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']), 'SolutionGuard not registered when feature_timeline=0');
+check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']['Ticket_User']), 'ConcurrencyGuard actor baseline hooks stay registered when only timeline is disabled');
+check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']['ITILSolution']), 'SolutionGuard not registered when feature_timeline=0');
 
 // --- allowed_groups setting and form validation ---------------------------------------
 Config::$values = [];

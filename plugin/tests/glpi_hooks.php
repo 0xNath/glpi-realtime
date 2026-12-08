@@ -18,5 +18,7 @@ final class Hooks
     public const POST_ITEM_FORM  = 'post_item_form';
     public const PRE_ITEM_ADD    = 'pre_item_add';
     public const PRE_ITEM_UPDATE = 'pre_item_update';
+    public const PRE_ITEM_DELETE = 'pre_item_delete';
+    public const PRE_ITEM_PURGE  = 'pre_item_purge';
     public const CONFIG_PAGE     = 'config_page';
 }
