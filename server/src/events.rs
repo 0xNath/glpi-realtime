@@ -24,7 +24,7 @@ use crate::config::Config;
 use crate::drafts::Kind;
 use crate::protocol::{self, ByeReason, Room, ServerMsg};
 use crate::registry::Registry;
-use crate::store::{Grant, Listener, Received, Store};
+use crate::store::{Grant, Listener, ListenerOpen, Received, Store};
 
 pub const MAX_EVENTS_PER_BATCH: usize = 64;
 pub const MAX_FIELDS: usize = 64;
@@ -278,6 +278,8 @@ pub struct Hub {
     /// Connections of list pages following an item (`watch`): told it `changed`, no more.
     watchers: ByRoom,
     users: Mutex<HashMap<u64, HashMap<Uuid, UserConn>>>,
+    /// Set to `true` only if the events pub/sub listener permanently exits due to `NOPERM`.
+    events_listener_failed: AtomicBool,
 }
 
 impl Hub {
@@ -288,7 +290,12 @@ impl Hub {
             grants: Mutex::default(),
             watchers: ByRoom::default(),
             users: Mutex::default(),
+            events_listener_failed: AtomicBool::new(false),
         })
+    }
+
+    pub fn events_listener_failed(&self) -> bool {
+        self.events_listener_failed.load(Ordering::Acquire)
     }
 
     fn users(&self) -> MutexGuard<'_, HashMap<u64, HashMap<Uuid, UserConn>>> {
@@ -316,6 +323,13 @@ impl Hub {
                 users.remove(&uid);
             }
         }
+    }
+
+    /// Registers `conn` in `room` *before* reading its grant from Valkey so any concurrent
+    /// `regrant` published while `read_grant` is in flight queues on `tx` instead of being lost.
+    /// Does not store a grant (draft handoffs stay blocked until [`Hub::update_grant`]).
+    pub fn join_pending(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>) {
+        self.rooms.add(room, conn, tx);
     }
 
     pub fn join(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Delivery>, grant: Grant) {
@@ -539,38 +553,85 @@ impl Hub {
         store: Store,
         mut stop: watch::Receiver<bool>,
     ) {
-        let Some(mut sub) =
-            Listener::open(&cfg.valkey, "events", store.events_channel(), &mut stop).await
-        else {
-            return;
-        };
-        info!("listening to item events");
+        let mut retry_delay = std::time::Duration::from_millis(250);
+        let mut reopened = false;
         loop {
-            let text = tokio::select! {
-                _ = stop.changed() => break,
-                m = sub.recv() => match m {
-                    Received::Message(text) => text,
-                    // Events nobody can replay: every tab re-reads from GLPI.
-                    Received::Gap => {
-                        self.resync();
-                        continue;
-                    }
-                    Received::Closed => break,
-                },
-            };
-            match Batch::parse(&text, &cfg.security.allowed_itemtypes) {
-                Some((room, batch)) => {
-                    metrics::counter!("rt_events_total").increment(batch.events.len() as u64);
-                    debug!(room = ?room.as_ref().map(Room::to_string), events = batch.events.len(), regrant = batch.regrant, "events: batch");
-                    self.dispatch(room.as_ref(), batch);
+            let mut sub = match Listener::open(
+                &cfg.valkey,
+                "events",
+                store.events_channel(),
+                &mut stop,
+            )
+            .await
+            {
+                ListenerOpen::Connected(sub) => sub,
+                ListenerOpen::Stopped => return,
+                ListenerOpen::NoPerm => {
+                    self.events_listener_failed.store(true, Ordering::Release);
+                    return;
                 }
-                None => {
-                    metrics::counter!("rt_events_rejected_total").increment(1);
-                    warn!("events: malformed batch dropped");
+            };
+            let connected_at = std::time::Instant::now();
+            info!("listening to item events");
+            if reopened {
+                metrics::counter!("rt_pubsub_reconnects_total", "listener" => "events")
+                    .increment(1);
+                if !store.wait_ready(&mut stop).await {
+                    sub.quit().await;
+                    return;
+                }
+                self.resync();
+            }
+            let mut closed = false;
+            loop {
+                let text = tokio::select! {
+                    _ = stop.changed() => break,
+                    m = sub.recv() => match m {
+                        Received::Message(text) => text,
+                        // Events nobody can replay: wait for command pool, then resync every tab.
+                        Received::Gap => {
+                            if !store.wait_ready(&mut stop).await {
+                                break;
+                            }
+                            self.resync();
+                            continue;
+                        }
+                        Received::Closed => {
+                            closed = true;
+                            break;
+                        }
+                    },
+                };
+                match Batch::parse(&text, &cfg.security.allowed_itemtypes) {
+                    Some((room, batch)) => {
+                        metrics::counter!("rt_events_total").increment(batch.events.len() as u64);
+                        debug!(room = ?room.as_ref().map(Room::to_string), events = batch.events.len(), regrant = batch.regrant, "events: batch");
+                        self.dispatch(room.as_ref(), batch);
+                    }
+                    None => {
+                        metrics::counter!("rt_events_rejected_total").increment(1);
+                        warn!("events: malformed batch dropped");
+                    }
                 }
             }
+            sub.quit().await;
+            if !closed || *stop.borrow() {
+                return;
+            }
+            reopened = true;
+            if connected_at.elapsed() >= std::time::Duration::from_secs(5) {
+                retry_delay = std::time::Duration::from_millis(250);
+            }
+            warn!(
+                retry_in_ms = retry_delay.as_millis() as u64,
+                "events listener closed, reconnecting"
+            );
+            tokio::select! {
+                _ = stop.changed() => return,
+                _ = tokio::time::sleep(retry_delay) => {}
+            }
+            retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(5));
         }
-        sub.quit().await;
     }
 
     /// Events, list changes or notifications may have been lost: every local connection
@@ -788,5 +849,35 @@ mod tests {
         assert_eq!(v["item"]["type"], "TicketTask");
         assert_eq!(v["by"]["name"], "A");
         assert!(v.get("vis").is_none());
+    }
+
+    #[test]
+    fn join_pending_receives_regrant_without_exposing_grant() {
+        let reg = Registry::new(10, 10);
+        let hub = Hub::new(reg);
+        let room = Room::parse("Ticket:9", &types()).unwrap();
+        let conn = Uuid::new_v4();
+        let (tx, mut rx) = mpsc::channel(4);
+
+        hub.join_pending(&room, conn, tx);
+        assert!(
+            hub.room_member_grant(&room, conn).is_none(),
+            "pending member must not expose a grant for handoffs before update_grant"
+        );
+        let (_, batch) = Batch::parse(
+            r#"{"room":"Ticket:9","by":{"id":1,"name":"Admin"},"regrant":true}"#,
+            &types(),
+        )
+        .unwrap();
+        hub.dispatch(Some(&room), batch);
+        match rx.try_recv().expect("regrant must queue on pending member") {
+            Delivery::Room(r, b) => {
+                assert_eq!(r, room);
+                assert!(b.regrant);
+            }
+            other => panic!("unexpected delivery: {other:?}"),
+        }
+        hub.leave(&room, conn);
+        assert!(!hub.has_room_member(&room, conn));
     }
 }

@@ -29,13 +29,26 @@ impl Connection {
             return self.error(ErrorCode::TooManyRooms, "too many rooms", id);
         }
         let _ = self.refresh_session().await?;
+        // Register in the hub BEFORE reading the grant from Valkey so any concurrent `regrant`
+        // published while `read_grant` is in flight queues on `ev_tx` instead of slipping past.
+        self.app
+            .hub
+            .join_pending(&r, self.reg.id, self.ev_tx.clone());
         let grant = match self.read_grant(&r).await {
             Ok(Some(g)) => g,
             Ok(None) => {
+                self.app.hub.leave(&r, self.reg.id);
+                if !self.app.hub.has_room(&r) {
+                    self.app.locks.forget(&r);
+                }
                 info!(conn = %self.reg.id, uid = self.session.uid, room = %r, "subscription refused: no grant");
                 return self.error(ErrorCode::Forbidden, "no grant for this room", id);
             }
             Err(e) => {
+                self.app.hub.leave(&r, self.reg.id);
+                if !self.app.hub.has_room(&r) {
+                    self.app.locks.forget(&r);
+                }
                 warn!(error = %e, "valkey error while reading grant");
                 return self.unavailable(id);
             }
@@ -52,9 +65,7 @@ impl Connection {
                 has_locked: false,
             },
         );
-        self.app
-            .hub
-            .join(&r, self.reg.id, self.ev_tx.clone(), grant.clone());
+        self.app.hub.update_grant(&r, self.reg.id, grant.clone());
         self.out.send(&ServerMsg::Subscribed { room }, id)?;
         self.app
             .presence
@@ -212,15 +223,30 @@ impl Connection {
                 break;
             }
             if let Some(r) = self.parse_room(raw)
+                // Do not allow re-watching a room currently waiting on `regrant`.
+                && !self.rooms.get(&r).is_some_and(|j| j.stale_until.is_some())
                 && seen.insert(r.clone())
             {
                 wanted.push(r);
             }
         }
         metrics::counter!("rt_watch_total").increment(1);
+        // Register provisional hub watchers BEFORE reading grants so any `regrant` published
+        // while `readable()` is in flight queues `WatchRegrant` on `ev_tx` instead of missing us.
+        let provisional: Vec<Room> = wanted
+            .iter()
+            .filter(|r| !self.watched.contains(*r))
+            .cloned()
+            .collect();
+        for r in &provisional {
+            self.app.hub.watch(r, self.reg.id, self.ev_tx.clone());
+        }
         let readable = match self.app.store.readable(&self.hash, &wanted).await {
             Ok(v) => v,
             Err(e) => {
+                for r in &provisional {
+                    self.app.hub.unwatch(r, self.reg.id);
+                }
                 warn!(error = %e, "valkey error while reading grants");
                 return self.unavailable(id);
             }
@@ -230,6 +256,11 @@ impl Connection {
             .zip(readable)
             .filter_map(|(r, ok)| ok.then_some(r))
             .collect();
+        for r in &provisional {
+            if !next.contains(r) {
+                self.app.hub.unwatch(r, self.reg.id);
+            }
+        }
         for r in self.watched.difference(&next) {
             self.unwatch(r);
         }
@@ -238,11 +269,6 @@ impl Connection {
         let mut list: Vec<String> = self.watched.iter().map(Room::to_string).collect();
         list.sort();
         self.out.send(&ServerMsg::Watching { rooms: list }, id)?;
-        // Register hub watchers before awaiting presence.watch so no regrant arriving during
-        // the presence loop can slip past without revalidating the newly added rooms.
-        for r in &added {
-            self.app.hub.watch(r, self.reg.id, self.ev_tx.clone());
-        }
         for r in added {
             self.app
                 .presence
@@ -351,6 +377,9 @@ impl Connection {
         self.app.drafts.unwatch_all(room, self.reg.id);
         self.app.hub.clear_room_grant(room, self.reg.id);
         self.app.presence.set_stale(room, self.reg.id, true);
+        if self.watched.remove(room) {
+            self.unwatch(room);
+        }
         let entry = self.entry(since, None, Some(0));
         self.app.presence.update(room, self.reg.id, entry).await;
         self.out.send(
@@ -365,11 +394,24 @@ impl Connection {
     /// the browser re-reads what it shows, and our session and grants are read again, so that
     /// a regrant or session update published meanwhile is not missed.
     async fn resync(&mut self) -> Flow {
+        self.resync_inner(true).await
+    }
+
+    /// Background retry for a previous [`resync`] whose Valkey reads failed transiently.
+    pub(super) async fn retry_resync(&mut self) -> Flow {
+        self.resync_inner(false).await
+    }
+
+    async fn resync_inner(&mut self, notify_client: bool) -> Flow {
         let refreshed = self.refresh_session().await?;
-        self.out.send(&ServerMsg::Resync {}, None)?;
+        if notify_client {
+            self.out.send(&ServerMsg::Resync {}, None)?;
+        }
         if !refreshed {
+            self.schedule_resync_retry();
             return Ok(());
         }
+        let mut incomplete = false;
         let rooms: Vec<Room> = self
             .rooms
             .iter()
@@ -393,22 +435,40 @@ impl Connection {
                     }
                 }
                 Ok(None) => self.regrant(&room).await?,
-                // Valkey unavailable: the grant is kept; the next resync reads it again.
-                Err(_) => {}
+                // Valkey unavailable: retry shortly so stale grants cannot survive indefinitely.
+                Err(_) => incomplete = true,
             }
         }
         if !self.watched.is_empty() {
             let watched: Vec<Room> = self.watched.iter().cloned().collect();
-            if let Ok(readable) = self.app.store.readable(&self.hash, &watched).await {
-                for (r, ok) in watched.into_iter().zip(readable) {
-                    if !ok {
-                        self.watched.remove(&r);
-                        self.unwatch(&r);
+            match self.app.store.readable(&self.hash, &watched).await {
+                Ok(readable) => {
+                    for (r, ok) in watched.into_iter().zip(readable) {
+                        if !ok {
+                            self.watched.remove(&r);
+                            self.unwatch(&r);
+                        }
                     }
                 }
+                Err(_) => incomplete = true,
             }
         }
+        if incomplete {
+            self.schedule_resync_retry();
+        } else {
+            self.resync_retry = None;
+        }
         Ok(())
+    }
+
+    fn schedule_resync_retry(&mut self) {
+        let base = self
+            .resync_retry
+            .map(|(_, d)| (d * 2).min(Duration::from_secs(5)))
+            .unwrap_or(Duration::from_secs(1));
+        // Deterministic per-connection jitter (0..255 ms) prevents lockstep retries across tabs.
+        let jitter = Duration::from_millis(u64::from(self.reg.id.as_bytes()[0]));
+        self.resync_retry = Some((Instant::now() + base + jitter, base));
     }
 
     /// Rooms whose `regrant` was not answered in time: rights are assumed lost.
@@ -422,6 +482,9 @@ impl Connection {
             .collect();
         for r in expired {
             info!(conn = %self.reg.id, uid = self.session.uid, room = %r, "regrant timed out: leaving room");
+            if self.watched.remove(&r) {
+                self.unwatch(&r);
+            }
             self.leave(&r).await;
             let msg = ServerMsg::Unsubscribed {
                 room: r.to_string(),

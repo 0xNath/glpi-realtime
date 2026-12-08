@@ -74,9 +74,43 @@ fn reconnect_policy() -> ReconnectPolicy {
     ReconnectPolicy::new_exponential(0, 100, 5_000, 2)
 }
 
+/// True when Valkey rejected a command because of an ACL rule (`NOPERM`).
+pub fn is_noperm(err: &Error) -> bool {
+    err.details().to_ascii_uppercase().contains("NOPERM")
+}
+
+/// Outcome of opening a pub/sub [`Listener`].
+pub enum ListenerOpen {
+    Connected(Listener),
+    /// Server shutdown was requested while connecting.
+    Stopped,
+    /// Valkey permanently rejected the subscription with an ACL `NOPERM` error.
+    NoPerm,
+}
+
+/// Verifies that `sub` actually entered RESP2 Pub/Sub mode after `SUBSCRIBE`/`PSUBSCRIBE`.
+///
+/// In `fred 10.1.0`, `SUBSCRIBE`/`PSUBSCRIBE` have `has_no_responses() == true` and resolve
+/// immediately on write without awaiting Valkey's reply, so an ACL `-NOPERM` error is silently
+/// dropped unless we follow up with a request/response `PING`:
+/// - In Pub/Sub mode (subscription accepted), Valkey replies `Array(["pong", ""])`.
+/// - Outside Pub/Sub mode (subscription rejected by ACL), Valkey replies `String("PONG")`
+///   or `Err(NOPERM)`.
+pub async fn verify_subscribed(sub: &fred::clients::SubscriberClient) -> Result<(), Error> {
+    match sub.ping::<Value>(None).await {
+        Ok(Value::Array(_)) => Ok(()),
+        Ok(_) => Err(Error::new(
+            ErrorKind::Auth,
+            "NOPERM: subscription rejected by Valkey ACL (connection did not enter pub/sub mode)",
+        )),
+        Err(e) => Err(e),
+    }
+}
+
 /// A pub/sub client that does not give up. Its first connection is retried until Valkey
-/// answers (the server may start before it); after a loss it reconnects and subscribes
-/// again (`manage_subscriptions`). None when the server stops meanwhile.
+/// answers (the server may start before it). Callers handle resubscription explicitly via
+/// `reconnect_rx()` so no detached `manage_subscriptions()` task can leak if `quit()` times out.
+/// Returns `None` when the server stops meanwhile.
 pub async fn subscriber(
     cfg: &ValkeyConfig,
     what: &'static str,
@@ -84,14 +118,19 @@ pub async fn subscriber(
 ) -> Option<fred::clients::SubscriberClient> {
     let mut delay = std::time::Duration::from_millis(250);
     loop {
+        if *stop.borrow() {
+            return None;
+        }
         let attempt = fred_config(cfg).and_then(|c| {
             Builder::from_config(c)
                 .with_connection_config(|c| {
                     c.connection_timeout = std::time::Duration::from_secs(2);
                 })
                 // Messages waiting for the listener; beyond, the oldest are lost (lag).
+                // Bound subscribe/psubscribe/ping commands too so a stalled Valkey cannot hang a listener.
                 .with_performance_config(|p| {
                     p.broadcast_channel_capacity = cfg.pubsub_buffer.max(1);
+                    p.default_command_timeout = COMMAND_TIMEOUT;
                 })
                 .set_policy(reconnect_policy())
                 .build_subscriber_client()
@@ -99,7 +138,6 @@ pub async fn subscriber(
         let error = match attempt {
             Ok(sub) => match sub.init().await {
                 Ok(_) => {
-                    let _resubscribe = sub.manage_subscriptions();
                     tracing::info!(what, "subscriber connected");
                     return Some(sub);
                 }
@@ -142,29 +180,59 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Subscribes to `channel` once Valkey answers (see [`subscriber`]). None when the
-    /// server stops meanwhile or Valkey refuses the subscription.
+    /// Subscribes to `channel` once Valkey answers (see [`subscriber`]). Retries transient
+    /// errors with exponential backoff; stops permanently only on server shutdown or `NOPERM`.
     pub async fn open(
         cfg: &ValkeyConfig,
         what: &'static str,
         channel: String,
         stop: &mut tokio::sync::watch::Receiver<bool>,
-    ) -> Option<Self> {
-        let sub = subscriber(cfg, what, stop).await?;
-        let rx = sub.message_rx();
-        let reconnect = sub.reconnect_rx();
-        if let Err(e) = sub.subscribe(channel.clone()).await {
-            tracing::warn!(what, error = %e, "subscriber disabled");
-            let _ = sub.quit().await;
-            return None;
+    ) -> ListenerOpen {
+        let mut delay = std::time::Duration::from_millis(250);
+        loop {
+            if *stop.borrow() {
+                return ListenerOpen::Stopped;
+            }
+            let Some(sub) = subscriber(cfg, what, stop).await else {
+                return ListenerOpen::Stopped;
+            };
+            let rx = sub.message_rx();
+            let reconnect = sub.reconnect_rx();
+            let subscribed = match sub.subscribe(channel.clone()).await {
+                Ok(()) => verify_subscribed(&sub).await,
+                Err(e) => Err(e),
+            };
+            match subscribed {
+                Ok(()) => {
+                    return ListenerOpen::Connected(Self {
+                        sub,
+                        rx,
+                        reconnect,
+                        channel,
+                        what,
+                    });
+                }
+                Err(e) if is_noperm(&e) => {
+                    tracing::error!(what, error = %e, "subscriber permanently disabled by Valkey ACL");
+                    let _ = sub.quit().await;
+                    return ListenerOpen::NoPerm;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        what,
+                        error = %e,
+                        retry_in_ms = delay.as_millis() as u64,
+                        "subscriber failed to subscribe, retrying"
+                    );
+                    let _ = sub.quit().await;
+                }
+            }
+            tokio::select! {
+                _ = stop.changed() => return ListenerOpen::Stopped,
+                _ = tokio::time::sleep(delay) => {}
+            }
+            delay = (delay * 2).min(std::time::Duration::from_secs(5));
         }
-        Some(Self {
-            sub,
-            rx,
-            reconnect,
-            channel,
-            what,
-        })
     }
 
     pub async fn recv(&mut self) -> Received {
@@ -191,11 +259,14 @@ impl Listener {
                 },
                 r = self.reconnect.recv() => match r {
                     Ok(_) | Err(RecvError::Lagged(_)) => {
-                        // Subscribed again before anything is re-read, so that nothing
-                        // published from now on is missed (`manage_subscriptions` also
-                        // resubscribes; a second SUBSCRIBE is harmless).
-                        if let Err(e) = self.sub.subscribe(self.channel.clone()).await {
-                            tracing::warn!(what = self.what, error = %e, "cannot subscribe again");
+                        // Re-subscribe and verify Valkey accepted Pub/Sub mode before resyncing.
+                        let resub = match self.sub.subscribe(self.channel.clone()).await {
+                            Ok(()) => verify_subscribed(&self.sub).await,
+                            Err(e) => Err(e),
+                        };
+                        if let Err(e) = resub {
+                            tracing::warn!(what = self.what, error = %e, "cannot subscribe again, reopening listener");
+                            return Received::Closed;
                         }
                         metrics::counter!("rt_pubsub_reconnects_total", "listener" => self.what)
                             .increment(1);
@@ -279,6 +350,31 @@ impl Store {
             Ok(())
         })
         .await
+    }
+
+    /// Waits until the command pool can talk to Valkey again (returns `false` on shutdown).
+    /// Used after a pub/sub [`Received::Gap`] so resync reads do not race a command pool
+    /// that is still reconnecting.
+    pub async fn wait_ready(&self, stop: &mut tokio::sync::watch::Receiver<bool>) -> bool {
+        let mut delay = std::time::Duration::from_millis(50);
+        loop {
+            if *stop.borrow() {
+                return false;
+            }
+            let ping_ok = tokio::select! {
+                biased;
+                _ = stop.changed() => return false,
+                res = self.ping() => res.is_ok(),
+            };
+            if ping_ok {
+                return true;
+            }
+            tokio::select! {
+                _ = stop.changed() => return false,
+                _ = tokio::time::sleep(delay) => {}
+            }
+            delay = (delay * 2).min(std::time::Duration::from_secs(1));
+        }
     }
 
     pub async fn session(&self, hash: &str) -> Result<Option<Session>, Error> {

@@ -222,3 +222,151 @@ async fn shutdown_respects_bounded_drain_window() {
         t0.elapsed()
     );
 }
+
+#[tokio::test]
+async fn startup_preinitializes_prometheus_alert_counters() {
+    let _g = serial().await;
+    let vk = valkey_or_skip!();
+    let handle = prometheus_handle();
+    let mut cfg = config(&vk);
+    cfg.metrics.listen = Some("127.0.0.1:0".parse().unwrap());
+
+    let srv = server::start(cfg, Some(handle)).await.unwrap();
+    let m_addr = srv.metrics_addr.expect("metrics listener bound");
+    let (code, body) = http_get(m_addr, "/metrics").await;
+    assert_eq!(code, 200);
+    for expected in [
+        "rt_handshakes_total{result=\"ok\"}",
+        "rt_handshakes_total{result=\"draining\"}",
+        "rt_handshakes_total{result=\"origin\"}",
+        "rt_handshakes_total{result=\"unauthorized\"}",
+        "rt_handshakes_total{result=\"unavailable\"}",
+        "rt_handshakes_total{result=\"user_full\"}",
+        "rt_handshakes_total{result=\"instance_full\"}",
+        "rt_events_rejected_total",
+        "rt_pubsub_lagged_total{listener=\"events\"}",
+        "rt_pubsub_lagged_total{listener=\"presence\"}",
+        "rt_pubsub_lagged_total{listener=\"locks\"}",
+        "rt_pubsub_lagged_total{listener=\"drafts\"}",
+        "rt_pubsub_lagged_total{listener=\"keyspace\"}",
+    ] {
+        assert!(
+            body.contains(expected),
+            "expected pre-initialized counter {expected} in /metrics:\n{body}"
+        );
+    }
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_delivers_bye_immediately_even_when_valkey_is_down() {
+    let _g = serial().await;
+    let mut vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.shutdown.grace_secs = 2;
+    let (srv, addr) = start(cfg).await;
+
+    let tok = session(&vk, 60, "Alice").await;
+    grant(&vk, &tok, "Ticket:88", &[("read", "1"), ("update", "1")]).await;
+    let mut ws = connect(addr, Some(ORIGIN), Some(&tok)).await.unwrap();
+    assert_eq!(recv(&mut ws).await["t"], "hello");
+    send(
+        &mut ws,
+        serde_json::json!({"v":1,"t":"sub","room":"Ticket:88"}),
+    )
+    .await;
+    assert_eq!(recv(&mut ws).await["t"], "subscribed");
+    let _ = recv_matching(&mut ws, Duration::from_secs(2), |m| m["t"] == "presence").await;
+    send(
+        &mut ws,
+        serde_json::json!({"v":1,"t":"lock","room":"Ticket:88","scope":"fields"}),
+    )
+    .await;
+    let _ = recv_matching(&mut ws, Duration::from_secs(2), |m| m["t"] == "lock").await;
+
+    // Kill Valkey, then shut down the server: the client must still receive bye{shutdown}
+    // right away without waiting for Valkey cleanup timeouts.
+    vk.stop();
+    let t0 = Instant::now();
+    let stopping = tokio::spawn(srv.stop());
+    let bye = recv_matching(&mut ws, Duration::from_millis(800), |m| m["t"] == "bye")
+        .await
+        .expect("client must receive bye{shutdown} promptly even when Valkey is down");
+    assert_eq!(bye["reason"], "shutdown");
+    assert!(
+        t0.elapsed() < Duration::from_millis(800),
+        "bye took too long while Valkey was down: {:?}",
+        t0.elapsed()
+    );
+    drop(ws);
+    let _ = stopping.await;
+}
+
+#[tokio::test]
+async fn readyz_returns_503_when_events_channel_acl_is_denied() {
+    let _g = serial().await;
+    let vk = valkey_or_skip!();
+    use fred::prelude::*;
+
+    // Create a Valkey ACL user that can PING/SELECT/read, but CANNOT subscribe to `rt:ev`.
+    let _: String = vk
+        .client
+        .custom(
+            fred::cmd!("ACL"),
+            vec![
+                "SETUSER",
+                "rt-noev",
+                "on",
+                ">noev-secret",
+                "resetkeys",
+                "resetchannels",
+                "&rt:pc",
+                "&rt:lc",
+                "&rt:dc",
+                "+ping",
+                "+select",
+                "+subscribe",
+                "+unsubscribe",
+                "+set",
+                "+del",
+                "+hgetall",
+                "+hget",
+                "+hset",
+                "+hdel",
+                "+hexpire",
+                "+publish",
+                "+exists",
+                "+eval",
+                "+evalsha",
+                "+script|load",
+                "+info",
+                "~rt:*",
+            ],
+        )
+        .await
+        .unwrap();
+
+    let mut cfg = config(&vk);
+    cfg.valkey.username = Some("rt-noev".into());
+    cfg.valkey.password = Some("noev-secret".into());
+    cfg.revocation.keyspace_events = false;
+    let (srv, addr) = start(cfg).await;
+
+    // Poll /readyz until the background events listener hits NOPERM (verified via RESP2 PING).
+    let mut degraded = false;
+    for _ in 0..50 {
+        let (code, body) = http_get(addr, "/readyz").await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        if code == 503 && v["events_listener"] == false && v["ready"] == false {
+            degraded = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        degraded,
+        "/readyz must return 503 with events_listener=false when ACL denies rt:ev"
+    );
+
+    srv.stop().await.unwrap();
+}

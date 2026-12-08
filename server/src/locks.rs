@@ -29,7 +29,7 @@ use crate::config::Config;
 use crate::events::Hub;
 use crate::presence::{Entry, now};
 use crate::protocol::{self, Room, ServerMsg};
-use crate::store::{Listener, Received, Store};
+use crate::store::{Listener, ListenerOpen, Received, Store};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
@@ -456,40 +456,82 @@ impl Locks {
 
     /// Reacts to lock changes made through other instances.
     pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
-        let Some(mut sub) = Listener::open(&cfg.valkey, "locks", self.channel(), &mut stop).await
-        else {
-            return;
-        };
+        let channel = self.channel();
+        let mut retry_delay = Duration::from_millis(250);
+        let mut reopened = false;
         loop {
-            tokio::select! {
-                _ = stop.changed() => break,
-                m = sub.recv() => {
-                    let text = match m {
-                        Received::Message(text) => text,
-                        // Changes may have been missed: every local room is read again.
-                        Received::Gap => {
-                            for room in self.hub.rooms() {
-                                for scope in Scope::ALL {
-                                    self.refresh(&room, scope).await;
-                                }
-                            }
-                            continue;
-                        }
-                        Received::Closed => break,
-                    };
-                    let Ok(c) = serde_json::from_str::<Changed>(&text) else { continue };
-                    if c.from == self.instance {
-                        continue;
-                    }
-                    let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes) else { continue };
-                    if self.hub.has_room(&room) {
-                        debug!(%room, "locks: remote change");
-                        self.refresh(&room, c.scope).await;
+            let mut sub =
+                match Listener::open(&cfg.valkey, "locks", channel.clone(), &mut stop).await {
+                    ListenerOpen::Connected(sub) => sub,
+                    ListenerOpen::Stopped | ListenerOpen::NoPerm => return,
+                };
+            let connected_at = std::time::Instant::now();
+            if reopened {
+                metrics::counter!("rt_pubsub_reconnects_total", "listener" => "locks").increment(1);
+                if !self.store.wait_ready(&mut stop).await {
+                    sub.quit().await;
+                    return;
+                }
+                for room in self.hub.rooms() {
+                    for scope in Scope::ALL {
+                        self.refresh(&room, scope).await;
                     }
                 }
             }
+            let mut closed = false;
+            loop {
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    m = sub.recv() => {
+                        let text = match m {
+                            Received::Message(text) => text,
+                            // Changes may have been missed: wait for command pool, then re-read rooms.
+                            Received::Gap => {
+                                if !self.store.wait_ready(&mut stop).await {
+                                    break;
+                                }
+                                for room in self.hub.rooms() {
+                                    for scope in Scope::ALL {
+                                        self.refresh(&room, scope).await;
+                                    }
+                                }
+                                continue;
+                            }
+                            Received::Closed => {
+                                closed = true;
+                                break;
+                            }
+                        };
+                        let Ok(c) = serde_json::from_str::<Changed>(&text) else { continue };
+                        if c.from == self.instance {
+                            continue;
+                        }
+                        let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes) else { continue };
+                        if self.hub.has_room(&room) {
+                            debug!(%room, "locks: remote change");
+                            self.refresh(&room, c.scope).await;
+                        }
+                    }
+                }
+            }
+            sub.quit().await;
+            if !closed || *stop.borrow() {
+                return;
+            }
+            reopened = true;
+            if connected_at.elapsed() >= Duration::from_secs(5) {
+                retry_delay = Duration::from_millis(250);
+            }
+            warn!(
+                retry_in_ms = retry_delay.as_millis() as u64,
+                "locks listener closed, reconnecting"
+            );
+            tokio::select! {
+                _ = stop.changed() => return,
+                _ = tokio::time::sleep(retry_delay) => {}
+            }
+            retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
         }
-        sub.quit().await;
     }
 }
 

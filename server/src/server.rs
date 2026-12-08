@@ -44,6 +44,26 @@ pub struct AppState {
     pub draining: Arc<AtomicBool>,
 }
 
+/// Pre-initializes Prometheus counters used by alerting rules so `rate()` / `increase()`
+/// observe the first increment cleanly from 0 rather than missing an absent series.
+fn init_metrics() {
+    for result in [
+        "ok",
+        "draining",
+        "origin",
+        "unauthorized",
+        "unavailable",
+        "user_full",
+        "instance_full",
+    ] {
+        metrics::counter!("rt_handshakes_total", "result" => result).increment(0);
+    }
+    metrics::counter!("rt_events_rejected_total").increment(0);
+    for listener in ["events", "presence", "locks", "drafts", "keyspace"] {
+        metrics::counter!("rt_pubsub_lagged_total", "listener" => listener).increment(0);
+    }
+}
+
 /// Latency histogram bucket boundaries (seconds): 0.5 ms to 5 s.
 pub const LATENCY_BUCKETS: &[f64] = &[
     0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0,
@@ -107,14 +127,17 @@ async fn readyz(State(app): State<AppState>) -> impl IntoResponse {
         tokio::time::timeout(Duration::from_secs(1), app.store.ping()).await,
         Ok(Ok(()))
     );
+    let events_ok = !app.hub.events_listener_failed();
+    let ready = valkey && events_ok;
     let body = serde_json::json!({
-        "ready": valkey,
-        "status": if valkey { "ok" } else { "degraded" },
+        "ready": ready,
+        "status": if ready { "ok" } else { "degraded" },
         "valkey": valkey,
+        "events_listener": events_ok,
         "draining": false,
         "connections": app.registry.len(),
     });
-    let code = if valkey {
+    let code = if ready {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
@@ -202,6 +225,7 @@ pub async fn start(mut cfg: Config, metrics: Option<PrometheusHandle>) -> anyhow
     let locks = Locks::new(store.clone(), Arc::clone(&hub), cfg.locks.ttl_secs);
     let drafts = Drafts::new(store.clone(), Arc::clone(&hub), cfg.drafts.ttl_secs);
     let draining = Arc::new(AtomicBool::new(false));
+    init_metrics();
     metrics::gauge!("rt_draining").set(0.0);
     let state = AppState {
         cfg: Arc::clone(&cfg),

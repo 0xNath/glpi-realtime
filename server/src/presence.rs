@@ -25,7 +25,7 @@ use crate::config::Config;
 use crate::locks::RefreshLocks;
 use crate::protocol::{self, ByeReason, Room, ServerMsg};
 use crate::registry::Registry;
-use crate::store::{Listener, Received, Store};
+use crate::store::{Listener, ListenerOpen, Received, Store};
 
 /// Stored in Valkey, one per connection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -106,6 +106,29 @@ struct LocalRoom {
 impl LocalRoom {
     fn is_empty(&self) -> bool {
         self.members.is_empty() && self.watchers.is_empty()
+    }
+
+    /// Connections that should receive a presence update: non-stale members plus
+    /// watchers who are NOT already in `self.members` (prevents duplicate frames and
+    /// prevents a stale member from receiving updates through a concurrent watch).
+    fn delivery_targets(
+        &self,
+        changed: bool,
+        force: Option<Uuid>,
+    ) -> Vec<(Uuid, mpsc::Sender<Message>, bool)> {
+        self.members
+            .iter()
+            .filter(|(_, m)| !m.stale)
+            .map(|(id, m)| (*id, &m.tx, m.anon_view.load(Ordering::Acquire)))
+            .chain(
+                self.watchers
+                    .iter()
+                    .filter(|(id, _)| !self.members.contains_key(id))
+                    .map(|(id, w)| (*id, &w.tx, w.anon_view.load(Ordering::Acquire))),
+            )
+            .filter(|(id, _, _)| changed || Some(*id) == force)
+            .map(|(id, tx, anon)| (id, tx.clone(), anon))
+            .collect()
     }
 }
 
@@ -278,15 +301,27 @@ impl Presence {
         res.is_ok()
     }
 
-    pub async fn leave(&self, room: &Room, conn: Uuid) {
-        let still_local = self.remove(room, |r| r.members.remove(&conn));
+    /// Synchronously removes `conn` from local room state without awaiting Valkey.
+    pub fn detach_local(&self, room: &Room, conn: Uuid) {
+        self.remove(room, |r| r.members.remove(&conn));
+    }
+
+    /// Deletes `conn` from Valkey presence and announces the departure. When
+    /// `broadcast_local` is true and the room is still followed locally, refreshes local peers.
+    pub async fn cleanup_remote(&self, room: &Room, conn: Uuid, broadcast_local: bool) {
         if let Err(e) = self.store.presence_del(room, &conn.to_string()).await {
             warn!(error = %e, %room, "presence: cannot record leave");
+            return;
         }
         self.announce(room).await;
-        if still_local {
+        if broadcast_local && self.has_room(room) {
             self.refresh(room, None).await;
         }
+    }
+
+    pub async fn leave(&self, room: &Room, conn: Uuid) {
+        self.detach_local(room, conn);
+        self.cleanup_remote(room, conn, true).await;
     }
 
     /// Follows a room's list without being in it (list pages). The current list is sent.
@@ -363,18 +398,7 @@ impl Presence {
             if changed {
                 r.last_sent = Some(users.clone());
             }
-            r.members
-                .iter()
-                .filter(|(_, m)| !m.stale)
-                .map(|(id, m)| (*id, &m.tx, m.anon_view.load(Ordering::Acquire)))
-                .chain(
-                    r.watchers
-                        .iter()
-                        .map(|(id, w)| (*id, &w.tx, w.anon_view.load(Ordering::Acquire))),
-                )
-                .filter(|(id, _, _)| changed || Some(*id) == force)
-                .map(|(id, tx, anon)| (id, tx.clone(), anon))
-                .collect()
+            r.delivery_targets(changed, force)
         };
         if targets.is_empty() {
             return;
@@ -578,40 +602,80 @@ impl Presence {
     /// Reacts to changes announced by other instances.
     pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
         let channel = self.store.presence_channel();
-        let Some(mut sub) = Listener::open(&cfg.valkey, "presence", channel, &mut stop).await
-        else {
-            return;
-        };
+        let mut retry_delay = Duration::from_millis(250);
+        let mut reopened = false;
         loop {
-            let text = tokio::select! {
-                _ = stop.changed() => break,
-                m = sub.recv() => match m {
-                    Received::Message(text) => text,
-                    // Changes may have been missed: every local room is read again.
-                    Received::Gap => {
-                        for room in self.all_rooms() {
-                            self.refresh(&room, None).await;
+            let mut sub =
+                match Listener::open(&cfg.valkey, "presence", channel.clone(), &mut stop).await {
+                    ListenerOpen::Connected(sub) => sub,
+                    ListenerOpen::Stopped | ListenerOpen::NoPerm => return,
+                };
+            let connected_at = std::time::Instant::now();
+            if reopened {
+                metrics::counter!("rt_pubsub_reconnects_total", "listener" => "presence")
+                    .increment(1);
+                if !self.store.wait_ready(&mut stop).await {
+                    sub.quit().await;
+                    return;
+                }
+                for room in self.all_rooms() {
+                    self.refresh(&room, None).await;
+                }
+            }
+            let mut closed = false;
+            loop {
+                let text = tokio::select! {
+                    _ = stop.changed() => break,
+                    m = sub.recv() => match m {
+                        Received::Message(text) => text,
+                        // Changes may have been missed: wait for command pool, then re-read rooms.
+                        Received::Gap => {
+                            if !self.store.wait_ready(&mut stop).await {
+                                break;
+                            }
+                            for room in self.all_rooms() {
+                                self.refresh(&room, None).await;
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    Received::Closed => break,
-                },
-            };
-            let Ok(c) = serde_json::from_str::<Changed>(&text) else {
-                continue;
-            };
-            if c.from == self.instance {
-                continue;
+                        Received::Closed => {
+                            closed = true;
+                            break;
+                        }
+                    },
+                };
+                let Ok(c) = serde_json::from_str::<Changed>(&text) else {
+                    continue;
+                };
+                if c.from == self.instance {
+                    continue;
+                }
+                let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes) else {
+                    continue;
+                };
+                if self.has_room(&room) {
+                    debug!(%room, "presence: remote change");
+                    self.refresh(&room, None).await;
+                }
             }
-            let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes) else {
-                continue;
-            };
-            if self.has_room(&room) {
-                debug!(%room, "presence: remote change");
-                self.refresh(&room, None).await;
+            sub.quit().await;
+            if !closed || *stop.borrow() {
+                return;
             }
+            reopened = true;
+            if connected_at.elapsed() >= Duration::from_secs(5) {
+                retry_delay = Duration::from_millis(250);
+            }
+            warn!(
+                retry_in_ms = retry_delay.as_millis() as u64,
+                "presence listener closed, reconnecting"
+            );
+            tokio::select! {
+                _ = stop.changed() => return,
+                _ = tokio::time::sleep(retry_delay) => {}
+            }
+            retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
         }
-        sub.quit().await;
     }
 }
 
@@ -771,6 +835,57 @@ mod tests {
         assert!(
             presence.refresh_locks.is_empty(),
             "presence refresh_locks must be empty once refreshes complete"
+        );
+    }
+
+    #[test]
+    fn targets_deduplicate_member_watchers_and_suppress_stale_member() {
+        let mut r = LocalRoom::default();
+        let (tx1, _rx1) = mpsc::channel(4);
+        let (tx2, _rx2) = mpsc::channel(4);
+        let c1 = Uuid::new_v4();
+        let c2 = Uuid::new_v4();
+        r.members.insert(
+            c1,
+            LocalMember {
+                tx: tx1.clone(),
+                anon_view: Arc::new(AtomicBool::new(false)),
+                entry_json: "{}".into(),
+                stale: true,
+            },
+        );
+        r.watchers.insert(
+            c1,
+            LocalWatcher {
+                tx: tx1,
+                anon_view: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        r.members.insert(
+            c2,
+            LocalMember {
+                tx: tx2.clone(),
+                anon_view: Arc::new(AtomicBool::new(false)),
+                entry_json: "{}".into(),
+                stale: false,
+            },
+        );
+        r.watchers.insert(
+            c2,
+            LocalWatcher {
+                tx: tx2,
+                anon_view: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        let ids: Vec<Uuid> = r
+            .delivery_targets(true, None)
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec![c2],
+            "stale member c1 must not leak via watchers and live member c2 must not get duplicates"
         );
     }
 }

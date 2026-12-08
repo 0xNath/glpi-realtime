@@ -175,6 +175,8 @@ struct Connection {
     out: Outbox,
     limiter: DefaultDirectRateLimiter,
     violations: u32,
+    /// Pending retry for a `resync` that failed to re-validate grants while Valkey was down.
+    resync_retry: Option<(Instant, Duration)>,
 }
 
 impl Connection {
