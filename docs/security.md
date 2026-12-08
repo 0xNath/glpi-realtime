@@ -146,9 +146,13 @@ item is still checked by GLPI's own rights.
 
 ## Saving the fields
 
-The fields form carries the item's `date_mod` as displayed; GLPI (plugin
-`pre_item_update`) refuses to save it if the item changed meanwhile, and tells the user
-who changed it. This holds even for a browser without the client or a lock taken over.
+The fields form carries the item's `date_mod` and canonical state fingerprint as displayed;
+GLPI (plugin `pre_item_update`) refuses to save it if the item changed meanwhile, and
+tells the user who changed it. Mutations performed earlier within the same PHP request
+(such as another plugin adding an actor right before submitting the serialized item form)
+snapshot the pre-mutation state once so the guard still rejects genuine concurrent edits
+without self-conflicting. This holds even for a browser without the client or a lock taken
+over.
 
 ## Anonymized support agents
 

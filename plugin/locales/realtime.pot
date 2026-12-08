@@ -25,7 +25,7 @@ msgstr ""
 msgid "%s (as %s): %s"
 msgstr ""
 
-#: src/ConcurrencyGuard.php:201
+#: src/ConcurrencyGuard.php:372
 #, php-format
 msgid "%s changed this item while you were editing it: your changes were not saved. Refresh the page and try again."
 msgstr ""
