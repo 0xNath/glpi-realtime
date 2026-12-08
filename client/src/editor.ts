@@ -207,7 +207,7 @@ export interface EditorClient {
   user: { id: number } | null;
   /** Lifetime of a lock on the server, seconds (from `hello`). */
   lockTtl: number;
-  lock(room: string, force?: boolean): void;
+  lock(room: string, force?: boolean): number | null | void;
   unlock(room: string): void;
   lockOf(room: string): Holder | null;
   on<K extends ServerMsg["t"]>(type: K, h: (msg: ServerMsgOf<K>) => void): () => void;
@@ -229,6 +229,8 @@ export class FieldsEditor {
   /** The form the bar and disabled fields belong to (GLPI may reload it). */
   private formEl: HTMLFormElement | null = null;
   private readonly target: FormTarget;
+  /** Request IDs of our own `fields` lock calls so unrelated `forbidden` errors do not poison edits. */
+  private readonly pendingLockIds = new Set<number>();
 
   constructor(doc: Document, client: EditorClient, room: string, lang: string, target: FormTarget = targetFor(doc, room)) {
     this.doc = doc;
@@ -249,6 +251,7 @@ export class FieldsEditor {
     }
     client.on("lock", (m) => {
       if (m.room !== this.room || (m.scope ?? "fields") !== "fields") return;
+      if (m.id !== undefined) this.pendingLockIds.delete(m.id);
       this.state.conn = this.client.conn;
       if (m.id !== undefined && m.holder && m.holder.conn !== this.client.conn) {
         // We asked and someone else has it: our edit started at the same time as theirs.
@@ -258,7 +261,12 @@ export class FieldsEditor {
       this.apply();
     });
     client.on("error", (m) => {
-      if (m.code === "forbidden" && m.message === "cannot edit this item") this.state.forbidden = true;
+      if (m.code !== "forbidden" || m.message !== "cannot edit this item") return;
+      if (m.id !== undefined) {
+        if (this.pendingLockIds.delete(m.id)) this.state.forbidden = true;
+      } else {
+        this.state.forbidden = true;
+      }
     });
     client.on("event", (m) => {
       if (m.room !== this.room) return;
@@ -272,19 +280,33 @@ export class FieldsEditor {
       this.holderActive = u ? u.active : false;
       this.apply();
     });
-    // Reconnected while editing: the server released our lock with the old connection.
+    // Reconnected or regranted: rights may have changed; re-request our lock if editing.
     client.on("subscribed", (m) => {
-      if (m.room === this.room && this.state.dirty && !this.state.lost) this.client.lock(this.room);
+      if (m.room !== this.room) return;
+      this.state.forbidden = false;
+      this.pendingLockIds.clear();
+      if (this.state.dirty && !this.state.lost) this.requestLock();
     });
     // Renewed every third of its lifetime: one lost message never loses the lock.
     const tick = () => {
       const focused = !!this.form()?.contains(doc.activeElement) && doc.hasFocus();
       const action = this.state.tick(Date.now(), focused);
-      if (action === "renew") this.client.lock(this.room);
+      if (action === "renew") this.requestLock();
       else if (action === "release") this.client.unlock(this.room);
       setTimeout(tick, Math.max(1, this.client.lockTtl / 3) * 1000);
     };
     setTimeout(tick, Math.max(1, this.client.lockTtl / 3) * 1000);
+  }
+
+  private requestLock(force = false): void {
+    const id = this.client.lock(this.room, force);
+    if (typeof id === "number") {
+      if (this.pendingLockIds.size >= 64) {
+        const oldest = this.pendingLockIds.values().next().value;
+        if (oldest !== undefined) this.pendingLockIds.delete(oldest);
+      }
+      this.pendingLockIds.add(id);
+    }
   }
 
   private form(): HTMLFormElement | null {
@@ -312,7 +334,7 @@ export class FieldsEditor {
     const wasDirty = this.state.dirty;
     if (e.type === "input" || e.type === "change" || e.type === "paste") this.state.dirty = true;
     this.state.lastInput = Date.now();
-    if (!this.state.mine() && !this.state.forbidden) this.client.lock(this.room);
+    if (!this.state.mine() && !this.state.forbidden) this.requestLock();
     else if (!wasDirty && this.state.dirty && this.state.mine()) this.apply();
   }
 
@@ -358,7 +380,7 @@ export class FieldsEditor {
         children.push(icon("lock"), h("span", { class: "glpi-rt-editor-text", text }));
         // Held for an answer being written: taking it over would change the status under them.
         if (!this.holderActive && !holder?.reason) {
-          children.push(h("button", { type: "button", class: "btn btn-sm btn-outline-warning", text: t.takeOver, onclick: () => this.client.lock(this.room, true) }));
+          children.push(h("button", { type: "button", class: "btn btn-sm btn-outline-warning", text: t.takeOver, onclick: () => this.requestLock(true) }));
         } else if (this.holderActive && !holder?.reason) {
           this.bar.title = t.takeOverHint;
         }

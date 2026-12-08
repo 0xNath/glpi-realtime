@@ -905,6 +905,31 @@ function serializeSanitizedChildren(parent: Node): string {
   return out;
 }
 
+/** Strips all HTML tags at the character level (zero regexes) for fail-closed non-DOM sanitization. */
+function stripAllTags(html: string): string {
+  let out = "";
+  let inTag = false;
+  let quote = "";
+  for (let i = 0; i < html.length; i++) {
+    const ch = html[i]!;
+    if (!inTag) {
+      if (ch === "<") {
+        inTag = true;
+        quote = "";
+      } else {
+        out += ch;
+      }
+    } else if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      inTag = false;
+    }
+  }
+  return out;
+}
+
 /**
  * Sanitizes shared/local draft HTML against XSS, mXSS (e.g. `<noscript>` parser differentials),
  * inline event handlers (`on*`), TinyMCE `data-mce-*` overrides, GET CSRF image sources, and
@@ -928,7 +953,7 @@ export function sanitizeDraftHtml(html: string): string {
   pre = stripInlineEventAttrs(pre);
   if (typeof globalThis.DOMParser !== "function") {
     // Fail closed when DOMParser is unavailable (strip all tags and escape text).
-    return escapeHtmlText(pre.replace(/<[^>]*>/g, ""));
+    return escapeHtmlText(stripAllTags(pre));
   }
   const doc = new globalThis.DOMParser().parseFromString(`<!doctype html><html><body>${pre}</body></html>`, "text/html");
   return serializeSanitizedChildren(doc.body);
@@ -1282,6 +1307,8 @@ export class SharedDrafts {
   };
   /** Called when placeholders must be drawn again (infos/watch/request changed). */
   onChange: () => void = () => {};
+  /** Called when a draft is resumed/taken over into this tab's answer block. */
+  onContinue: (kind: DraftKind) => void = () => {};
 
   constructor(doc: Document, client: DraftClient, room: string, lang: string, opts: SharedDraftsOptions = {}) {
     this.doc = doc;
@@ -1345,9 +1372,11 @@ export class SharedDrafts {
         } else if (typeof m.rev === "number" && m.rev > 0) {
           const prevRev = was?.rev ?? 0;
           if (m.rev > prevRev && (w.inFlight ?? 0) > 0) {
-            w.inFlight = (w.inFlight ?? 1) - 1;
+            const delta = prevRev > 0 ? Math.max(1, m.rev - prevRev) : Math.max(1, m.rev - (w.lastSent?.afterRev ?? 0));
+            w.inFlight = Math.max(0, (w.inFlight ?? 0) - delta);
             if (w.inFlight === 0 && w.lastSent && w.lastSent.conn === client.conn && m.rev > w.lastSent.afterRev) {
               w.lastSent.rev = m.rev;
+              this.pending.clear();
               this.pendingPatches.clear();
             }
           }
@@ -1434,6 +1463,14 @@ export class SharedDrafts {
         }
         w.lastSent = null;
         if (w.shared) void this.share();
+        return;
+      }
+      if (m.id === undefined && m.code === "rate_limited" && w?.shared && (w.inFlight ?? 0) > 0) {
+        // Server-level rate limit drops the frame without echoing an id: reset inFlight so delta patches recover.
+        w.inFlight = 0;
+        w.lastSent = null;
+        this.pending.clear();
+        this.pendingPatches.clear();
         return;
       }
       if (!key || !w || draftKey(w.kind, w.draftId) !== key) return;
@@ -1962,6 +1999,7 @@ export class SharedDrafts {
       this.client.send({ t: "lock", room: this.room, scope: "solution", force: true });
       this.client.send({ t: "lock", room: this.room, force: true, reason: "solution" });
     }
+    this.onContinue(kind);
   }
 
   private renderWriterBar(block: Element): void {

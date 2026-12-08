@@ -727,3 +727,56 @@ test("localStorage draft fallback is scoped by user.id so private drafts never l
   offlineDrafts.destroy();
   drafts.destroy();
 });
+
+test("inFlight recovers across coalesced rev jumps and uncorrelatable rate_limited errors so draft_patch stays active", async () => {
+  const { document, drafts, emit, sent, last } = setup("en");
+  const { block, editor } = answerBlock(document);
+  block.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  await tick();
+
+  editor.type("<p>First paragraph of a long draft to trigger delta patches cleanly.</p>");
+  await debounce();
+  const draftId = last("draft").draft_id;
+
+  // Send a second write before the first draft_info arrives (inFlight === 2).
+  editor.type("<p>First paragraph of a long draft to trigger delta patches cleanly! More.</p>");
+  await debounce();
+
+  // Server coalesces and emits a single draft_info jumping directly to rev 2.
+  emit("draft_info", {
+    room: ROOM,
+    kind: "followup",
+    draft_id: draftId,
+    writer: { id: ME.id, name: ME.name, conn: ME.conn },
+    private: false,
+    updated: 100,
+    away: false,
+    rev: 2,
+  });
+
+  // Next tiny edit MUST use incremental draft_patch (not wedged in full draft forever)!
+  const countBeforePatch = sent.length;
+  editor.type("<p>First paragraph of a long draft to trigger delta patches cleanly! More!!</p>");
+  await debounce();
+  assert.equal(sent.slice(countBeforePatch).some((m) => m.t === "draft_patch"), true, "coalesced rev jump decrements inFlight to 0");
+
+  // Uncorrelatable rate_limited error (no id) while inFlight > 0 must reset inFlight so future patches still work.
+  emit("error", { code: "rate_limited", message: "slow down" });
+  editor.type("<p>First paragraph of a long draft to trigger delta patches cleanly! More!!!</p>");
+  await debounce();
+  emit("draft_info", {
+    room: ROOM,
+    kind: "followup",
+    draft_id: draftId,
+    writer: { id: ME.id, name: ME.name, conn: ME.conn },
+    private: false,
+    updated: 101,
+    away: false,
+    rev: 4,
+  });
+  const afterRateLimit = sent.length;
+  editor.type("<p>First paragraph of a long draft to trigger delta patches cleanly! More!!!!</p>");
+  await debounce();
+  assert.equal(sent.slice(afterRateLimit).some((m) => m.t === "draft_patch"), true, "inFlight recovered after rate_limited error");
+  drafts.destroy();
+});

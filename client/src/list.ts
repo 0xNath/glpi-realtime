@@ -73,6 +73,9 @@ export class ListPresence {
   private readonly grant: (items: string[]) => Promise<string[]>;
   private readonly lang: string;
   private keys = "";
+  private keySet = new Set<string>();
+  private rowIndex = new Map<string, Element[]>();
+  private followSeq = 0;
   private readonly users = new Map<string, PresenceUser[]>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** Followed rows that changed since the list was displayed. */
@@ -95,7 +98,7 @@ export class ListPresence {
     // Someone changed a row: marked, and a banner offers to refresh the list (GLPI draws
     // it; reloading in place would lose the reader's scroll and selection).
     client.on("changed", (m) => {
-      if (!this.keys.split(",").includes(m.room)) return;
+      if (!this.keySet.has(m.room)) return;
       this.changed.add(m.room);
       this.paint(m.room);
       this.banner();
@@ -146,11 +149,18 @@ export class ListPresence {
     this.timer = setTimeout(() => void this.follow(), 300);
   }
 
-  private rows(): Map<string, Element> {
-    const out = new Map<string, Element>();
+  private rows(): Map<string, Element[]> {
+    const out = new Map<string, Element[]>();
     for (const row of Array.from(this.doc.querySelectorAll(SEL.resultRows))) {
       const k = rowKey(row);
-      if (k && !out.has(k) && out.size < MAX_ROWS) out.set(k, row);
+      if (!k) continue;
+      let list = out.get(k);
+      if (!list) {
+        if (out.size >= MAX_ROWS) continue;
+        list = [];
+        out.set(k, list);
+      }
+      list.push(row);
     }
     return out;
   }
@@ -206,60 +216,77 @@ export class ListPresence {
       this.restoreScroll();
     }
     const rows = this.rows();
+    this.rowIndex = rows;
     const keys = [...rows.keys()].sort().join(",");
     if (keys === this.keys) {
-      for (const k of rows.keys()) this.paint(k); // rows redrawn by GLPI
+      for (const [k, els] of rows) {
+        for (const row of els) this.paintRow(k, row);
+      }
       return;
     }
+    const seq = ++this.followSeq;
     this.keys = keys;
+    this.keySet = new Set(rows.keys());
     // Another page, sort or filter: what changed concerned the rows that were shown.
     this.changed.clear();
     this.stale = false;
     this.banner();
     const granted = rows.size ? await this.grant([...rows.keys()]).catch(() => []) : [];
+    // Another scan started while grant() was in flight (including A -> B -> A): drop the stale response.
+    if (this.followSeq !== seq) return;
     this.client.watch(granted);
-    for (const k of rows.keys()) this.paint(k);
+    for (const [k, els] of this.rowIndex) {
+      for (const row of els) this.paintRow(k, row);
+    }
   }
 
   private paint(room: string): void {
-    for (const row of Array.from(this.doc.querySelectorAll(SEL.resultRows))) {
-      if (rowKey(row) !== room) continue;
-      const changed = this.changed.has(room);
-      if (row.classList.contains("glpi-rt-row-changed") !== changed) {
-        row.classList.toggle("glpi-rt-row-changed", changed);
-        if (changed) row.setAttribute("title", this.text().row);
-        else row.removeAttribute("title");
-      }
-      const cell = cellOf(row);
-      if (!cell) continue;
-      const list = others(this.users.get(room) ?? [], this.client.user?.id);
-      // Unchanged: leave the DOM alone (a change would wake the page's observer again).
-      const sig = list.map((u) => `${u.id}:${u.active ? 1 : 0}:${u.avatar?.picture ?? ""}:${u.composing ?? ""}`).join(",");
-      const old = cell.querySelector<HTMLElement>(".glpi-rt-row-presence");
-      if ((old?.dataset.sig ?? "") === sig) continue;
-      old?.remove();
-      if (!list.length) continue;
-      const t = labels(this.lang, itemtypeOf(room));
-      const box = h("span", { class: "glpi-rt-row-presence", role: "img", "data-sig": sig, "aria-label": `${t.also} ${list.map((u) => u.name).join(", ")}` });
-      for (const u of list.slice(0, MAX_AVATARS)) {
-        const l = look(u);
-        const comp = composingLabel(t, u.composing);
-        const cls = `glpi-rt-mini ${u.active ? "is-active" : "is-inactive"}${comp ? " is-composing" : ""}`;
-        const title = comp ? `${u.name} — ${comp}` : `${u.name} — ${u.active ? t.active : t.inactive}`;
-        const el = h("span", { class: cls, title, text: l.text });
-        el.style.backgroundImage = l.picture ? `url("${l.picture}")` : "";
-        el.style.backgroundColor = l.picture ? "transparent" : l.bg;
-        el.style.color = l.fg;
-        if (comp) {
-          el.appendChild(h("span", { class: "glpi-rt-avatar-badge", "aria-hidden": "true" }, icon("pencil")));
-        }
-        box.append(el);
-      }
-      if (list.length > MAX_AVATARS) {
-        const rest = list.slice(MAX_AVATARS);
-        box.append(h("span", { class: "glpi-rt-mini is-more", title: rest.map((u) => u.name).join(", "), text: `+${rest.length}` }));
-      }
-      cell.append(box);
+    if (this.keys && !this.keySet.has(room)) return;
+    let els = this.rowIndex.get(room);
+    if (!els || els.some((r) => !r.isConnected)) {
+      this.rowIndex = this.rows();
+      els = this.rowIndex.get(room);
     }
+    if (!els) return;
+    for (const row of els) this.paintRow(room, row);
+  }
+
+  private paintRow(room: string, row: Element): void {
+    const changed = this.changed.has(room);
+    if (row.classList.contains("glpi-rt-row-changed") !== changed) {
+      row.classList.toggle("glpi-rt-row-changed", changed);
+      if (changed) row.setAttribute("title", this.text().row);
+      else row.removeAttribute("title");
+    }
+    const cell = cellOf(row);
+    if (!cell) return;
+    const list = others(this.users.get(room) ?? [], this.client.user?.id);
+    // Unchanged: leave the DOM alone (a change would wake the page's observer again).
+    const sig = list.map((u) => `${u.id}:${u.active ? 1 : 0}:${u.avatar?.picture ?? ""}:${u.composing ?? ""}`).join(",");
+    const old = cell.querySelector<HTMLElement>(".glpi-rt-row-presence");
+    if ((old?.dataset.sig ?? "") === sig) return;
+    old?.remove();
+    if (!list.length) return;
+    const t = labels(this.lang, itemtypeOf(room));
+    const box = h("span", { class: "glpi-rt-row-presence", role: "img", "data-sig": sig, "aria-label": `${t.also} ${list.map((u) => u.name).join(", ")}` });
+    for (const u of list.slice(0, MAX_AVATARS)) {
+      const l = look(u);
+      const comp = composingLabel(t, u.composing);
+      const cls = `glpi-rt-mini ${u.active ? "is-active" : "is-inactive"}${comp ? " is-composing" : ""}`;
+      const title = comp ? `${u.name} — ${comp}` : `${u.name} — ${u.active ? t.active : t.inactive}`;
+      const el = h("span", { class: cls, title, text: l.text });
+      el.style.backgroundImage = l.picture ? `url("${l.picture}")` : "";
+      el.style.backgroundColor = l.picture ? "transparent" : l.bg;
+      el.style.color = l.fg;
+      if (comp) {
+        el.appendChild(h("span", { class: "glpi-rt-avatar-badge", "aria-hidden": "true" }, icon("pencil")));
+      }
+      box.append(el);
+    }
+    if (list.length > MAX_AVATARS) {
+      const rest = list.slice(MAX_AVATARS);
+      box.append(h("span", { class: "glpi-rt-mini is-more", title: rest.map((u) => u.name).join(", "), text: `+${rest.length}` }));
+    }
+    cell.append(box);
   }
 }

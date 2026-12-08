@@ -1,4 +1,4 @@
-import { SharedHub } from "./shared-hub.ts";
+import { PORT_HEARTBEAT_MS, SharedHub } from "./shared-hub.ts";
 
 /**
  * SharedWorker entry point built into `plugin/public/realtime-worker.js`.
@@ -17,6 +17,9 @@ interface SharedWorkerScope {
 }
 
 const hub = new SharedHub((url) => new WebSocket(url) as unknown as import("./shared-hub.ts").UpstreamSocket);
+
+const hb = setInterval(() => hub.heartbeatPorts(), PORT_HEARTBEAT_MS);
+(hb as { unref?: () => void }).unref?.();
 
 const scope = globalThis as unknown as SharedWorkerScope;
 scope.onconnect = (ev) => {

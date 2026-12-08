@@ -432,3 +432,46 @@ test("sibling tab on the same ticket merges shared timeline HTML from BroadcastC
   tabs1.destroy();
   tabs2.destroy();
 });
+
+test("orphaned live jump pill is dismissed before creating replacement and solution takeover renews fields lock", async (t) => {
+  let disconnected = 0;
+  class FakeIO {
+    observe() {}
+    disconnect() {
+      disconnected++;
+    }
+  }
+  const prevIO = (globalThis as any).IntersectionObserver;
+  (globalThis as any).IntersectionObserver = FakeIO;
+  t.after(() => {
+    if (prevIO === undefined) delete (globalThis as any).IntersectionObserver;
+    else (globalThis as any).IntersectionObserver = prevIO;
+  });
+
+  const served1 = `<div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}${item("ITILFollowup", 2, "two")}</div>`;
+  const served2 = `<div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}${item("ITILFollowup", 3, "three")}</div>`;
+  const { emit, sent, timeline } = setup(t, [served1, served2]);
+
+  // First live item attaches jump pill to ITILFollowup:2.
+  emit("event", { room: ROOM, kind: "followup.add", by: { id: BOB.id, name: BOB.name }, item: { type: "ITILFollowup", id: 2 } });
+  t.mock.timers.tick(1_600);
+  await settle();
+  assert.equal(disconnected, 0);
+
+  // Second refresh removes ITILFollowup:2 (detaching jump pill's target) and adds ITILFollowup:3.
+  emit("event", { room: ROOM, kind: "followup.add", by: { id: BOB.id, name: BOB.name }, item: { type: "ITILFollowup", id: 3 } });
+  t.mock.timers.tick(1_600);
+  await settle();
+  assert.equal(disconnected, 1, "orphaned jump pill dismissed before creating replacement");
+  assert.ok(timeline());
+
+  // Server grants us a solution fields lock (e.g. after solution draft takeover) -> renew tick must renew it!
+  emit("lock", { room: ROOM, scope: "fields", holder: { id: ME.id, name: ME.name, conn: ME.conn, since: 1, reason: "solution" } });
+  const beforeTick = sent.length;
+  t.mock.timers.tick(10_500);
+  assert.equal(
+    sent.slice(beforeTick).includes("lock fields solution"),
+    true,
+    "LiveTimeline renews solution fields lock even if acquired via draft takeover",
+  );
+});

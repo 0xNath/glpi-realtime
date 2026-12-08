@@ -10,7 +10,7 @@ import type { PortToWorker, WorkerToPort } from "./shared-hub.ts";
 export type TransportKind = "direct" | "shared-worker";
 
 export interface TransportOptions {
-  /** Same-origin URL of `realtime-worker.js` (e.g. `${rootDoc}/plugins/realtime/public/realtime-worker.js`). */
+  /** Same-origin URL of `realtime-worker.js` (e.g. `${rootDoc}/plugins/realtime/realtime-worker.js`). */
   workerUrl: string;
   win?: Window;
   /** Time (ms) to wait for the SharedWorker to send `ready` before falling back to direct WS. */
@@ -50,11 +50,25 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
     private closed = false;
     private readonly queued: string[] = [];
     private readyTimer: ReturnType<typeof setTimeout> | null = null;
-    private readonly onPageHideBound: () => void;
+    private readonly onPageHideBound: (ev: Event) => void;
+    private readonly onPageShowBound: (ev: Event) => void;
 
     constructor(url: string) {
       this.url = url;
-      this.onPageHideBound = () => this.close(1001);
+      this.onPageShowBound = (ev: Event) => {
+        win?.removeEventListener("pageshow", this.onPageShowBound);
+        if ((ev as PageTransitionEvent | undefined)?.persisted) {
+          this.onclose?.({ code: 1001 });
+        }
+      };
+      this.onPageHideBound = (ev: Event) => {
+        const wasWorker = this.worker !== null;
+        const persisted = Boolean((ev as PageTransitionEvent | undefined)?.persisted);
+        this.close(1001);
+        if (wasWorker && persisted) {
+          win?.addEventListener("pageshow", this.onPageShowBound);
+        }
+      };
       if (sharedDisabled || !win) {
         this.openDirect();
         return;
@@ -96,6 +110,7 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
       this.closed = true;
       this.clearReadyTimer();
       win?.removeEventListener("pagehide", this.onPageHideBound);
+      win?.removeEventListener("pageshow", this.onPageShowBound);
       if (this.direct) {
         this.direct.close(code);
         this.direct = null;
@@ -132,6 +147,10 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
         }
         return;
       }
+      if (msg.type === "ping") {
+        this.post({ type: "pong", ts: typeof msg.ts === "number" ? msg.ts : 0 });
+        return;
+      }
       if (msg.type === "message" && typeof msg.text === "string") {
         sharedVerified = true;
         this.clearReadyTimer();
@@ -146,6 +165,7 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
         this.closed = true;
         this.clearReadyTimer();
         win?.removeEventListener("pagehide", this.onPageHideBound);
+        win?.removeEventListener("pageshow", this.onPageShowBound);
         try {
           this.worker?.port.close();
         } catch {
@@ -160,7 +180,13 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
       sharedDisabled = true;
       this.clearReadyTimer();
       win?.removeEventListener("pagehide", this.onPageHideBound);
+      win?.removeEventListener("pageshow", this.onPageShowBound);
       if (this.worker) {
+        try {
+          this.worker.port.postMessage({ type: "close", code: 1001 } satisfies PortToWorker);
+        } catch {
+          /* ignore */
+        }
         try {
           this.worker.port.close();
         } catch {

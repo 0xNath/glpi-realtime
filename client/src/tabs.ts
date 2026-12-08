@@ -64,6 +64,8 @@ export interface TabCoordinatorOptions {
   scope?: string | null;
   /** When true, inbox/timeline broadcasts are neither sent nor accepted until `setScope()` is set. */
   requireScope?: boolean;
+  /** Whether this tab may claim leadership (false for the full notifications page so bell tabs keep alerts/title). */
+  canLead?: boolean;
 }
 
 function compareRank(a: Pick<LeaderRecord, "focusedAt" | "openedAt" | "id">, b: Pick<LeaderRecord, "focusedAt" | "openedAt" | "id">): number {
@@ -110,22 +112,27 @@ export class TabCoordinator {
   private readonly doc: Document | null;
   private readonly now: () => number;
   private readonly ttlMs: number;
+  private readonly heartbeatMs: number;
+  private readonly createChannel: (name: string) => ChannelLike | null;
   private readonly requireScope: boolean;
+  private readonly canLead: boolean;
   private scope: string | null;
-  private readonly channel: ChannelLike | null;
+  private channel: ChannelLike | null = null;
   private readonly openedAt: number;
   private focusedAt: number;
-  private leader = true;
+  private leader: boolean;
+  private suspended = false;
   private destroyed = false;
   private readonly leaderListeners = new Set<(leader: boolean) => void>();
   private readonly inboxListeners = new Set<(msg: InboxBroadcast) => void>();
   private readonly timelineListeners = new Set<(msg: TimelineBroadcast) => void>();
   private readonly ringListeners = new Set<(kind: SoundKind) => void>();
-  private readonly heartbeatTimer: ReturnType<typeof setInterval> | null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private readonly onMessageBound: (e: { data: unknown }) => void;
   private readonly onFocusBound: () => void;
   private readonly onVisibilityBound: () => void;
-  private readonly onPageHideBound: () => void;
+  private readonly onPageHideBound: (e: Event) => void;
+  private readonly onPageShowBound: (e: Event) => void;
   private readonly onStorageBound: (e: StorageEvent) => void;
 
   constructor(opts: TabCoordinatorOptions = {}) {
@@ -133,48 +140,107 @@ export class TabCoordinator {
     this.doc = opts.doc ?? this.win?.document ?? (typeof document !== "undefined" ? document : null);
     this.now = opts.now ?? (() => Date.now());
     this.ttlMs = opts.ttlMs ?? LEADER_TTL_MS;
+    this.heartbeatMs = opts.heartbeatMs ?? LEADER_HEARTBEAT_MS;
     this.requireScope = opts.requireScope === true;
+    this.canLead = opts.canLead !== false;
+    this.leader = this.canLead;
     this.scope = opts.scope ?? null;
     const t = this.now();
     this.openedAt = t;
     this.focusedAt = t;
     this.id = `${t.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-    const factory = opts.createChannel ?? ((n: string) => (this.win ? defaultChannel(this.win, n) : null));
-    this.channel = factory(TAB_CHANNEL);
+    this.createChannel = opts.createChannel ?? ((n: string) => (this.win ? defaultChannel(this.win, n) : null));
 
     this.onMessageBound = (e) => this.handleMessage(e.data);
     this.onFocusBound = () => this.claim(true);
     this.onVisibilityBound = () => {
       if (this.doc?.visibilityState === "visible") this.claim(true);
     };
-    this.onPageHideBound = () => this.destroy();
+    this.onPageHideBound = (e: Event) => {
+      if ((e as PageTransitionEvent | undefined)?.persisted) this.suspend();
+      else this.destroy();
+    };
+    this.onPageShowBound = (e: Event) => {
+      if ((e as PageTransitionEvent | undefined)?.persisted) this.resume();
+    };
     this.onStorageBound = (e) => {
       if (e.key !== LEADER_KEY) return;
       const rec = parseRecord(e.newValue);
       if (!rec) {
-        if (!this.leader) this.claim(false);
+        if (!this.leader && this.canLead) this.claim(false);
         return;
       }
-      if (rec.id !== this.id) this.setLeader(false);
+      if (rec.id !== this.id) {
+        const mine = { id: this.id, openedAt: this.openedAt, focusedAt: this.focusedAt };
+        if (compareRank(rec, mine) >= 0) {
+          this.setLeader(false);
+        } else if (this.leader && this.canLead) {
+          this.claim(false);
+        }
+      }
     };
 
+    this.win?.addEventListener("pagehide", this.onPageHideBound);
+    this.win?.addEventListener("pageshow", this.onPageShowBound);
+    this.attachRuntime();
+  }
+
+  private attachRuntime(): void {
+    this.channel = this.createChannel(TAB_CHANNEL);
     this.channel?.addEventListener("message", this.onMessageBound);
     this.win?.addEventListener("focus", this.onFocusBound);
-    this.win?.addEventListener("pagehide", this.onPageHideBound);
     this.win?.addEventListener("storage", this.onStorageBound);
     this.doc?.addEventListener("visibilitychange", this.onVisibilityBound);
 
-    // Newly opened tab claims leadership so title/sound follow the latest opened tab.
-    this.claim(true);
+    // Newly opened or bfcache-restored tab claims leadership so title/sound follow the active tab.
+    if (this.canLead) this.claim(true);
 
-    const hb = opts.heartbeatMs ?? LEADER_HEARTBEAT_MS;
-    if (hb > 0) {
-      this.heartbeatTimer = setInterval(() => this.tick(), hb);
+    if (this.heartbeatMs > 0) {
+      this.heartbeatTimer = setInterval(() => this.tick(), this.heartbeatMs);
       (this.heartbeatTimer as { unref?: () => void }).unref?.();
     } else {
       this.heartbeatTimer = null;
     }
+  }
+
+  private detachRuntime(): void {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.channel?.removeEventListener("message", this.onMessageBound);
+    this.win?.removeEventListener("focus", this.onFocusBound);
+    this.win?.removeEventListener("storage", this.onStorageBound);
+    this.doc?.removeEventListener("visibilitychange", this.onVisibilityBound);
+    if (this.leader) {
+      const current = this.readLeader();
+      if (current?.id === this.id) this.clearLeader();
+      try {
+        this.channel?.postMessage({ type: "bye", id: this.id } satisfies ChannelMessage);
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      this.channel?.close();
+    } catch {
+      /* ignore */
+    }
+    this.channel = null;
+  }
+
+  private suspend(): void {
+    if (this.destroyed || this.suspended) return;
+    this.suspended = true;
+    this.detachRuntime();
+    this.setLeader(false);
+  }
+
+  private resume(): void {
+    if (this.destroyed || !this.suspended) return;
+    this.suspended = false;
+    this.attachRuntime();
   }
 
   /** Whether this tab currently holds leadership for this browser origin. */
@@ -279,7 +345,7 @@ export class TabCoordinator {
 
   /** Explicitly claims leadership (called on open, focus, or failover). */
   claim(explicit: boolean): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.suspended || !this.canLead) return;
     const t = this.now();
     if (explicit) this.focusedAt = t;
     const rec: LeaderRecord = { id: this.id, openedAt: this.openedAt, focusedAt: this.focusedAt, ts: t };
@@ -302,30 +368,14 @@ export class TabCoordinator {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    if (this.heartbeatTimer !== null) clearInterval(this.heartbeatTimer);
-    this.channel?.removeEventListener("message", this.onMessageBound);
-    this.win?.removeEventListener("focus", this.onFocusBound);
     this.win?.removeEventListener("pagehide", this.onPageHideBound);
-    this.win?.removeEventListener("storage", this.onStorageBound);
-    this.doc?.removeEventListener("visibilitychange", this.onVisibilityBound);
-    if (this.leader) {
-      const current = this.readLeader();
-      if (current?.id === this.id) this.clearLeader();
-      try {
-        this.channel?.postMessage({ type: "bye", id: this.id } satisfies ChannelMessage);
-      } catch {
-        /* ignore */
-      }
-    }
-    try {
-      this.channel?.close();
-    } catch {
-      /* ignore */
-    }
+    this.win?.removeEventListener("pageshow", this.onPageShowBound);
+    if (!this.suspended) this.detachRuntime();
+    this.suspended = false;
   }
 
   private tick(): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.suspended || !this.canLead) return;
     const t = this.now();
     const current = this.readLeader();
     if (this.leader) {
@@ -340,7 +390,7 @@ export class TabCoordinator {
   }
 
   private handleMessage(raw: unknown): void {
-    if (this.destroyed || !raw || typeof raw !== "object") return;
+    if (this.destroyed || this.suspended || !raw || typeof raw !== "object") return;
     const msg = raw as Partial<ChannelMessage>;
     if (msg.type === "claim" && typeof msg.id === "string" && msg.id !== this.id) {
       if (typeof msg.openedAt !== "number" || typeof msg.focusedAt !== "number") return;
