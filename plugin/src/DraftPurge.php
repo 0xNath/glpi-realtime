@@ -95,6 +95,8 @@ final class DraftPurge
             $r->setOption(Redis::OPT_SCAN, Redis::SCAN_RETRY);
             $it = null;
             $purged = 0;
+            /** @var array<string, true> $purgedV2 */
+            $purgedV2 = [];
 
             while (($keys = $r->scan($it, $prefix . 'd:*', 100)) !== false) {
                 foreach ($keys as $key) {
@@ -123,14 +125,20 @@ final class DraftPurge
                     if ($draftId !== null) {
                         $r->hDel($prefix . 'dl:' . $room, $kind . ':' . $draftId);
 
-                        $imgIt = null;
-                        $imgPattern = $prefix . 'di:' . $room . ':' . $kind . ':' . $draftId . ':*';
-                        while (($imgKeys = $r->scan($imgIt, $imgPattern, 100)) !== false) {
-                            if ($imgKeys !== []) {
-                                $r->del($imgKeys);
+                        // Delete indexed images immediately in O(1) via `dil:`.
+                        $dilKey = $prefix . 'dil:' . $room . ':' . $kind . ':' . $draftId;
+                        $imgIndex = $r->hGetAll($dilKey);
+                        $toDelete = [$dilKey];
+                        if (is_array($imgIndex)) {
+                            foreach (array_keys($imgIndex) as $imgId) {
+                                $id = (string) $imgId;
+                                if ($id !== '') {
+                                    $toDelete[] = $prefix . 'di:' . $room . ':' . $kind . ':' . $draftId . ':' . $id;
+                                }
                             }
                         }
-                        $r->del($prefix . 'dil:' . $room . ':' . $kind . ':' . $draftId);
+                        $r->del($toDelete);
+                        $purgedV2[$prefix . 'di:' . $room . ':' . $kind . ':' . $draftId . ':'] = true;
                     }
 
                     // Compatible with both v1 (ignores "op" and "draft_id") and v2 BusMsg::Changed.
@@ -144,6 +152,24 @@ final class DraftPurge
                     $r->publish($prefix . 'dc', $payload);
 
                     $purged++;
+                }
+            }
+
+            // Single O(K) sweep (instead of nested O(K*E) scans) to clean up any orphaned `di:`
+            // image keys missing from `dil:` for the v2 drafts purged above.
+            if ($purgedV2 !== []) {
+                $imgIt = null;
+                while (($imgKeys = $r->scan($imgIt, $prefix . 'di:*', 100)) !== false) {
+                    $orphans = [];
+                    foreach ($imgKeys as $imgKey) {
+                        $lastColon = strrpos($imgKey, ':');
+                        if ($lastColon !== false && isset($purgedV2[substr($imgKey, 0, $lastColon + 1)])) {
+                            $orphans[] = $imgKey;
+                        }
+                    }
+                    if ($orphans !== []) {
+                        $r->del($orphans);
+                    }
                 }
             }
 

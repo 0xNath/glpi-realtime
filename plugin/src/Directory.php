@@ -38,6 +38,14 @@ interface Directory
     public function technicians(int $entities_id): array;
 
     /**
+     * Technicians covering the entity who may see private followups (`where = 'followup'`)
+     * or private tasks (`where = 'task'`).
+     *
+     * @return list<int>
+     */
+    public function privateViewers(string $where, int $entities_id): array;
+
+    /**
      * Technicians covering the entity who may see items they are not actors of (STEAL
      * right on the item type) and asked to be told (`notify_others` preference).
      *

@@ -235,7 +235,13 @@ final class Events
             if (!in_array($parent, self::ITIL, true)) {
                 return;
             }
-            self::event(self::itilRoom($parent, (int) ($f['items_id'] ?? 0)), ['kind' => 'document.' . $sub, 'item' => ['type' => 'Document', 'id' => (int) ($f['documents_id'] ?? 0)]]);
+            $ev = ['kind' => 'document.' . $sub, 'item' => ['type' => 'Document', 'id' => (int) ($f['documents_id'] ?? 0)]];
+            // GLPI 12 private documents: restrict live broadcast to users who may see private entries (and the uploader).
+            if (!empty($f['is_private'])) {
+                $uids = self::ids([$f['users_id'] ?? 0]);
+                $ev['vis'] = ['right' => 'followup', 'private' => true] + ($uids !== [] ? ['uids' => $uids] : []);
+            }
+            self::event(self::itilRoom($parent, (int) ($f['items_id'] ?? 0)), $ev);
             return;
         }
 
@@ -372,17 +378,19 @@ final class Events
      * no alert) or "you have a new notification" (kind = event, item = "Ticket:5").
      *
      * @param array{id: int, name: string} $by
-     * @param list<array{0: string, 1: string, 2: list<int>, 3: bool}> $pushes
+     * @param list<array{0: string, 1: string, 2: list<int>, 3: bool, 4?: bool}> $pushes
      * @return list<string>
      */
     public static function notices(array $by, array $pushes): array
     {
-        // GLPI's own alerts (time to resolve) have no author: never withheld from the user
-        // whose request happened to run the cron task.
+        // GLPI's own alerts (and Api::notify with system => true) have no author: never
+        // withheld from the user whose request triggered them.
         $system = [Inbox::TTR_SOON => true, Inbox::TTR_LATE => true, Inbox::PLANNING_RECALL => true, Inbox::VALIDATION_REMINDER => true];
         $groups = [];
-        foreach ($pushes as [$item, $kind, $uids, $sync]) {
-            $g = isset($system[$kind]) ? 'system' : 'by';
+        foreach ($pushes as $push) {
+            [$item, $kind, $uids, $sync] = $push;
+            $isSys = (bool) ($push[4] ?? false);
+            $g = ($isSys || isset($system[$kind])) ? 'system' : 'by';
             foreach (array_chunk(array_values(array_unique($uids)), self::MAX_RECIPIENTS) as $to) {
                 $groups[$g][] = array_filter(['to' => $to, 'kind' => $kind, 'item' => $item, 'sync' => $sync]);
             }

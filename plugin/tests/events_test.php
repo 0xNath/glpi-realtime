@@ -293,4 +293,31 @@ check(
     'test notification uses system actor (by.id=0) so the server delivers alert=true to the admin'
 );
 
+// --- GLPI 12 private Document_Item visibility & system Api::notify live push ----------------
+$docEv = new Document_Item(['id' => 9, 'itemtype' => 'Ticket', 'items_id' => 5, 'documents_id' => 42, 'is_private' => 1, 'users_id' => 7]);
+Events::reset();
+Events::onAdd($docEv);
+$pendingDoc = Events::pending()['Ticket:5']['events'][0] ?? [];
+check(
+    ($pendingDoc['kind'] ?? '') === 'document.add'
+        && ($pendingDoc['vis']['right'] ?? '') === 'followup'
+        && ($pendingDoc['vis']['private'] ?? false) === true
+        && ($pendingDoc['vis']['uids'] ?? []) === [7],
+    'GLPI 12 private Document_Item event carries private visibility restriction'
+);
+Events::reset();
+
+InboxBuffer::$writer = static fn(): array => [];
+InboxBuffer::add(7, 'Ticket', 5, 'custom_alert', 'direct', ['message' => 'System'], [], system: true);
+$sysPushes = InboxBuffer::flush();
+$sysNotices = array_map(static fn(string $m): mixed => json_decode($m, true), Events::notices(['id' => 7, 'name' => 'Seven'], $sysPushes));
+check(
+    count($sysNotices) === 1
+        && is_array($sysNotices[0])
+        && ($sysNotices[0]['by']['id'] ?? -1) === 0
+        && ($sysNotices[0]['notify'][0]['to'] ?? []) === [7],
+    'system InboxBuffer::add preserves by.id=0 so Api::notify(system: true) reaches current user live'
+);
+InboxBuffer::$writer = null;
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

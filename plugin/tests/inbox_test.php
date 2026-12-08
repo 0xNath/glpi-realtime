@@ -440,4 +440,24 @@ $row = ['itemtype' => 'Ticket', 'channel' => 'direct', 'event' => 'mentioned'];
 check(InboxView::wanted($row, InboxPreferences::DEFAULTS) === true, 'mentions shown by default');
 check(InboxView::wanted($row, ['notify_mentions' => false, 'notify_ticket_direct' => true] + InboxPreferences::DEFAULTS) === false, 'unless the user turned them off');
 
+// Private followup/task mention must NOT notify requester (11) or observer (12), only technician/assignee (13).
+[$rows] = request(fn() => Events::onAdd(new ITILFollowup(['id' => 4, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1,
+    'content' => '<p>' . $mention(11, 'Req') . ' ' . $mention(12, 'Obs') . ' ' . $mention(13, 'Tech') . '</p>'])));
+$privMentioned = array_values(array_filter(summary($rows), fn($r) => str_contains($r, 'mentioned')));
+check($privMentioned === ['13:mentioned:direct'], 'private followup mention notifies technician/assignee only, never requester or observer');
+
+// InboxPreferences::getMany() batches preference loads cleanly.
+InboxPreferences::reset();
+$manyCalls = 0;
+InboxPreferences::$reader = static function (int $u) use (&$manyCalls): array {
+    $manyCalls++;
+    return ['notify_others' => $u === 20];
+};
+$batch = InboxPreferences::getMany([20, 21, 20]);
+check(($batch[20]['notify_others'] ?? false) === true && ($batch[21]['notify_others'] ?? true) === false && $manyCalls === 2, 'InboxPreferences::getMany loads unique users once and caches them');
+InboxPreferences::get(20);
+check($manyCalls === 2, 'subsequent InboxPreferences::get hits request cache');
+InboxPreferences::$reader = null;
+InboxPreferences::reset();
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

@@ -86,13 +86,13 @@ final class SessionToken
         $ok = Valkey::run(function (Redis $r) use ($hash, $uid, $name, $avatar, $facts, $ttl) {
             $key = self::sessionKey($hash);
             $mine = Valkey::key('us:' . $uid); // sessions of this user (rights changes)
-            $r->multi(Redis::PIPELINE)
+            $res = $r->multi(Redis::PIPELINE)
                 ->hMSet($key, ['uid' => (string) $uid, 'name' => $name, 'avatar' => $avatar] + $facts)
                 ->expire($key, $ttl)
                 ->sAdd($mine, $hash)
                 ->expire($mine, $ttl)
                 ->exec();
-            return true;
+            return is_array($res) && !in_array(false, $res, true);
         }, false);
         if (!$ok) {
             return;

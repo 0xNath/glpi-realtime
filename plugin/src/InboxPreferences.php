@@ -66,7 +66,7 @@ final class InboxPreferences
     /** @internal tests: users_id => stored preferences, instead of the database. */
     public static ?\Closure $reader = null;
 
-    /** @var array<int, array<string, mixed>> */
+    /** @var array<int, array<string, bool|string>> */
     private static array $cache = [];
 
     /** @return array<string, bool|string> */
@@ -87,6 +87,60 @@ final class InboxPreferences
             // Table missing (plugin not updated yet): defaults.
         }
         return self::$cache[$users_id] = self::clean($stored);
+    }
+
+    /**
+     * Batch-loads preferences for a list of users in one SQL query, populating the
+     * per-request cache so subsequent `get()` calls cost zero queries.
+     *
+     * @param list<int> $uids
+     * @return array<int, array<string, bool|string>>
+     */
+    public static function getMany(array $uids): array
+    {
+        $missing = [];
+        foreach ($uids as $uid) {
+            if ($uid > 0 && !isset(self::$cache[$uid])) {
+                $missing[$uid] = $uid;
+            }
+        }
+        if ($missing !== []) {
+            if (self::$reader !== null) {
+                foreach ($missing as $uid) {
+                    self::$cache[$uid] = self::clean((self::$reader)($uid));
+                }
+            } else {
+                $loaded = [];
+                try {
+                    global $DB;
+                    if (isset($DB)) {
+                        foreach ($DB->request([
+                            'SELECT' => ['users_id', 'preferences'],
+                            'FROM'   => Inbox::PREFS_TABLE,
+                            'WHERE'  => ['users_id' => array_values($missing)],
+                        ]) as $row) {
+                            if (is_array($row) && is_numeric($row['users_id'] ?? null)) {
+                                $u = (int) $row['users_id'];
+                                $decoded = json_decode((string) ($row['preferences'] ?? ''), true);
+                                $loaded[$u] = is_array($decoded) ? $decoded : [];
+                            }
+                        }
+                    }
+                } catch (Throwable) {
+                    // Table missing (plugin not updated yet): defaults.
+                }
+                foreach ($missing as $uid) {
+                    self::$cache[$uid] = self::clean($loaded[$uid] ?? []);
+                }
+            }
+        }
+        $out = [];
+        foreach ($uids as $uid) {
+            if ($uid > 0) {
+                $out[$uid] = self::$cache[$uid] ?? self::DEFAULTS;
+            }
+        }
+        return $out;
     }
 
     /**

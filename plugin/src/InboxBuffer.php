@@ -26,6 +26,8 @@ final class InboxBuffer
     private static array $cleanups = [];
     /** Users whose inbox changed without a new notification (read state): uid => true. */
     private static array $syncs = [];
+    /** When true, `flush()` calls `InboxCache::invalidateAll()` (e.g. entity transfer). */
+    private static bool $invalidateAll = false;
 
     /**
      * One notification for one user, unless they are its author (`system`: GLPI's own
@@ -87,6 +89,13 @@ final class InboxBuffer
         }
         // Mail collector, cron: GLPI records who it acted for.
         return (int) ($f['users_id_lastupdater'] ?? 0);
+    }
+
+    /** Schedules a global `InboxCache::invalidateAll()` on flush (e.g. entity transfer). */
+    public static function invalidateAllCaches(): void
+    {
+        self::$invalidateAll = true;
+        Events::ensureFlush();
     }
 
     /** The user's inbox changed without a new notification (read, preferences): other tabs refresh. */
@@ -151,9 +160,9 @@ final class InboxBuffer
 
     /**
      * Writes the request's notifications and returns the live pushes to publish:
-     * list of [item, event, uids, sync].
+     * list of [item, event, uids, sync] (with optional 5th bool `true` for system notifications).
      *
-     * @return list<array{0: string, 1: string, 2: list<int>, 3: bool}>
+     * @return list<array{0: string, 1: string, 2: list<int>, 3: bool, 4?: bool}>
      */
     public static function flush(?callable $insert = null): array
     {
@@ -162,7 +171,9 @@ final class InboxBuffer
         [$rows, $broadcasts] = self::withAccess($rows, $broadcasts);
         $cleanups = self::$cleanups;
         $syncs = self::$syncs;
+        $invalidateAll = self::$invalidateAll;
         self::$rows = self::$broadcasts = self::$cleanups = self::$syncs = [];
+        self::$invalidateAll = false;
 
         $insert ??= self::$writer ?? [InboxStore::class, 'write'];
         $cancelled = array_flip((array) ($insert($rows, $cleanups) ?? []));
@@ -175,17 +186,18 @@ final class InboxBuffer
                 $syncs[$r['users_id']] = true;
                 continue;
             }
-            $grouped["{$r['itemtype']}:{$r['items_id']}|{$r['event']}"][] = $r['users_id'];
+            $isSystem = array_key_exists('actor_users_id', $r) && $r['actor_users_id'] === 0;
+            $grouped["{$r['itemtype']}:{$r['items_id']}|{$r['event']}|" . ($isSystem ? '1' : '0')][] = $r['users_id'];
             unset($syncs[$r['users_id']]); // told anyway
         }
         foreach ($grouped as $key => $uids) {
-            [$item, $event] = explode('|', $key);
-            $pushes[] = [$item, $event, $uids, false];
+            [$item, $event, $sys] = explode('|', $key);
+            $pushes[] = $sys === '1' ? [$item, $event, $uids, false, true] : [$item, $event, $uids, false];
         }
         foreach ($broadcasts as [$item, $event, $uids]) {
             $pushes[] = [$item, $event, $uids, false];
         }
-        $globalCleanup = false;
+        $globalCleanup = $invalidateAll;
         foreach ($cleanups as $item => $uids) {
             // Someone's bell may show an item that left it.
             if (is_array($uids)) {
@@ -246,5 +258,6 @@ final class InboxBuffer
     public static function reset(): void
     {
         self::$rows = self::$broadcasts = self::$cleanups = self::$syncs = [];
+        self::$invalidateAll = false;
     }
 }

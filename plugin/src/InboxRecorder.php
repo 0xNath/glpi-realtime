@@ -97,7 +97,32 @@ final class InboxRecorder
                 $before = [...$before, ...self::mentions($old)];
             }
         }
-        foreach (array_diff(array_unique($now), $before) as $uid) {
+        $mentioned = array_values(array_diff(array_unique($now), $before));
+        if ($mentioned === []) {
+            return;
+        }
+        // Private followup/task mentions: never notify requesters/observers who cannot view private entries.
+        $private = ($where === 'followup' || $where === 'task') && !empty($f['is_private']);
+        if ($private) {
+            $allowed = [];
+            foreach (Inbox::dir()->actors($type, $id) as $auid => $a) {
+                if (in_array(CommonITILActor::ASSIGN, $a['types'], true)) {
+                    $allowed[$auid] = true;
+                }
+            }
+            $tech = (int) ($f['users_id_tech'] ?? 0);
+            if ($tech > 0) {
+                $allowed[$tech] = true;
+            }
+            $entity = Inbox::dir()->entityOf($type, $id);
+            if ($entity >= 0) {
+                foreach (Inbox::dir()->privateViewers($where, $entity) as $tuid) {
+                    $allowed[$tuid] = true;
+                }
+            }
+            $mentioned = array_values(array_filter($mentioned, static fn(int $u): bool => isset($allowed[$u])));
+        }
+        foreach ($mentioned as $uid) {
             InboxBuffer::add($uid, $type, $id, Inbox::MENTIONED, 'direct', ['in' => $where], $f);
         }
     }
@@ -148,6 +173,8 @@ final class InboxRecorder
             return;
         }
         if (in_array('entities_id', $updates, true)) {
+            // Users in the previous entity may have lost READ access to this item: drop cached inboxes.
+            InboxBuffer::invalidateAllCaches();
             $entity = (int) ($f['entities_id'] ?? 0);
             if (!Inbox::dir()->hasAssignee($type, $id)) {
                 InboxBuffer::broadcast($type, $id, Inbox::TRANSFERRED, Inbox::dir()->technicians($entity), $f);
@@ -369,6 +396,15 @@ final class InboxRecorder
             }
         }
         $alwaysNotifyGroup = in_array($event, [Inbox::CREATED, Inbox::ASSIGNED, Inbox::TRANSFERRED], true);
+        $groupPrefUids = [];
+        if ($hasDirectAssignee && !$alwaysNotifyGroup) {
+            foreach ($actors as $uid => $a) {
+                if ($a['channel'] === 'group' && (!$assigneesOnly || in_array(CommonITILActor::ASSIGN, $a['types'], true))) {
+                    $groupPrefUids[] = $uid;
+                }
+            }
+        }
+        $groupPrefs = $groupPrefUids !== [] ? InboxPreferences::getMany($groupPrefUids) : [];
         foreach ($actors as $uid => $a) {
             if ($assigneesOnly && !in_array(CommonITILActor::ASSIGN, $a['types'], true)) {
                 continue;
@@ -377,7 +413,7 @@ final class InboxRecorder
                 $hasDirectAssignee
                 && $a['channel'] === 'group'
                 && !$alwaysNotifyGroup
-                && !(bool) InboxPreferences::get($uid)['notify_group_assigned']
+                && !(bool) ($groupPrefs[$uid]['notify_group_assigned'] ?? false)
             ) {
                 continue;
             }
