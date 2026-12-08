@@ -1539,3 +1539,151 @@ async fn deliver_draft_bus_message_ignores_stale_ownership() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn draft_take_unwatches_taker_and_sends_single_draft_frame() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 102, "Alice").await;
+    let bob = session(&vk, 103, "Bob").await;
+    grant(&vk, &alice, "Ticket:94", TECH).await;
+    grant(&vk, &bob, "Ticket:94", TECH).await;
+
+    let mut a = member(addr, &alice, "Ticket:94").await;
+    let mut b = member(addr, &bob, "Ticket:94").await;
+
+    // Alice writes a draft; Bob watches it live.
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft","room":"Ticket:94","kind":"followup","html":"<p>from alice</p>"}),
+    )
+    .await;
+    next_t(&mut b, "draft_info").await.unwrap();
+    send(
+        &mut b,
+        json!({"v":1,"id":40,"t":"draft_watch","room":"Ticket:94","kind":"followup","on":true}),
+    )
+    .await;
+    assert_eq!(
+        next_t(&mut b, "draft").await.unwrap()["draft"]["html"],
+        "<p>from alice</p>"
+    );
+
+    // Alice goes away; Bob takes over the draft he was watching.
+    send(&mut a, json!({"v":1,"t":"activity","active":false})).await;
+    recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "draft_info" && m["away"] == true
+    })
+    .await
+    .expect("bob sees away: true");
+
+    send(
+        &mut b,
+        json!({"v":1,"id":50,"t":"draft_take","room":"Ticket:94","kind":"followup"}),
+    )
+    .await;
+
+    let mut take_drafts = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    while tokio::time::Instant::now() < deadline {
+        let Some(m) = recv_within(&mut b, Duration::from_millis(150)).await else {
+            if !take_drafts.is_empty() {
+                break;
+            }
+            continue;
+        };
+        if m["t"] == "draft" {
+            take_drafts.push(m);
+        }
+    }
+    assert_eq!(
+        take_drafts.len(),
+        1,
+        "draft_take must unwatch taker and send exactly 1 Draft frame, got: {take_drafts:?}"
+    );
+    assert_eq!(take_drafts[0]["id"], 50);
+
+    // Subsequent edits by Bob must NOT echo `ServerMsg::Draft` back to Bob via lingering watcher.
+    send(
+        &mut b,
+        json!({"v":1,"id":51,"t":"draft","room":"Ticket:94","kind":"followup","html":"<p>bob edits</p>"}),
+    )
+    .await;
+    let echo = recv_matching(&mut b, Duration::from_millis(400), |m| m["t"] == "draft").await;
+    assert!(
+        echo.is_none(),
+        "new writer must not receive echoed Draft frames from lingering watcher: {echo:?}"
+    );
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn partial_right_downgrade_opens_draft_for_takeover() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 104, "Alice").await;
+    let bob = session(&vk, 105, "Bob").await;
+    grant(&vk, &alice, "Ticket:95", TECH).await;
+    grant(&vk, &bob, "Ticket:95", TECH).await;
+
+    let mut a = member(addr, &alice, "Ticket:95").await;
+    let mut b = member(addr, &bob, "Ticket:95").await;
+
+    // Alice (active tab) starts writing a followup draft.
+    send(
+        &mut a,
+        json!({"v":1,"t":"draft","room":"Ticket:95","kind":"followup","html":"<p>in progress</p>"}),
+    )
+    .await;
+    let info1 = next_t(&mut b, "draft_info").await.unwrap();
+    assert_eq!(info1["away"], false);
+
+    // Admin downgrades Alice to read-only (keeping `read`, dropping followup rights) and regrants.
+    let hash = glpi_realtime::auth::token_hash(&alice);
+    let _: i64 = vk
+        .client
+        .del(format!("rt:g:{hash}:Ticket:95"))
+        .await
+        .unwrap();
+    grant(&vk, &alice, "Ticket:95", &[("read", "1")]).await;
+    let _: i64 = vk
+        .client
+        .publish(
+            "rt:ev",
+            json!({"room":"Ticket:95","by":{"id":1,"name":"Admin"},"regrant":true,"sessions":[hash],"events":[]}).to_string(),
+        )
+        .await
+        .unwrap();
+    next_t(&mut a, "regrant").await.unwrap();
+
+    // Alice re-subscribes with her downgraded read-only grant while staying active.
+    send(&mut a, json!({"v":1,"id":60,"t":"sub","room":"Ticket:95"})).await;
+    let sub_ok = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 60)
+        .await
+        .unwrap();
+    assert_eq!(sub_ok["t"], "subscribed");
+
+    // Bob must see `away: true` and be able to take over immediately despite Alice staying active.
+    let away_info = recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "draft_info" && m["room"] == "Ticket:95" && m["away"] == true
+    })
+    .await;
+    assert!(
+        away_info.is_some(),
+        "downgraded writer's unauthorized draft must open for handoff (away: true)"
+    );
+    send(
+        &mut b,
+        json!({"v":1,"id":61,"t":"draft_take","room":"Ticket:95","kind":"followup"}),
+    )
+    .await;
+    let taken = recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 61)
+        .await
+        .unwrap();
+    assert_eq!(
+        taken["t"], "draft",
+        "Bob must take over downgraded draft: {taken}"
+    );
+    assert_eq!(taken["draft"]["html"], "<p>in progress</p>");
+    srv.stop().await.unwrap();
+}

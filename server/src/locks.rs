@@ -31,7 +31,7 @@ use crate::config::Config;
 use crate::events::Hub;
 use crate::presence::{Entry, now};
 use crate::protocol::{self, Room, ServerMsg};
-use crate::store::{Listener, ListenerOpen, Received, Store};
+use crate::store::{Grant, Listener, ListenerOpen, Received, Store};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
@@ -88,6 +88,25 @@ impl Holder {
 
 /// Reasons a fields lock may be taken for, besides editing the fields.
 pub const REASONS: [&str; 2] = ["solution", "pending"];
+
+/// Whether `grant` allows holding a lock for `(scope, reason)`.
+/// Editing fields needs `update`; holding them for a solution needs `solve`;
+/// holding them for a pending answer needs the right to add an answer AND a
+/// technician-level right (prevents self-service requesters from locking fields).
+pub fn can_hold_lock(grant: &Grant, scope: Scope, reason: Option<&str>) -> bool {
+    match (scope, reason) {
+        (Scope::Fields, Some("solution")) => grant.has("solve"),
+        (Scope::Fields, Some("pending")) => {
+            (grant.has("add_followup") || grant.has("add_task"))
+                && (grant.has("update")
+                    || grant.has("solve")
+                    || grant.has("add_task")
+                    || grant.has("see_private_followup"))
+        }
+        (Scope::Fields, Some(_)) | (Scope::Solution, Some(_)) => false,
+        (_, None) => grant.has(scope.right()),
+    }
+}
 
 /// Takes the lock, renews it (same connection, updating its reason) or returns the
 /// current holder. ARGV: conn, holder JSON, force ("1"), ttl ms, expected_prev_conn (CAS on force).
@@ -349,6 +368,38 @@ impl Locks {
     pub async fn release_all(&self, room: &Room, conn: &str) {
         for scope in Scope::ALL {
             self.release(room, scope, conn).await;
+        }
+    }
+
+    /// Releases a lock held by `conn` on `(room, scope)` if `grant` no longer authorizes it.
+    pub async fn release_if_unauthorized(
+        &self,
+        room: &Room,
+        scope: Scope,
+        conn: &str,
+        grant: &Grant,
+    ) {
+        match scope {
+            Scope::Solution => {
+                if !can_hold_lock(grant, Scope::Solution, None) {
+                    self.release(room, Scope::Solution, conn).await;
+                }
+            }
+            Scope::Fields => {
+                let any_fields = can_hold_lock(grant, Scope::Fields, None)
+                    || can_hold_lock(grant, Scope::Fields, Some("solution"))
+                    || can_hold_lock(grant, Scope::Fields, Some("pending"));
+                if !any_fields {
+                    self.release(room, Scope::Fields, conn).await;
+                    return;
+                }
+                if let Ok(Some(h)) = self.holder(room, Scope::Fields).await
+                    && h.conn == conn
+                    && !can_hold_lock(grant, Scope::Fields, h.reason.as_deref())
+                {
+                    self.release(room, Scope::Fields, conn).await;
+                }
+            }
         }
     }
 

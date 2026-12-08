@@ -32,22 +32,7 @@ impl Connection {
             return self.error(ErrorCode::BadRequest, "unknown room", id);
         };
         let allowed = self.rooms.get(&r).is_some_and(|j| {
-            // Editing the fields needs `update`; holding them for a solution needs `solve`;
-            // holding them for a pending answer needs the right to add an answer AND a
-            // technician-level right (prevents self-service requesters from locking fields).
-            let right = match reason.as_deref() {
-                Some("solution") => j.grant.has("solve"),
-                Some("pending") => {
-                    (j.grant.has("add_followup") || j.grant.has("add_task"))
-                        && (j.grant.has("update")
-                            || j.grant.has("solve")
-                            || j.grant.has("add_task")
-                            || j.grant.has("see_private_followup"))
-                }
-                Some(_) => false,
-                None => j.grant.has(scope.right()),
-            };
-            j.stale_until.is_none() && right
+            j.stale_until.is_none() && locks::can_hold_lock(&j.grant, scope, reason.as_deref())
         });
         if !allowed {
             return self.error(ErrorCode::Forbidden, "cannot edit this item", id);
@@ -208,7 +193,7 @@ impl Connection {
                 self.error(ErrorCode::Locked, "someone else writes it", id)
             }
             Err(DraftError::TooLarge) => self.error(ErrorCode::TooLarge, "draft too large", id),
-            Err(DraftError::StaleRev) => {
+            Err(DraftError::StaleRev | DraftError::NotFound) => {
                 self.error(ErrorCode::BadRequest, "stale draft revision", id)
             }
             Err(DraftError::InvalidPatch) => {

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{Message, Utf8Bytes, WebSocket};
 use futures_util::SinkExt;
 use futures_util::stream::SplitSink;
 use tokio::sync::mpsc;
@@ -93,8 +93,8 @@ impl Outbox {
         Ok(())
     }
 
-    /// An already encoded frame.
-    pub(super) fn text(&self, text: String) -> Flow {
+    /// An already encoded frame (accepts `String` or refcounted `Utf8Bytes` without copying).
+    pub(super) fn text(&self, text: impl Into<Utf8Bytes>) -> Flow {
         self.push(Message::Text(text.into()))
     }
 

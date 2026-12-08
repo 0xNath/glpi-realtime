@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use axum::extract::ws::Utf8Bytes;
 use fred::prelude::*;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -671,6 +672,9 @@ impl Drafts {
             {
                 Ok(stored) => {
                     self.mark_writer(room, &me.conn);
+                    if let Ok(taker_uuid) = Uuid::parse_str(&me.conn) {
+                        self.unwatch(room, kind, draft_id, taker_uuid);
+                    }
                     metrics::counter!("rt_drafts_total", "op" => "take").increment(1);
                     self.changed_with(room, kind, draft_id, Some(Some(stored.clone())))
                         .await;
@@ -710,7 +714,7 @@ impl Drafts {
         if d.writer.conn == by.conn {
             return Ok(());
         }
-        let msg = Arc::new(protocol::encode(
+        let msg = Utf8Bytes::from(protocol::encode(
             &ServerMsg::DraftRequest {
                 room: room.to_string(),
                 kind,
@@ -723,7 +727,7 @@ impl Drafts {
             self.hub.send_to_room_conn(
                 room,
                 u,
-                Delivery::DraftFrame(room.clone(), Arc::clone(&msg), kind),
+                Delivery::DraftFrame(room.clone(), msg.clone(), kind),
             )
         });
         if !delivered {
@@ -884,7 +888,7 @@ impl Drafts {
                         .hub
                         .room_member_anon_view(room, target_uuid)
                         .unwrap_or(true);
-                    let msg = Arc::new(draft_msg_for_view(
+                    let msg = Utf8Bytes::from(draft_msg_for_view(
                         room,
                         kind,
                         draft_id,
@@ -1110,32 +1114,35 @@ impl Drafts {
                 list
             };
             if !watchers.is_empty() {
-                let mut plain: Option<Arc<String>> = None;
-                let mut anon: Option<Arc<String>> = None;
+                let mut plain: Option<Utf8Bytes> = None;
+                let mut anon: Option<Utf8Bytes> = None;
                 for (id, tx, ok, is_anon) in watchers {
                     if !ok {
                         continue;
                     }
                     let content = if is_anon {
-                        Arc::clone(anon.get_or_insert_with(|| {
-                            Arc::new(draft_msg_for_view(
+                        anon.get_or_insert_with(|| {
+                            Utf8Bytes::from(draft_msg_for_view(
                                 room,
                                 kind,
                                 draft_id,
                                 draft.as_ref(),
                                 true,
                             ))
-                        }))
+                        })
+                        .clone()
                     } else {
-                        Arc::clone(plain.get_or_insert_with(|| {
-                            Arc::new(draft_msg_for_view(
-                                room,
-                                kind,
-                                draft_id,
-                                draft.as_ref(),
-                                false,
-                            ))
-                        }))
+                        plain
+                            .get_or_insert_with(|| {
+                                Utf8Bytes::from(draft_msg_for_view(
+                                    room,
+                                    kind,
+                                    draft_id,
+                                    draft.as_ref(),
+                                    false,
+                                ))
+                            })
+                            .clone()
                     };
                     if let Err(mpsc::error::TrySendError::Full(_)) =
                         tx.try_send(Delivery::DraftFrame(room.clone(), content, kind))
@@ -1230,6 +1237,45 @@ impl Drafts {
         }
     }
 
+    /// Opens handoff (`handoff_open = true`, broadcasting `away: true`) on any draft in
+    /// `room` owned by `conn` whose `kind` is no longer allowed by `grant`, so teammates
+    /// can take over immediately after a partial right downgrade without waiting for disconnect.
+    pub async fn release_unauthorized_writer(&self, room: &Room, conn: &str, grant: &Grant) {
+        if !self.is_local_writer(room, conn) {
+            return;
+        }
+        let Ok(keys) = self.list_keys(room).await else {
+            return;
+        };
+        for (kind, draft_id) in keys {
+            if kind.allows(grant) {
+                continue;
+            }
+            for attempt in 0..2 {
+                let Ok(Some(mut d)) = self.get(room, kind, &draft_id).await else {
+                    break;
+                };
+                if d.writer.conn != conn || d.handoff_open {
+                    break;
+                }
+                let expected_rev = d.rev;
+                d.handoff_open = true;
+                d.updated = now();
+                match self
+                    .store_draft(room, kind, &draft_id, &d, conn, "owner", Some(expected_rev))
+                    .await
+                {
+                    Ok(stored) => {
+                        self.changed_info_only(room, kind, &draft_id, stored).await;
+                        break;
+                    }
+                    Err(DraftError::StaleRev) if attempt == 0 => continue,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
     async fn resync_all_rooms(self: &Arc<Self>, stop: &mut watch::Receiver<bool>) -> bool {
         if *stop.borrow() {
             return false;
@@ -1298,7 +1344,7 @@ impl Drafts {
                 .hub
                 .room_member_anon_view(room, target_uuid)
                 .unwrap_or(true);
-            let frame = Arc::new(draft_msg_for_view(
+            let frame = Utf8Bytes::from(draft_msg_for_view(
                 room,
                 kind,
                 draft_id,
@@ -1438,7 +1484,7 @@ impl Drafts {
                                 if !valid_draft_id(&draft_id) {
                                     continue;
                                 }
-                                let frame = Arc::new(protocol::encode(
+                                let frame = Utf8Bytes::from(protocol::encode(
                                     &ServerMsg::DraftRequest {
                                         room: room.to_string(),
                                         kind,

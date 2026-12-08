@@ -20,11 +20,11 @@ if cur then
   end
   next_rev = (decoded.rev or 0) + 1
 else
-  if ARGV[7] and ARGV[7] ~= '' then
-    return {'stale', ''}
-  end
   if ARGV[3] == 'owner' then
     return {'not_found', ''}
+  end
+  if ARGV[7] and ARGV[7] ~= '' then
+    return {'stale', ''}
   end
   local slot = redis.call('HGET', KEYS[2], ARGV[5])
   if slot then

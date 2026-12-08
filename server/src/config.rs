@@ -352,6 +352,14 @@ impl Config {
         if l.outbound_queue == 0 || l.max_connections == 0 || l.max_connections_per_user == 0 {
             return Err("queue and connection limits must be > 0".into());
         }
+        if l.max_message_bytes == 0 || l.max_rooms_per_connection == 0 {
+            return Err(
+                "limits.max_message_bytes and limits.max_rooms_per_connection must be > 0".into(),
+            );
+        }
+        if self.valkey.pool_size == 0 {
+            return Err("valkey.pool_size must be > 0".into());
+        }
         Ok(())
     }
 }
@@ -596,6 +604,29 @@ mod tests {
         c.security.allowed_origins = vec!["https://g".into()];
         c.limits.idle_timeout_secs = c.limits.ping_interval_secs;
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn zero_message_rooms_or_pool_limits_rejected() {
+        let base = || {
+            let mut c = Config::default();
+            c.security.allowed_origins = vec!["https://g".into()];
+            c
+        };
+        let mut c1 = base();
+        c1.limits.max_message_bytes = 0;
+        assert!(c1.validate().is_err(), "max_message_bytes = 0 must fail");
+
+        let mut c2 = base();
+        c2.limits.max_rooms_per_connection = 0;
+        assert!(
+            c2.validate().is_err(),
+            "max_rooms_per_connection = 0 must fail"
+        );
+
+        let mut c3 = base();
+        c3.valkey.pool_size = 0;
+        assert!(c3.validate().is_err(), "valkey.pool_size = 0 must fail");
     }
 
     /// The file is checked as a whole at load: a server never starts on a configuration
