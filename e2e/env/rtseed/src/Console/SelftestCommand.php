@@ -128,7 +128,10 @@ final class SelftestCommand extends AbstractCommand
 
             // --- Shared reading ------------------------------------------------------------------
             SharedRead::store(0, SharedRead::SHARED);
-            $_SESSION['glpiactiveprofile'] = ['interface' => 'central'];
+            $_SESSION['glpiID'] = $alice;
+            $_SESSION['glpiactive_entity'] = 0;
+            $_SESSION['glpiactiveentities'] = [0 => 0];
+            $_SESSION['glpiactiveprofile'] = ['interface' => 'central', 'ticket' => Ticket::READALL];
             $t = $tickets[] = $this->ticket('shared');
             $mine = $this->notification($alice, $t, Inbox::COMMENTED);
             $hers = $this->notification($carol, $t, Inbox::COMMENTED);
@@ -138,6 +141,12 @@ final class SelftestCommand extends AbstractCommand
             $later = $this->notification($carol, $t, Inbox::COMMENTED);
             InboxStore::markRead($alice, $mine); // already read: another tab, a retry
             $this->check(!$this->isRead($later), 'shared: reading an already read notification again shares nothing');
+            // Without READ access on the item, marking one's own stale row read does not propagate.
+            $_SESSION['glpiactiveprofile'] = ['interface' => 'central', 'ticket' => 0];
+            $stale = $this->notification($alice, $t, Inbox::COMMENTED);
+            InboxStore::markRead($alice, $stale);
+            $this->check($this->isRead($stale) && !$this->isRead($later), 'shared: without READ access, marking a notification read does not propagate');
+            $_SESSION['glpiactiveprofile'] = ['interface' => 'central', 'ticket' => Ticket::READALL];
             // Both assigned to it: Alice opens the item, Carol's "assigned to you" stays hers.
             $this->notification($alice, $t, Inbox::ASSIGNED, 'direct');
             $this->notification($alice, $t, Inbox::COMMENTED); // the same followup as Carol's $later
