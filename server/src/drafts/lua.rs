@@ -1,7 +1,8 @@
 //! Valkey/Redis Lua scripts for atomic shared-draft and pasted-image mutations.
 
-/// Writes a draft atomically, incrementing `rev`, maintaining the room index hash, and
-/// promoting any pre-uploaded pasted images from their short reservation TTL to full `ttl_secs`.
+/// Writes a draft atomically, incrementing `rev`, maintaining the room index hash,
+/// promoting pre-uploaded pasted images from their short reservation TTL to full `ttl_secs`,
+/// and refreshing attached pasted image TTLs on every subsequent update.
 /// KEYS: `[draft_key, index_key, image_index_key]`
 /// ARGV: `[expected_conn, draft_json, mode ("write" | "owner"), ttl_secs, index_field, max_drafts, expected_rev ("" or u64), image_key_prefix]`
 /// Returns `[status, json]` where `status` is `"ok"`, `"locked"`, `"too_many_drafts"`, `"not_found"`, or `"stale"`.
@@ -46,9 +47,9 @@ local encoded = cjson.encode(obj)
 redis.call('SET', KEYS[1], encoded, 'EX', ARGV[4])
 redis.call('HSET', KEYS[2], ARGV[5], '1')
 redis.call('HEXPIRE', KEYS[2], ARGV[4], 'FIELDS', 1, ARGV[5])
-if not cur and KEYS[3] and KEYS[3] ~= '' then
+if KEYS[3] and KEYS[3] ~= '' then
   local imgs = redis.call('HGETALL', KEYS[3])
-  if owned_pre_img then
+  if cur or owned_pre_img then
     local ttl_ms = tonumber(ARGV[4]) * 1000
     for i = 1, #imgs, 2 do
       redis.call('HEXPIRE', KEYS[3], ARGV[4], 'FIELDS', 1, imgs[i])

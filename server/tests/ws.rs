@@ -613,3 +613,60 @@ async fn cookie_tossing_does_not_block_valid_session_cookie() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn non_utf8_sibling_cookie_does_not_discard_valid_session_cookie() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let tok = session(&vk, 90, "Alice").await;
+
+    let mut raw_cookie = b"intranet_legacy=caf\xe9; glpi_rt=".to_vec();
+    raw_cookie.extend_from_slice(tok.as_bytes());
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("Origin", HeaderValue::from_str(ORIGIN).unwrap());
+    req.headers_mut()
+        .insert("Cookie", HeaderValue::from_bytes(&raw_cookie).unwrap());
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(req)
+        .await
+        .expect("valid ASCII glpi_rt cookie must succeed despite non-UTF-8 sibling cookie");
+    let hello = recv(&mut ws).await;
+    assert_eq!(hello["user"]["id"], 90);
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn protocol_ping_flood_is_rate_limited() {
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.limits.messages_per_second = 1;
+    cfg.limits.burst = 2;
+    cfg.limits.max_violations = 2;
+    let (srv, addr) = start(cfg).await;
+    let tok = session(&vk, 91, "pinger").await;
+    let mut ws = connect(addr, Some(ORIGIN), Some(&tok)).await.unwrap();
+    recv(&mut ws).await;
+
+    for _ in 0..8 {
+        let _ = ws.send(Message::Ping(vec![1u8, 2, 3].into())).await;
+    }
+    let mut seen = Vec::new();
+    while let Some(m) = recv_within(&mut ws, Duration::from_secs(2)).await {
+        let label = m["code"]
+            .as_str()
+            .or(m["reason"].as_str())
+            .or(m["t"].as_str())
+            .unwrap()
+            .to_string();
+        seen.push(label);
+    }
+    assert!(
+        seen.contains(&"rate_limited".to_string()) && seen.contains(&"policy".to_string()),
+        "protocol Ping flood must trigger rate_limited and policy close, got {seen:?}"
+    );
+    srv.stop().await.unwrap();
+}

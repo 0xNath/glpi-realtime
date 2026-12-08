@@ -113,9 +113,13 @@ pub fn anonymize(text: &str, anon_view: bool) -> std::borrow::Cow<'_, str> {
     fn walk(v: &mut serde_json::Value, anon_view: bool) {
         match v {
             serde_json::Value::Object(map) => {
-                if let Some(anon) = map.remove("anon")
+                // Only treat `"anon"` as an agent anonymization descriptor when it is a JSON
+                // object on a user/actor/holder struct that also carries `"name"`. Leaves
+                // arbitrary string keys (e.g. `Draft::meta["anon"]`) completely intact.
+                if matches!(map.get("anon"), Some(serde_json::Value::Object(_)))
+                    && map.contains_key("name")
+                    && let Some(serde_json::Value::Object(a)) = map.remove("anon")
                     && anon_view
-                    && let serde_json::Value::Object(a) = anon
                 {
                     if let Some(name) = a.get("name") {
                         map.insert("name".into(), name.clone());
@@ -249,5 +253,19 @@ mod tests {
             anonymize(text, true),
             std::borrow::Cow::Borrowed(t) if t == text
         ));
+    }
+
+    #[test]
+    fn anonymize_preserves_non_user_anon_string_keys_in_draft_meta() {
+        let frame = r#"{"t":"draft","draft":{"meta":{"anon":"keep-me","name":"field"},"writer":{"id":2,"name":"Alice","anon":{"name":"Support","avatar":{"initials":"SU"}}}}}"#;
+        let tech: serde_json::Value = serde_json::from_str(&anonymize(frame, false)).unwrap();
+        assert_eq!(tech["draft"]["meta"]["anon"], "keep-me");
+        assert_eq!(tech["draft"]["writer"]["name"], "Alice");
+        assert!(tech["draft"]["writer"].get("anon").is_none());
+
+        let user: serde_json::Value = serde_json::from_str(&anonymize(frame, true)).unwrap();
+        assert_eq!(user["draft"]["meta"]["anon"], "keep-me");
+        assert_eq!(user["draft"]["writer"]["name"], "Support");
+        assert!(user["draft"]["writer"].get("anon").is_none());
     }
 }

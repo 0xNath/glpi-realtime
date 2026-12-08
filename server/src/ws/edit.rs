@@ -263,21 +263,41 @@ impl Connection {
             self.app.drafts.unwatch(&r, kind, draft_id, self.reg.id);
             return Ok(());
         }
-        match self.app.drafts.content(&r, kind, draft_id, &grant).await {
-            Some((text, exists)) => {
-                if exists {
-                    self.app.drafts.watch(
-                        &r,
-                        kind,
-                        draft_id,
-                        self.reg.id,
-                        self.ev_tx.clone(),
-                        grant,
-                    );
-                }
+        if !kind.allows(&grant) {
+            return self.error(ErrorCode::Forbidden, "cannot follow this draft", id);
+        }
+        // Register the watcher BEFORE reading Valkey so concurrent edits or `draft_end`
+        // published while `get()` is in flight queue on `ev_tx` instead of slipping past.
+        self.app.drafts.watch(
+            &r,
+            kind,
+            draft_id,
+            self.reg.id,
+            self.ev_tx.clone(),
+            grant,
+            self.out.anon_view(),
+        );
+        match self.app.drafts.get(&r, kind, draft_id).await {
+            Ok(Some(d)) => {
+                let text = drafts::Drafts::encode_draft(
+                    &r,
+                    kind,
+                    draft_id,
+                    Some(&d),
+                    self.out.is_anon_view(),
+                );
                 self.out.text(text)
             }
-            _ => self.error(ErrorCode::Forbidden, "cannot follow this draft", id),
+            Ok(None) => {
+                self.app.drafts.unwatch(&r, kind, draft_id, self.reg.id);
+                let text =
+                    drafts::Drafts::encode_draft(&r, kind, draft_id, None, self.out.is_anon_view());
+                self.out.text(text)
+            }
+            Err(_) => {
+                self.app.drafts.unwatch(&r, kind, draft_id, self.reg.id);
+                self.unavailable(id)
+            }
         }
     }
 
@@ -307,7 +327,7 @@ impl Connection {
                     room: r.to_string(),
                     kind,
                     draft_id: draft_id.to_string(),
-                    draft: Some(d),
+                    draft: Some(d.for_view(self.out.is_anon_view())),
                 },
                 id,
             ),
