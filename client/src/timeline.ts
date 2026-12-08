@@ -283,6 +283,13 @@ export class LiveTimeline {
     if (options.drafts !== false) {
       this.drafts = new SharedDrafts(doc, client, room, lang);
       this.drafts.onChange = () => this.renderComposing();
+      this.drafts.onContinue = (kind) => {
+        this.composing = kind;
+        this.client.compose(this.room, kind);
+        if (this.locksEnabled && kind === "solution") {
+          this.heldFor = "solution";
+        }
+      };
     } else {
       this.drafts = null;
     }
@@ -312,6 +319,11 @@ export class LiveTimeline {
       client.on("lock", (m) => {
         if (m.room === room && m.scope === "fields") {
           this.fieldsHolder = m.holder;
+          if (m.holder && m.holder.conn === client.conn && (m.holder.reason === "solution" || m.holder.reason === "pending")) {
+            this.heldFor = m.holder.reason;
+          } else if (this.heldFor && (!m.holder || m.holder.conn !== client.conn)) {
+            this.heldFor = null;
+          }
           this.applySolution();
           return;
         }
@@ -644,10 +656,14 @@ export class LiveTimeline {
 
   private notifyLiveAdded(timeline: Element, addedKeys: string[]): void {
     const reversed = isReversed(timeline);
-    if (this.jumpLive && this.jumpLive.target.isConnected) {
-      this.jumpLive.count += addedKeys.length;
-      this.jumpLive.handle.setLabel(this.jumpLabel(this.jumpLive.count, reversed));
-      return;
+    if (this.jumpLive) {
+      if (this.jumpLive.target.isConnected) {
+        this.jumpLive.count += addedKeys.length;
+        this.jumpLive.handle.setLabel(this.jumpLabel(this.jumpLive.count, reversed));
+        return;
+      }
+      this.jumpLive.handle.dismiss();
+      this.jumpLive = null;
     }
     const firstKey = addedKeys[0];
     if (!firstKey) return;

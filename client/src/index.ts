@@ -173,7 +173,8 @@ function boot(): void {
   const diagnostics = new DiagnosticsTracker();
   diagnostics.setFeatures(features);
   const initialScope = userScope(document);
-  const tabs = new TabCoordinator({ win: window, doc: document, scope: initialScope, requireScope: true });
+  const canLead = !document.getElementById("glpi-rt-inbox-page");
+  const tabs = new TabCoordinator({ win: window, doc: document, scope: initialScope, requireScope: true, canLead });
   diagnostics.setTabRole(tabs.hasChannel() ? (tabs.isLeader() ? "leader" : "follower") : "single");
   tabs.onLeaderChange((leader) => diagnostics.setTabRole(leader ? "leader" : "follower"));
   let scopeUid: number | null = null;

@@ -323,3 +323,52 @@ test("InboxController.load snapshots withRead before await and serializes concur
   t1.tabs.destroy();
   t2.tabs.destroy();
 });
+
+test("canLead: false (full notifications page) never steals leadership from bell tabs", () => {
+  let now = 200_000;
+  const storage = sharedStorage();
+  const hub = channelHub();
+  const bellTab = makeTab(storage, hub, () => now);
+  assert.equal(bellTab.tabs.isLeader(), true);
+
+  now += 500;
+  const { document, window: win } = page();
+  Object.defineProperty(win, "localStorage", { configurable: true, value: storage });
+  const inboxPage = new TabCoordinator({ win, doc: document, now: () => now, createChannel: hub, heartbeatMs: 0, canLead: false });
+  assert.equal(inboxPage.isLeader(), false, "canLead:false never becomes leader");
+  assert.equal(bellTab.tabs.isLeader(), true, "bell tab keeps leadership when notifications page opens");
+
+  now += 500;
+  win.dispatchEvent(event("focus"));
+  assert.equal(inboxPage.isLeader(), false, "focus on notifications page does not steal leadership");
+  assert.equal(bellTab.tabs.isLeader(), true);
+
+  bellTab.tabs.destroy();
+  inboxPage.destroy();
+});
+
+test("storage failover race keeps higher-ranked survivor as leader and bfcache suspends/resumes cleanly", () => {
+  let now = 300_000;
+  const storage = sharedStorage();
+  const hub = channelHub();
+  const t1 = makeTab(storage, hub, () => now);
+  now += 100;
+  const t2 = makeTab(storage, hub, () => now);
+  assert.equal(t2.tabs.isLeader(), true);
+
+  // Simulate lower-ranked tab writing localStorage during simultaneous failover: t2 outranks it and must stay leader.
+  const lower = JSON.stringify({ id: t1.tabs.id, openedAt: 300_000, focusedAt: 300_000, ts: now });
+  t2.win.dispatchEvent(event("storage", { key: "glpi-rt-leader", newValue: lower }));
+  assert.equal(t2.tabs.isLeader(), true, "higher-ranked leader ignores lower-ranked storage failover write");
+
+  // bfcache: pagehide(persisted=true) releases leadership to t1; pageshow(persisted=true) resumes channel & leadership.
+  t2.win.dispatchEvent(event("pagehide", { persisted: true }));
+  assert.equal(t1.tabs.isLeader(), true, "t1 promoted when t2 enters bfcache");
+  now += 200;
+  t2.win.dispatchEvent(event("pageshow", { persisted: true }));
+  assert.equal(t2.tabs.isLeader(), true, "t2 reclaims leadership when restored from bfcache");
+  assert.equal(t1.tabs.isLeader(), false);
+
+  t1.tabs.destroy();
+  t2.tabs.destroy();
+});

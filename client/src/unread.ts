@@ -1,4 +1,4 @@
-import { attachJumpPill, h } from "./dom.ts";
+import { attachJumpPill, h, type JumpPillHandle } from "./dom.ts";
 import { register } from "./i18n.ts";
 import type { InboxList } from "./inbox.ts";
 import { rowKey } from "./list.ts";
@@ -43,6 +43,8 @@ function entryOf(timeline: Element, key: string): Element | null {
   return null;
 }
 
+const unreadPills = new WeakMap<Document, JumpPillHandle>();
+
 /**
  * Marks the entries listed by the plugin and draws the line between what was read and
  * what is new (below the new ones when the timeline shows the newest first). Returns the
@@ -71,10 +73,16 @@ export function markTimeline(doc: Document): Element[] {
   const line = h("div", { class: "glpi-rt-unread-line", role: "separator", text: t.since });
   if (reversed) marked[marked.length - 1]?.after(line);
   else marked[0]?.before(line);
+  unreadPills.get(doc)?.dismiss();
+  unreadPills.delete(doc);
   doc.querySelector(".glpi-rt-jump-unread")?.remove();
   const arrow = reversed ? "↑" : "↓";
   const jumpText = `${marked.length === 1 ? t.jumpOne : t.jumpMany(marked.length)} ${arrow}`;
-  attachJumpPill(doc, line, "glpi-rt-jump-unread", jumpText);
+  let handle: JumpPillHandle | null = null;
+  handle = attachJumpPill(doc, line, "glpi-rt-jump-unread", jumpText, () => {
+    if (handle && unreadPills.get(doc) === handle) unreadPills.delete(doc);
+  });
+  if (handle) unreadPills.set(doc, handle);
   return marked;
 }
 

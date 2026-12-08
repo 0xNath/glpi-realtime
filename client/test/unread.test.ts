@@ -157,3 +157,32 @@ test("timeline jump pill: getBoundingClientRect fallback when IntersectionObserv
   win.dispatchEvent(new win.Event("scroll"));
   assert.equal(doc.querySelector(".glpi-rt-jump-unread"), null, "removed on scroll into view");
 });
+
+test("re-running markTimeline dismisses previous unread jump pill observer instead of leaking it", (t) => {
+  let disconnected = 0;
+  class FakeIO {
+    observe() {}
+    disconnect() {
+      disconnected++;
+    }
+  }
+  const prevIO = (globalThis as any).IntersectionObserver;
+  (globalThis as any).IntersectionObserver = FakeIO;
+  t.after(() => {
+    if (prevIO === undefined) delete (globalThis as any).IntersectionObserver;
+    else (globalThis as any).IntersectionObserver = prevIO;
+  });
+
+  const doc = itemPage(entry("ITILFollowup", 1), ["ITILFollowup:1"]);
+  markTimeline(doc);
+  assert.equal(disconnected, 0);
+
+  // Simulate GLPI reloading the tab with a fresh unread marker while the first pill is still active.
+  const marker = doc.createElement("span");
+  marker.setAttribute("hidden", "");
+  marker.setAttribute("data-glpi-realtime-unread", JSON.stringify(["ITILFollowup:1"]));
+  doc.body.append(marker);
+  markTimeline(doc);
+  assert.equal(disconnected, 1, "previous jump pill observer cleanly disconnected before replacement");
+  assert.equal(doc.querySelectorAll(".glpi-rt-jump-unread").length, 1);
+});

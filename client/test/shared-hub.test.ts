@@ -228,3 +228,291 @@ test("createWebSocketFactory falls back to direct WebSocket if SharedWorker WS c
   assert.deepEqual(transports, ["shared-worker", "direct"]);
   sock.close();
 });
+
+test("SharedHub clears closed ports on upstream close and prunes unresponsive crashed tabs via heartbeat", () => {
+  FakeUpstream.all = [];
+  let now = 1_000;
+  const hub = new SharedHub((url) => new FakeUpstream(url), () => now);
+  const p1 = makePort(hub);
+  p1.open();
+  const ws1 = FakeUpstream.all[0]!;
+  ws1.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-1", ping_interval: 30, lock_ttl: 30 });
+  p1.send({ id: 1, t: "sub", room: "Ticket:42" });
+  ws1.serverSays({ id: ws1.sent.at(-1)!.id, t: "subscribed", room: "Ticket:42" });
+
+  // Upstream closes -> clients close their ports -> hub must NOT keep p1 as a zombie port!
+  ws1.close(1006);
+  assert.equal(hub.portCount, 0, "ports cleared when upstream closes so reconnecting tabs do not leak zombies");
+
+  // Reconnect with p2 and p3; p3 crashes (stops replying to pings) -> heartbeat prunes p3.
+  const p2 = makePort(hub);
+  const p3 = makePort(hub);
+  p2.open();
+  p3.open();
+  const ws2 = FakeUpstream.all[1]!;
+  ws2.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-2", ping_interval: 30, lock_ttl: 30 });
+  p2.send({ id: 1, t: "activity", active: false });
+  p3.send({ id: 1, t: "activity", active: true });
+  assert.equal(ws2.sent.filter((m) => m.t === "activity").length, 0, "p3 active keeps upstream active");
+
+  // Heartbeat sends ping; p2 responds with pong, p3 stays silent.
+  // Single clock jump (e.g. laptop sleep/wake) pings first instead of mass-pruning on missedPings === 0.
+  now += 40_000;
+  assert.equal(hub.heartbeatPorts(30_000), 0, "first overdue tick pings instead of mass-pruning on sleep/wake");
+  assert.equal(p2.received.at(-1)?.type, "ping");
+  hub.fromPort(p2.id, { type: "pong", ts: now });
+
+  now += 15_000;
+  assert.equal(hub.heartbeatPorts(30_000), 0, "second tick records 2nd missed ping on p3");
+  hub.fromPort(p2.id, { type: "pong", ts: now });
+
+  now += 15_000;
+  assert.equal(hub.heartbeatPorts(30_000), 1, "crashed/frozen p3 pruned after >=2 missed pings and >staleMs");
+  assert.equal(p3.received.at(-1)?.type, "close", "pruned port receives close(1001) so frozen tabs auto-reconnect");
+  assert.equal(hub.portCount, 1);
+  assert.equal(ws2.sent.filter((m) => m.t === "activity").at(-1)?.active, false, "pruning active crashed tab updates activity");
+  p2.close();
+});
+
+test("SharedHub delivers remote and intra-browser draft_handoff with ServerMsg::Draft to target port", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((url) => new FakeUpstream(url));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-h", ping_interval: 30, lock_ttl: 30 });
+  p2.open();
+
+  p1.send({ id: 1, t: "sub", room: "Ticket:9" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:9" });
+  p2.send({ id: 2, t: "sub", room: "Ticket:9" });
+
+  // 1. Remote colleague (bob-1) owns draft d-remote; p2 requests hand -> Bob hands off to srv-h.
+  ws.serverSays({
+    t: "draft_info",
+    room: "Ticket:9",
+    kind: "followup",
+    draft_id: "d-remote",
+    writer: { id: 9, name: "Bob", conn: "bob-1", since: 1 },
+    private: false,
+    updated: 100,
+    away: false,
+    rev: 1,
+  });
+  p2.send({ id: 3, t: "draft_request", room: "Ticket:9", kind: "followup", draft_id: "d-remote" });
+  assert.equal(ws.sent.at(-1)?.t, "draft_request");
+
+  // Server transfers ownership to upstream conn srv-h and pushes un-ID'd draft_info + draft.
+  ws.serverSays({
+    t: "draft_info",
+    room: "Ticket:9",
+    kind: "followup",
+    draft_id: "d-remote",
+    writer: { id: 7, name: "Alice", conn: "srv-h", since: 2 },
+    private: false,
+    updated: 101,
+    away: false,
+    rev: 2,
+  });
+  ws.serverSays({
+    t: "draft",
+    room: "Ticket:9",
+    kind: "followup",
+    draft_id: "d-remote",
+    draft: {
+      writer: { id: 7, name: "Alice", conn: "srv-h", since: 2 },
+      html: "<p>From Bob</p>",
+      private: false,
+      meta: {},
+      updated: 101,
+      rev: 2,
+    },
+  });
+  const p2Draft = p2.messages.find((m) => m.t === "draft" && m.draft_id === "d-remote") as
+    | { draft?: { writer?: { conn?: string }; html?: string } }
+    | undefined;
+  assert.equal(p2Draft?.draft?.writer?.conn, "srv-h:p2", "remote handoff assigns ownership to requesting port p2 (not away)");
+  assert.equal(p2Draft?.draft?.html, "<p>From Bob</p>");
+
+  // 2. Intra-browser handoff: p2 hands off to p1 -> upstream draft_take fetches authoritative draft for p1.
+  p1.send({ id: 4, t: "draft_request", room: "Ticket:9", kind: "followup", draft_id: "d-remote" });
+  p2.send({ id: 5, t: "draft_handoff", room: "Ticket:9", kind: "followup", draft_id: "d-remote", to_conn: "srv-h:p1" });
+  const takeReq = ws.sent.at(-1)!;
+  assert.equal(takeReq.t, "draft_take", "intra-browser handoff triggers upstream draft_take to fetch content for target tab");
+  ws.serverSays({
+    id: takeReq.id,
+    t: "draft",
+    room: "Ticket:9",
+    kind: "followup",
+    draft_id: "d-remote",
+    draft: {
+      writer: { id: 7, name: "Alice", conn: "srv-h", since: 3 },
+      html: "<p>Updated by p2</p>",
+      private: false,
+      meta: {},
+      updated: 102,
+      rev: 3,
+    },
+  });
+  const p1Draft = p1.messages.find((m) => m.t === "draft" && m.draft_id === "d-remote") as
+    | { id?: number; draft?: { writer?: { conn?: string }; html?: string } }
+    | undefined;
+  assert.equal(p1Draft?.draft?.writer?.conn, "srv-h:p1", "p1 receives ServerMsg::Draft as owner to trigger continueWith()");
+  assert.equal(p1Draft?.id, undefined, "foreign wire id stripped");
+
+  // 3. p1 closes while p2 stays in Ticket:9 -> hub sends open draft_handoff upstream so remote peers see away=true.
+  p1.close();
+  assert.equal(ws.sent.at(-1)?.t, "draft_handoff", "closing writer tab with surviving sibling sends open handoff upstream");
+  assert.equal(ws.sent.at(-1)?.to_conn, undefined);
+  p2.close();
+});
+
+test("SharedHub handles sub retries, regrant failover/forbidden, foreign msg.id stripping, draft/lock guards & watch/compose refcounting", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((url) => new FakeUpstream(url));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-s", ping_interval: 30, lock_ttl: 30 });
+
+  // Late-joining active tab when p1 is inactive must trigger upstream activity=true.
+  p1.send({ id: 1, t: "activity", active: false });
+  assert.equal(ws.sent.at(-1)?.t, "activity");
+  assert.equal(ws.sent.at(-1)?.active, false);
+  p2.open();
+  assert.equal(ws.sent.at(-1)?.t, "activity");
+  assert.equal(ws.sent.at(-1)?.active, true, "new active port on idle upstream notifies server");
+
+  // Sub retry after transient internal error even when 2 ports are waiting on the room.
+  p1.send({ id: 10, t: "sub", room: "Ticket:50" });
+  p2.send({ id: 20, t: "sub", room: "Ticket:50" });
+  const firstSubId = ws.sent.at(-1)!.id as number;
+  ws.serverSays({ id: firstSubId, t: "error", code: "internal", message: "valkey down" });
+  // p1 retries sub -> MUST go upstream even though roomPorts.size === 2!
+  p1.send({ id: 11, t: "sub", room: "Ticket:50" });
+  const retrySubId = ws.sent.at(-1)!.id as number;
+  assert.notEqual(retrySubId, firstSubId, "retry sub forwarded upstream despite 2 ports in room");
+  ws.serverSays({ id: retrySubId, t: "subscribed", room: "Ticket:50" });
+  // p2 was not in waitingSubs for retry -> must NOT receive p1's wire id!
+  const p2Sub = p2.messages.find((m) => m.t === "subscribed" && m.room === "Ticket:50");
+  assert.equal(p2Sub?.id, undefined, "foreign wire id stripped from sibling subscribed");
+
+  // Non-owner sibling cannot clobber or end an active writer's draft.
+  p1.send({ id: 30, t: "draft", room: "Ticket:50", kind: "followup", draft_id: "d1", html: "<p>p1</p>" });
+  const sentBefore = ws.sent.length;
+  p2.send({ id: 31, t: "draft", room: "Ticket:50", kind: "followup", draft_id: "d1", html: "<p>clobber</p>" });
+  assert.equal(ws.sent.length, sentBefore, "non-owner draft blocked locally");
+  assert.equal(p2.messages.at(-1)?.t, "error");
+  assert.equal(p2.messages.at(-1)?.code, "locked");
+  assert.equal(p2.messages.at(-1)?.id, 31);
+  p2.send({ id: 32, t: "draft_end", room: "Ticket:50", kind: "followup", draft_id: "d1" });
+  assert.equal(ws.sent.length, sentBefore, "non-owner draft_end ignored");
+
+  // draft_watch refcount: p1 and p2 both watch -> p1 unwatches -> no upstream on:false until p2 unwatches.
+  p1.send({ id: 40, t: "draft_watch", room: "Ticket:50", kind: "followup", draft_id: "d2", on: true });
+  p2.send({ id: 41, t: "draft_watch", room: "Ticket:50", kind: "followup", draft_id: "d2", on: true });
+  p1.send({ id: 42, t: "draft_watch", room: "Ticket:50", kind: "followup", draft_id: "d2", on: false });
+  assert.equal(ws.sent.filter((m) => m.t === "draft_watch" && m.on === false).length, 0, "still watched by p2");
+  p2.send({ id: 43, t: "draft_watch", room: "Ticket:50", kind: "followup", draft_id: "d2", on: false });
+  assert.equal(ws.sent.filter((m) => m.t === "draft_watch" && m.on === false).length, 1, "unwatched upstream when last watcher leaves");
+
+  // compose refcount: p1 and p2 both compose -> p1 stops -> upstream does not get kind:null until p2 stops.
+  p1.send({ id: 50, t: "compose", room: "Ticket:50", kind: "followup" });
+  p2.send({ id: 51, t: "compose", room: "Ticket:50", kind: "task" });
+  p1.send({ id: 52, t: "compose", room: "Ticket:50", kind: null });
+  assert.equal(ws.sent.filter((m) => m.t === "compose" && m.kind === null).length, 0, "p2 still composing");
+  p2.send({ id: 53, t: "compose", room: "Ticket:50", kind: null });
+  assert.equal(ws.sent.filter((m) => m.t === "compose" && m.kind === null).length, 1);
+
+  // Regrant failover & forbidden propagation:
+  // p3 joins BEFORE regrant so it is already subscribed (not in waitingSubs) and receives unsubscribed(forbidden).
+  const p3 = makePort(hub);
+  p3.open();
+  p3.send({ id: 60, t: "sub", room: "Ticket:50" });
+  ws.serverSays({ t: "regrant", room: "Ticket:50" });
+  assert.equal(p1.messages.at(-1)?.t, "regrant", "p1 chosen for regrant");
+  // p1 closes before answering regrant -> hub must re-issue regrant to surviving p2!
+  p1.close();
+  assert.equal(p2.messages.at(-1)?.t, "regrant", "surviving p2 receives regrant after p1 detached");
+
+  p2.send({ id: 61, t: "sub", room: "Ticket:50" });
+  const regrantSubId = ws.sent.at(-1)!.id as number;
+  ws.serverSays({ id: regrantSubId, t: "error", code: "forbidden", message: "no grant" });
+  const p3Unsub = p3.messages.find((m) => m.t === "unsubscribed" && m.reason === "forbidden");
+  assert.ok(p3Unsub, "already-subscribed sibling receives unsubscribed(forbidden) when regrant fails");
+
+  // Unsolicited watcher draft push must NOT echo back to the active writer (would loop continueWith).
+  p2.send({ id: 70, t: "sub", room: "Ticket:51" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:51" });
+  p3.send({ id: 71, t: "sub", room: "Ticket:51" });
+  p3.send({ id: 72, t: "draft_watch", room: "Ticket:51", kind: "followup", draft_id: "dw", on: true });
+  p2.send({ id: 73, t: "draft", room: "Ticket:51", kind: "followup", draft_id: "dw", html: "<p>mine</p>" });
+  const p2DraftCountBefore = p2.messages.filter((m) => m.t === "draft").length;
+  ws.serverSays({
+    t: "draft",
+    room: "Ticket:51",
+    kind: "followup",
+    draft_id: "dw",
+    draft: { writer: { id: 7, name: "Alice", conn: "srv-s", since: 1 }, html: "<p>mine</p>", private: false, meta: {}, updated: 1, rev: 1 },
+  });
+  assert.equal(p2.messages.filter((m) => m.t === "draft").length, p2DraftCountBefore, "active writer never receives echoed watch draft");
+  assert.equal(p3.messages.at(-1)?.t, "draft", "watching sibling still receives draft update");
+
+  // Last tab leaving while `sub` is in flight immediately unsubs upstream when late `subscribed` arrives.
+  p2.send({ id: 80, t: "sub", room: "Ticket:52" });
+  const inflightSubId = ws.sent.at(-1)!.id as number;
+  p2.send({ id: 81, t: "unsub", room: "Ticket:52" });
+  const unsubBefore = ws.sent.filter((m) => m.t === "unsub" && m.room === "Ticket:52").length;
+  ws.serverSays({ id: inflightSubId, t: "subscribed", room: "Ticket:52" });
+  assert.equal(ws.sent.filter((m) => m.t === "unsub" && m.room === "Ticket:52").length, unsubBefore + 1, "ghost room unsubscribed upstream");
+  p2.close();
+  p3.close();
+});
+
+test("createWebSocketFactory sends close on fallback and reconnects cleanly after bfcache pagehide/pageshow", () => {
+  FakeUpstream.all = [];
+  const portPosted: unknown[] = [];
+  const listeners = new Map<string, Set<(ev: unknown) => void>>();
+  const fakeWin = {
+    WebSocket: FakeUpstream,
+    SharedWorker: class FakeWorker {
+      onerror: ((ev: unknown) => void) | null = null;
+      readonly port = {
+        onmessage: null as ((ev: { data: unknown }) => void) | null,
+        start() {
+          this.onmessage?.({ data: { type: "ready" } });
+        },
+        postMessage(msg: unknown) {
+          portPosted.push(msg);
+          const m = msg as { type?: string };
+          if (m.type === "open") {
+            this.onmessage?.({ data: { type: "message", text: JSON.stringify({ v: 1, t: "hello", user: { id: 1, name: "A" }, conn: "c1", ping_interval: 30, lock_ttl: 30 }) } });
+          }
+        },
+        close() {},
+      };
+    },
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      let s = listeners.get(type);
+      if (!s) listeners.set(type, (s = new Set()));
+      s.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      listeners.get(type)?.delete(fn);
+    },
+  } as unknown as Window;
+
+  const Ws = createWebSocketFactory({ workerUrl: "/plugins/realtime/realtime-worker.js", win: fakeWin });
+  const sock = new Ws("wss://glpi.test/ws");
+  const closes: number[] = [];
+  sock.onclose = (ev: CloseEvent) => closes.push(ev.code);
+
+  // Entering bfcache: closes worker port without UI flicker, then pageshow(persisted) triggers onclose so RealtimeClient reconnects.
+  for (const fn of Array.from(listeners.get("pagehide") ?? [])) fn({ persisted: true });
+  assert.equal(portPosted.some((m) => (m as { type?: string }).type === "close"), true, "pagehide detaches worker port");
+  assert.deepEqual(closes, [], "no premature onclose flicker during pagehide");
+  for (const fn of Array.from(listeners.get("pageshow") ?? [])) fn({ persisted: true });
+  assert.deepEqual(closes, [1001], "pageshow(persisted) notifies RealtimeClient via onclose to reconnect");
+});

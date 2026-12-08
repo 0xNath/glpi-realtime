@@ -9,11 +9,15 @@ import { type ClientMsg, parse, type ServerMsg, type ServerMsgOf, VERSION } from
  * separate connections.
  *
  * Also deduplicates room subscriptions (`sub`/`unsub` refcounting), `watch` room sets
- * (union), `activity` state (OR across tabs), and server `regrant` requests (sent to one
- * tab instead of N).
+ * (union), `activity` state (OR across tabs), `draft_watch` / `compose` state, and server
+ * `regrant` requests (sent to one tab instead of N, with automatic failover if it closes).
  */
 
 export const MAX_WATCHED_ROOMS = 200;
+/** Interval between worker-to-port liveness pings (ms). */
+export const PORT_HEARTBEAT_MS = 10_000;
+/** Maximum silence from a port before it is pruned as a crashed/frozen tab (ms). */
+export const PORT_STALE_MS = 30_000;
 
 export interface PortLike {
   postMessage(msg: unknown): void;
@@ -31,19 +35,24 @@ export type UpstreamSocketFactory = (url: string) => UpstreamSocket;
 export type PortToWorker =
   | { type: "open"; url: string }
   | { type: "send"; text: string }
-  | { type: "close"; code?: number };
+  | { type: "close"; code?: number }
+  | { type: "pong"; ts: number };
 
 export type WorkerToPort =
   | { type: "ready" }
   | { type: "message"; text: string }
-  | { type: "close"; code: number };
+  | { type: "close"; code: number }
+  | { type: "ping"; ts: number };
 
 interface PortState {
   readonly id: string;
   readonly port: PortLike;
   readonly rooms: Set<string>;
   watched: string[];
+  opened: boolean;
   active: boolean;
+  lastSeen: number;
+  missedPings: number;
   /** Room `sub` requests currently awaiting server `subscribed` reply. */
   readonly waitingSubs: Map<string, number | undefined>;
 }
@@ -51,8 +60,10 @@ interface PortState {
 interface PendingWireReq {
   readonly portId: string;
   readonly clientId: number | undefined;
-  readonly room?: string;
-  readonly kind?: string;
+  readonly room?: string | undefined;
+  readonly kind?: string | undefined;
+  readonly key?: string | undefined;
+  readonly prevOwner?: string | undefined;
 }
 
 type LockKey = string; // `${room}:${scope}`
@@ -66,8 +77,19 @@ function draftKey(room: string, kind: string, draftId?: string): DraftKey {
   return `${room}:${kind}:${draftId || "default"}`;
 }
 
+function withClientId<T extends ServerMsg>(msg: T, clientId: number | undefined): T {
+  if (clientId !== undefined) return { ...msg, id: clientId };
+  if (msg.id === undefined) return msg;
+  const copy = { ...msg };
+  delete copy.id;
+  return copy;
+}
+
+function assertNever(_x: never): void {}
+
 export class SharedHub {
   private readonly openSocket: UpstreamSocketFactory;
+  private readonly now: () => number;
   private readonly ports = new Map<string, PortState>();
   private nextPortNum = 1;
   private nextWireId = 1;
@@ -78,6 +100,7 @@ export class SharedHub {
   private lastSentWatchKey = "";
 
   private readonly joinedRooms = new Set<string>();
+  private readonly subInFlight = new Set<string>();
   private readonly roomPorts = new Map<string, Set<string>>();
   private readonly pendingWire = new Map<number, PendingWireReq>();
   private readonly presenceCache = new Map<string, ServerMsgOf<"presence">>();
@@ -85,18 +108,61 @@ export class SharedHub {
   private readonly localLockOwner = new Map<LockKey, string>();
   private readonly draftInfos = new Map<DraftKey, ServerMsgOf<"draft_info">>();
   private readonly localDraftOwner = new Map<DraftKey, string>();
+  private readonly pendingDraftRequesters = new Map<DraftKey, string>();
+  /** One-shot remote-handoff delivery target awaiting server-pushed `ServerMsg::Draft`. */
+  private readonly pendingHandoffDelivery = new Map<DraftKey, string>();
+  private readonly draftWatchers = new Map<DraftKey, Set<string>>();
+  private readonly roomComposers = new Map<string, Map<string, string>>();
   private readonly regrantPending = new Set<string>();
+  private readonly regrantPort = new Map<string, string>();
 
-  constructor(openSocket: UpstreamSocketFactory) {
+  constructor(openSocket: UpstreamSocketFactory, now: () => number = () => Date.now()) {
     this.openSocket = openSocket;
+    this.now = now;
   }
 
   /** Registers a new tab port and returns its unique port ID. */
   attach(port: PortLike): string {
     const id = `p${this.nextPortNum++}`;
-    this.ports.set(id, { id, port, rooms: new Set(), watched: [], active: true, waitingSubs: new Map() });
+    this.ports.set(id, {
+      id,
+      port,
+      rooms: new Set(),
+      watched: [],
+      opened: false,
+      active: true,
+      lastSeen: this.now(),
+      missedPings: 0,
+      waitingSubs: new Map(),
+    });
     this.post(id, { type: "ready" });
     return id;
+  }
+
+  /**
+   * Prunes ports that stopped answering liveness pings (crashed/frozen tabs) and pings survivors.
+   * Requires at least 2 consecutive missed pings plus `staleMs` elapsed so a single laptop
+   * sleep/wake clock jump pings healthy tabs first instead of disconnecting everyone at once.
+   */
+  heartbeatPorts(staleMs = PORT_STALE_MS): number {
+    const t = this.now();
+    let pruned = 0;
+    for (const [id, p] of Array.from(this.ports.entries())) {
+      if (p.missedPings >= 2 && t - p.lastSeen > staleMs) {
+        // Notify the port before detaching so a temporarily frozen tab automatically reconnects.
+        try {
+          p.port.postMessage({ type: "close", code: 1001 } satisfies WorkerToPort);
+        } catch {
+          /* port dead */
+        }
+        this.detach(id);
+        pruned++;
+      } else {
+        p.missedPings++;
+        this.post(id, { type: "ping", ts: t });
+      }
+    }
+    return pruned;
   }
 
   /** Detaches a closed or dead tab port and cleans up its subscriptions, locks, and drafts. */
@@ -105,10 +171,16 @@ export class SharedHub {
     if (!p) return;
     this.ports.delete(portId);
 
-    for (const room of p.rooms) {
+    for (const room of Array.from(p.rooms)) {
       this.leaveRoomForPort(portId, room);
     }
     this.releasePortDrafts(portId);
+    for (const [key, requester] of Array.from(this.pendingDraftRequesters.entries())) {
+      if (requester === portId) this.pendingDraftRequesters.delete(key);
+    }
+    for (const [key, target] of Array.from(this.pendingHandoffDelivery.entries())) {
+      if (target === portId) this.pendingHandoffDelivery.delete(key);
+    }
     this.syncWatch();
     this.syncActivity();
 
@@ -127,7 +199,10 @@ export class SharedHub {
   fromPort(portId: string, raw: unknown): void {
     const p = this.ports.get(portId);
     if (!p || !raw || typeof raw !== "object") return;
+    p.lastSeen = this.now();
+    p.missedPings = 0;
     const msg = raw as Partial<PortToWorker>;
+    if (msg.type === "pong") return;
     if (msg.type === "open" && typeof msg.url === "string" && msg.url) {
       this.handleOpen(p, msg.url);
       return;
@@ -152,9 +227,11 @@ export class SharedHub {
   }
 
   private handleOpen(p: PortState, url: string): void {
+    p.opened = true;
     if (this.ws && this.hello) {
-      // Upstream already greeted: send virtualized hello immediately (zero handshake wait).
+      // Upstream already greeted: send virtualized hello immediately and sync activity (active OR).
       this.sendMsgToPort(p.id, this.virtualize(this.hello, p.id));
+      this.syncActivity();
       return;
     }
     if (this.ws) {
@@ -166,6 +243,7 @@ export class SharedHub {
       ws = this.openSocket(url);
     } catch {
       this.post(p.id, { type: "close", code: 1006 });
+      this.ports.delete(p.id);
       return;
     }
     this.ws = ws;
@@ -202,8 +280,10 @@ export class SharedHub {
           return;
         }
         p.waitingSubs.set(room, clientId);
-        if (this.regrantPending.has(room) || set.size === 1) {
+        if (!this.subInFlight.has(room)) {
           this.regrantPending.delete(room);
+          this.regrantPort.delete(room);
+          this.subInFlight.add(room);
           this.sendUpstream(wire, { portId: p.id, clientId, room, kind: "sub" });
         }
         return;
@@ -235,12 +315,12 @@ export class SharedHub {
           // Another tab in this browser already holds the lock: report its virtual holder.
           const cached = this.lockCache.get(key);
           if (cached) {
-            this.sendMsgToPort(p.id, { ...this.virtualize(cached, p.id), ...(clientId !== undefined ? { id: clientId } : {}) });
+            this.sendMsgToPort(p.id, withClientId(this.virtualize(cached, p.id), clientId));
             return;
           }
         }
         this.localLockOwner.set(key, p.id);
-        this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: "lock" });
+        this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: "lock", key, prevOwner: currentOwner });
         return;
       }
       case "unlock": {
@@ -252,23 +332,44 @@ export class SharedHub {
         return;
       }
       case "draft":
-      case "draft_patch":
+      case "draft_patch": {
+        const key = draftKey(wire.room, wire.kind, wire.draft_id);
+        const owner = this.localDraftOwner.get(key);
+        if (owner && owner !== p.id && owner !== "away" && this.ports.has(owner)) {
+          this.sendMsgToPort(
+            p.id,
+            withClientId({ v: VERSION, t: "error", code: "locked", message: "someone else writes it" }, clientId),
+          );
+          return;
+        }
+        this.localDraftOwner.set(key, p.id);
+        this.pendingHandoffDelivery.delete(key);
+        this.draftWatchers.get(key)?.delete(p.id);
+        this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: wire.t, key, prevOwner: owner });
+        return;
+      }
       case "draft_take": {
         const key = draftKey(wire.room, wire.kind, wire.draft_id);
+        const prevOwner = this.localDraftOwner.get(key);
         this.localDraftOwner.set(key, p.id);
-        this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room });
+        this.pendingHandoffDelivery.delete(key);
+        this.draftWatchers.get(key)?.delete(p.id);
+        this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: "draft_take", key, prevOwner });
         return;
       }
       case "draft_end": {
         const key = draftKey(wire.room, wire.kind, wire.draft_id);
-        if (this.localDraftOwner.get(key) === p.id) this.localDraftOwner.delete(key);
+        const owner = this.localDraftOwner.get(key);
+        if (owner && owner !== p.id && owner !== "away" && this.ports.has(owner)) return;
+        if (owner === p.id || owner === "away") this.localDraftOwner.delete(key);
+        this.pendingHandoffDelivery.delete(key);
         this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room });
         return;
       }
       case "draft_request": {
         const key = draftKey(wire.room, wire.kind, wire.draft_id);
         const owner = this.localDraftOwner.get(key);
-        if (owner && owner !== p.id && this.hello) {
+        if (owner && owner !== p.id && owner !== "away" && this.ports.has(owner) && this.hello) {
           // Intra-browser draft handoff request: notify the sibling writer tab directly.
           this.sendMsgToPort(owner, {
             v: VERSION,
@@ -280,36 +381,92 @@ export class SharedHub {
           });
           return;
         }
+        this.pendingDraftRequesters.set(key, p.id);
         this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room });
         return;
       }
       case "draft_handoff": {
+        const key = draftKey(wire.room, wire.kind, wire.draft_id);
+        const owner = this.localDraftOwner.get(key);
+        if (owner && owner !== p.id && owner !== "away" && this.ports.has(owner)) return;
+        this.pendingHandoffDelivery.delete(key);
         const prefix = this.hello ? `${this.hello.conn}:` : "";
         if (prefix && typeof wire.to_conn === "string" && wire.to_conn.startsWith(prefix)) {
           const targetPortId = wire.to_conn.slice(prefix.length);
-          const key = draftKey(wire.room, wire.kind, wire.draft_id);
-          if (this.ports.has(targetPortId)) {
+          if (this.ports.has(targetPortId) && this.roomPorts.get(wire.room)?.has(targetPortId)) {
             this.localDraftOwner.set(key, targetPortId);
+            this.draftWatchers.get(key)?.delete(targetPortId);
             const info = this.draftInfos.get(key);
             if (info) {
+              const updated: ServerMsgOf<"draft_info"> = { ...info, away: false };
+              this.draftInfos.set(key, updated);
               for (const pid of this.roomPorts.get(wire.room) ?? []) {
-                this.sendMsgToPort(pid, this.virtualize(info, pid));
+                this.sendMsgToPort(pid, this.virtualize(updated, pid));
               }
             }
+            // Fetch the authoritative draft from the server so the target tab receives `ServerMsg::Draft` and calls continueWith().
+            this.sendUpstream(
+              { t: "draft_take", room: wire.room, kind: wire.kind, draft_id: wire.draft_id ?? "default" },
+              { portId: targetPortId, clientId: undefined, room: wire.room, kind: "draft_take", key, prevOwner: p.id },
+            );
           }
           return;
+        }
+        if (!wire.to_conn && owner === p.id) {
+          this.localDraftOwner.set(key, "away");
         }
         this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room });
         return;
       }
-      case "compose":
-      case "draft_watch":
+      case "compose": {
+        const room = wire.room;
+        let map = this.roomComposers.get(room);
+        if (!map) {
+          map = new Map();
+          this.roomComposers.set(room, map);
+        }
+        if (typeof wire.kind === "string" && wire.kind) {
+          map.set(p.id, wire.kind);
+          this.sendUpstream(wire, { portId: p.id, clientId, room });
+        } else {
+          map.delete(p.id);
+          const next = map.values().next().value;
+          if (next) {
+            this.sendUpstream({ t: "compose", room, kind: next }, { portId: "", clientId: undefined, room });
+          } else {
+            this.roomComposers.delete(room);
+            this.sendUpstream(wire, { portId: p.id, clientId, room });
+          }
+        }
+        return;
+      }
+      case "draft_watch": {
+        const key = draftKey(wire.room, wire.kind, wire.draft_id);
+        let watchers = this.draftWatchers.get(key);
+        if (wire.on) {
+          if (!watchers) {
+            watchers = new Set();
+            this.draftWatchers.set(key, watchers);
+          }
+          watchers.add(p.id);
+          this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: "draft_watch", key });
+        } else {
+          watchers?.delete(p.id);
+          if (!watchers || watchers.size === 0) {
+            this.draftWatchers.delete(key);
+            this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: "draft_watch", key });
+          }
+        }
+        return;
+      }
       case "draft_image_put":
       case "draft_image_get":
       case "ping": {
         this.sendUpstream(wire, { portId: p.id, clientId });
         return;
       }
+      default:
+        assertNever(wire);
     }
   }
 
@@ -325,43 +482,65 @@ export class SharedHub {
       case "hello": {
         this.hello = msg;
         this.joinedRooms.clear();
+        this.subInFlight.clear();
         this.presenceCache.clear();
         this.lockCache.clear();
         this.localLockOwner.clear();
         this.draftInfos.clear();
         this.localDraftOwner.clear();
+        this.pendingDraftRequesters.clear();
+        this.pendingHandoffDelivery.clear();
+        this.draftWatchers.clear();
+        this.roomComposers.clear();
         this.regrantPending.clear();
+        this.regrantPort.clear();
         this.lastSentActive = true;
         this.lastSentWatchKey = "";
         for (const p of this.ports.values()) {
           p.rooms.clear();
           p.waitingSubs.clear();
-          this.sendMsgToPort(p.id, this.virtualize(msg, p.id));
+          if (p.opened) this.sendMsgToPort(p.id, this.virtualize(msg, p.id));
         }
         this.roomPorts.clear();
         return;
       }
       case "subscribed": {
-        this.joinedRooms.add(msg.room);
+        this.subInFlight.delete(msg.room);
         this.regrantPending.delete(msg.room);
-        for (const pid of this.roomPorts.get(msg.room) ?? []) {
+        this.regrantPort.delete(msg.room);
+        const subs = this.roomPorts.get(msg.room);
+        if (!subs || subs.size === 0) {
+          // Last tab left while `sub` was in flight: immediately unsub upstream so no ghost presence lingers.
+          this.joinedRooms.delete(msg.room);
+          this.clearRoomCaches(msg.room);
+          this.sendUpstream({ t: "unsub", room: msg.room }, { portId: "", clientId: undefined, room: msg.room });
+          return;
+        }
+        this.joinedRooms.add(msg.room);
+        for (const pid of subs) {
           const port = this.ports.get(pid);
           if (!port) continue;
           const cid = port.waitingSubs.has(msg.room) ? port.waitingSubs.get(msg.room) : pending?.portId === pid ? pending.clientId : undefined;
           port.waitingSubs.delete(msg.room);
-          this.sendMsgToPort(pid, { ...msg, ...(cid !== undefined ? { id: cid } : {}) });
+          this.sendMsgToPort(pid, withClientId(msg, cid));
         }
         return;
       }
       case "unsubscribed": {
         if (msg.reason === "forbidden") {
+          this.subInFlight.delete(msg.room);
           this.joinedRooms.delete(msg.room);
+          this.regrantPending.delete(msg.room);
+          this.regrantPort.delete(msg.room);
           this.clearRoomCaches(msg.room);
         }
         for (const pid of this.roomPorts.get(msg.room) ?? []) {
           const port = this.ports.get(pid);
-          if (port && msg.reason === "forbidden") port.rooms.delete(msg.room);
-          this.sendMsgToPort(pid, msg);
+          if (port && msg.reason === "forbidden") {
+            port.rooms.delete(msg.room);
+            port.waitingSubs.delete(msg.room);
+          }
+          this.sendMsgToPort(pid, withClientId(msg, undefined));
         }
         if (msg.reason === "forbidden") this.roomPorts.delete(msg.room);
         return;
@@ -382,15 +561,14 @@ export class SharedHub {
       }
       case "lock": {
         const key = lockKey(msg.room, msg.scope);
-        this.lockCache.set(key, msg);
+        this.lockCache.set(key, withClientId(msg, undefined));
         if (!msg.holder || (this.hello && msg.holder.conn !== this.hello.conn)) {
           this.localLockOwner.delete(key);
         }
         for (const pid of this.roomPorts.get(msg.room) ?? []) {
           const out = this.virtualize(msg, pid);
-          const base: ServerMsgOf<"lock"> = { v: out.v, t: "lock", room: out.room, scope: out.scope, holder: out.holder };
-          if (pending?.portId === pid && pending.clientId !== undefined) base.id = pending.clientId;
-          this.sendMsgToPort(pid, base);
+          const cid = pending?.portId === pid ? pending.clientId : undefined;
+          this.sendMsgToPort(pid, withClientId(out, cid));
         }
         return;
       }
@@ -400,10 +578,25 @@ export class SharedHub {
           this.draftInfos.set(key, msg);
           if (this.hello && msg.writer.conn !== this.hello.conn) {
             this.localDraftOwner.delete(key);
+            this.pendingHandoffDelivery.delete(key);
+          } else if (this.hello && msg.writer.conn === this.hello.conn && !msg.away) {
+            const cur = this.localDraftOwner.get(key);
+            if (!cur || cur === "away") {
+              const requester = this.pendingDraftRequesters.get(key);
+              if (requester && this.ports.has(requester) && this.roomPorts.get(msg.room)?.has(requester)) {
+                this.localDraftOwner.set(key, requester);
+                this.pendingDraftRequesters.delete(key);
+                this.pendingHandoffDelivery.set(key, requester);
+                this.draftWatchers.get(key)?.delete(requester);
+              }
+            }
           }
         } else {
           this.draftInfos.delete(key);
           this.localDraftOwner.delete(key);
+          this.pendingDraftRequesters.delete(key);
+          this.pendingHandoffDelivery.delete(key);
+          this.draftWatchers.delete(key);
         }
         for (const pid of this.roomPorts.get(msg.room) ?? []) {
           this.sendMsgToPort(pid, this.virtualize(msg, pid));
@@ -411,12 +604,54 @@ export class SharedHub {
         return;
       }
       case "draft": {
+        const key = draftKey(msg.room, msg.kind, msg.draft_id);
+        if (msg.draft?.writer && this.hello && msg.draft.writer.conn === this.hello.conn) {
+          const cur = this.localDraftOwner.get(key);
+          if (!cur || cur === "away") {
+            if (pending && this.ports.has(pending.portId)) {
+              this.localDraftOwner.set(key, pending.portId);
+              this.draftWatchers.get(key)?.delete(pending.portId);
+            } else {
+              const requester = this.pendingDraftRequesters.get(key);
+              if (requester && this.ports.has(requester) && this.roomPorts.get(msg.room)?.has(requester)) {
+                this.localDraftOwner.set(key, requester);
+                this.pendingDraftRequesters.delete(key);
+                this.pendingHandoffDelivery.set(key, requester);
+                this.draftWatchers.get(key)?.delete(requester);
+              }
+            }
+          }
+        }
         if (pending) {
+          this.pendingHandoffDelivery.delete(key);
           const out = this.virtualize(msg, pending.portId);
-          this.sendMsgToPort(pending.portId, { ...out, ...(pending.clientId !== undefined ? { id: pending.clientId } : {}) });
+          this.sendMsgToPort(pending.portId, withClientId(out, pending.clientId));
         } else {
-          for (const pid of this.roomPorts.get(msg.room) ?? []) {
-            this.sendMsgToPort(pid, this.virtualize(msg, pid));
+          const recipients = new Set<string>();
+          const owner = this.localDraftOwner.get(key);
+          const handoffTarget = this.pendingHandoffDelivery.get(key);
+          if (
+            msg.draft?.writer?.conn === this.hello?.conn &&
+            owner &&
+            owner !== "away" &&
+            handoffTarget === owner &&
+            this.roomPorts.get(msg.room)?.has(owner)
+          ) {
+            this.pendingHandoffDelivery.delete(key);
+            recipients.add(owner);
+          }
+          const watchers = this.draftWatchers.get(key);
+          if (watchers && watchers.size > 0) {
+            for (const pid of watchers) {
+              if (pid !== owner) recipients.add(pid);
+            }
+          } else if (recipients.size === 0) {
+            for (const pid of this.roomPorts.get(msg.room) ?? []) {
+              if (pid !== owner) recipients.add(pid);
+            }
+          }
+          for (const pid of recipients) {
+            this.sendMsgToPort(pid, withClientId(this.virtualize(msg, pid), undefined));
           }
         }
         return;
@@ -424,7 +659,7 @@ export class SharedHub {
       case "draft_request": {
         const key = draftKey(msg.room, msg.kind, msg.draft_id);
         const owner = this.localDraftOwner.get(key);
-        if (owner && this.ports.has(owner)) {
+        if (owner && owner !== "away" && this.ports.has(owner)) {
           this.sendMsgToPort(owner, this.virtualize(msg, owner));
         } else {
           for (const pid of this.roomPorts.get(msg.room) ?? []) {
@@ -437,27 +672,85 @@ export class SharedHub {
       case "draft_image_ok":
       case "pong": {
         if (pending) {
-          this.sendMsgToPort(pending.portId, { ...msg, ...(pending.clientId !== undefined ? { id: pending.clientId } : {}) });
+          this.sendMsgToPort(pending.portId, withClientId(msg, pending.clientId));
         }
         return;
       }
       case "error": {
         if (pending) {
-          this.sendMsgToPort(pending.portId, { ...msg, ...(pending.clientId !== undefined ? { id: pending.clientId } : {}) });
-          if (pending.kind === "sub" && pending.room) {
-            // Propagate subscription errors to any other ports waiting on the same room.
-            for (const pid of this.roomPorts.get(pending.room) ?? []) {
-              if (pid === pending.portId) continue;
-              const port = this.ports.get(pid);
-              if (port?.waitingSubs.has(pending.room)) {
-                const cid = port.waitingSubs.get(pending.room);
-                port.waitingSubs.delete(pending.room);
-                this.sendMsgToPort(pid, { ...msg, ...(cid !== undefined ? { id: cid } : {}) });
-              }
+          if (pending.kind === "lock" && pending.key && this.localLockOwner.get(pending.key) === pending.portId) {
+            if (pending.prevOwner && this.ports.has(pending.prevOwner)) {
+              this.localLockOwner.set(pending.key, pending.prevOwner);
+            } else {
+              this.localLockOwner.delete(pending.key);
+            }
+          } else if (
+            (pending.kind === "draft" || pending.kind === "draft_patch" || pending.kind === "draft_take") &&
+            pending.key &&
+            this.localDraftOwner.get(pending.key) === pending.portId
+          ) {
+            if (pending.prevOwner && (pending.prevOwner === "away" || this.ports.has(pending.prevOwner))) {
+              this.localDraftOwner.set(pending.key, pending.prevOwner);
+            } else {
+              this.localDraftOwner.delete(pending.key);
             }
           }
+
+          if (pending.kind === "sub" && pending.room) {
+            const room = pending.room;
+            this.subInFlight.delete(room);
+            const notified = new Set<string>();
+            const origPort = this.ports.get(pending.portId);
+            origPort?.waitingSubs.delete(room);
+            notified.add(pending.portId);
+            this.sendMsgToPort(pending.portId, withClientId(msg, pending.clientId));
+            // Propagate subscription errors to any other ports waiting on the same room.
+            for (const pid of Array.from(this.roomPorts.get(room) ?? [])) {
+              if (pid === pending.portId) continue;
+              const port = this.ports.get(pid);
+              if (port?.waitingSubs.has(room)) {
+                const cid = port.waitingSubs.get(room);
+                port.waitingSubs.delete(room);
+                notified.add(pid);
+                this.sendMsgToPort(pid, withClientId(msg, cid));
+              }
+            }
+            if (msg.code === "forbidden") {
+              const wasJoined = this.joinedRooms.delete(room);
+              if (wasJoined) {
+                this.regrantPending.delete(room);
+                this.regrantPort.delete(room);
+                this.clearRoomCaches(room);
+                for (const pid of Array.from(this.roomPorts.get(room) ?? [])) {
+                  const port = this.ports.get(pid);
+                  port?.rooms.delete(room);
+                  port?.waitingSubs.delete(room);
+                  if (!notified.has(pid)) {
+                    this.sendMsgToPort(pid, { v: VERSION, t: "unsubscribed", room, reason: "forbidden" });
+                  }
+                }
+                this.roomPorts.delete(room);
+              } else {
+                const set = this.roomPorts.get(room);
+                if (set) {
+                  for (const pid of notified) {
+                    set.delete(pid);
+                    this.ports.get(pid)?.rooms.delete(room);
+                  }
+                  if (set.size === 0) this.roomPorts.delete(room);
+                }
+              }
+            }
+            return;
+          }
+          this.sendMsgToPort(pending.portId, withClientId(msg, pending.clientId));
         } else {
-          for (const pid of this.ports.keys()) this.sendMsgToPort(pid, msg);
+          if (msg.code === "rate_limited") {
+            // An uncorrelated rate_limited error may have dropped an in-flight `sub`.
+            this.subInFlight.clear();
+          }
+          const stripped = withClientId(msg, undefined);
+          for (const pid of this.ports.keys()) this.sendMsgToPort(pid, stripped);
         }
         return;
       }
@@ -467,7 +760,10 @@ export class SharedHub {
         if (!subs || subs.size === 0) return;
         this.regrantPending.add(msg.room);
         const first = subs.values().next().value;
-        if (first) this.sendMsgToPort(first, msg);
+        if (first) {
+          this.regrantPort.set(msg.room, first);
+          this.sendMsgToPort(first, msg);
+        }
         return;
       }
       case "event": {
@@ -505,6 +801,8 @@ export class SharedHub {
         for (const pid of this.ports.keys()) this.sendMsgToPort(pid, msg);
         return;
       }
+      default:
+        assertNever(msg);
     }
   }
 
@@ -514,19 +812,32 @@ export class SharedHub {
     for (const pid of Array.from(this.ports.keys())) {
       this.post(pid, { type: "close", code });
     }
+    // Clients close their MessagePort on `close` and reconnect with a new port.
+    this.ports.clear();
+    this.roomPorts.clear();
+    this.draftWatchers.clear();
+    this.roomComposers.clear();
+    this.pendingDraftRequesters.clear();
+    this.pendingHandoffDelivery.clear();
   }
 
   private resetUpstream(): void {
     this.ws = null;
     this.hello = null;
     this.joinedRooms.clear();
+    this.subInFlight.clear();
     this.pendingWire.clear();
     this.presenceCache.clear();
     this.lockCache.clear();
     this.localLockOwner.clear();
     this.draftInfos.clear();
     this.localDraftOwner.clear();
+    this.pendingDraftRequesters.clear();
+    this.pendingHandoffDelivery.clear();
+    this.draftWatchers.clear();
+    this.roomComposers.clear();
     this.regrantPending.clear();
+    this.regrantPort.clear();
     this.lastSentActive = true;
     this.lastSentWatchKey = "";
   }
@@ -550,19 +861,68 @@ export class SharedHub {
     const set = this.roomPorts.get(room);
     if (!set) return;
     set.delete(portId);
+
+    // Release any pending draft requests, handoff deliveries, and draft watches owned by this port in `room`.
+    const prefix = `${room}:`;
+    for (const [key, requester] of Array.from(this.pendingDraftRequesters.entries())) {
+      if (key.startsWith(prefix) && requester === portId) this.pendingDraftRequesters.delete(key);
+    }
+    for (const [key, target] of Array.from(this.pendingHandoffDelivery.entries())) {
+      if (key.startsWith(prefix) && target === portId) this.pendingHandoffDelivery.delete(key);
+    }
+    for (const [key, watchers] of Array.from(this.draftWatchers.entries())) {
+      if (!key.startsWith(prefix) || !watchers.delete(portId)) continue;
+      if (watchers.size === 0) {
+        this.draftWatchers.delete(key);
+        if (set.size > 0 && this.ws && this.joinedRooms.has(room)) {
+          const rest = key.slice(prefix.length);
+          const sep = rest.indexOf(":");
+          if (sep > 0) {
+            const kind = rest.slice(0, sep);
+            const draftId = rest.slice(sep + 1);
+            this.sendUpstream({ t: "draft_watch", room, kind, draft_id: draftId, on: false }, { portId: "", clientId: undefined, room });
+          }
+        }
+      }
+    }
+
+    // Release compose status for this port in `room`.
+    const composers = this.roomComposers.get(room);
+    if (composers?.delete(portId)) {
+      if (set.size > 0 && this.ws && this.joinedRooms.has(room)) {
+        const next = composers.values().next().value;
+        this.sendUpstream({ t: "compose", room, kind: next ?? null }, { portId: "", clientId: undefined, room });
+      }
+      if (composers.size === 0) this.roomComposers.delete(room);
+    }
+
     if (set.size === 0) {
       this.roomPorts.delete(room);
+      this.subInFlight.delete(room);
       this.regrantPending.delete(room);
+      this.regrantPort.delete(room);
       if (this.joinedRooms.delete(room) && this.ws) {
         this.sendUpstream({ t: "unsub", room }, { portId, clientId: undefined, room });
       }
       this.clearRoomCaches(room);
+    } else {
+      this.releasePortDrafts(portId, room);
+      if (this.regrantPending.has(room) && this.regrantPort.get(room) === portId) {
+        // The tab chosen to refresh the grant left before replying: delegate regrant to a survivor.
+        const next = set.values().next().value;
+        if (next) {
+          this.regrantPort.set(room, next);
+          this.sendMsgToPort(next, { v: VERSION, t: "regrant", room });
+        }
+      }
     }
   }
 
-  private releasePortDrafts(portId: string): void {
+  private releasePortDrafts(portId: string, onlyRoom?: string): void {
+    const roomPrefix = onlyRoom ? `${onlyRoom}:` : null;
     for (const [key, owner] of Array.from(this.localDraftOwner.entries())) {
       if (owner !== portId) continue;
+      if (roomPrefix && !key.startsWith(roomPrefix)) continue;
       // Mark the draft as away so sibling tabs on the same ticket can take it over cleanly.
       this.localDraftOwner.set(key, "away");
       const info = this.draftInfos.get(key);
@@ -571,6 +931,13 @@ export class SharedHub {
         this.draftInfos.set(key, updated);
         for (const pid of this.roomPorts.get(info.room) ?? []) {
           this.sendMsgToPort(pid, this.virtualize(updated, pid));
+        }
+        // If surviving tabs keep the room subscribed upstream, open handoff upstream so remote colleagues see away=true.
+        if (this.ws && this.joinedRooms.has(info.room)) {
+          this.sendUpstream(
+            { t: "draft_handoff", room: info.room, kind: info.kind, draft_id: info.draft_id },
+            { portId: "", clientId: undefined, room: info.room },
+          );
         }
       }
     }
@@ -582,11 +949,22 @@ export class SharedHub {
     this.lockCache.delete(lockKey(room, "solution"));
     this.localLockOwner.delete(lockKey(room, "fields"));
     this.localLockOwner.delete(lockKey(room, "solution"));
+    this.roomComposers.delete(room);
+    const prefix = `${room}:`;
     for (const key of Array.from(this.draftInfos.keys())) {
-      if (key.startsWith(`${room}:`)) {
+      if (key.startsWith(prefix)) {
         this.draftInfos.delete(key);
         this.localDraftOwner.delete(key);
       }
+    }
+    for (const key of Array.from(this.pendingDraftRequesters.keys())) {
+      if (key.startsWith(prefix)) this.pendingDraftRequesters.delete(key);
+    }
+    for (const key of Array.from(this.pendingHandoffDelivery.keys())) {
+      if (key.startsWith(prefix)) this.pendingHandoffDelivery.delete(key);
+    }
+    for (const key of Array.from(this.draftWatchers.keys())) {
+      if (key.startsWith(prefix)) this.draftWatchers.delete(key);
     }
   }
 
@@ -625,7 +1003,7 @@ export class SharedHub {
     if (!this.ws || !this.hello) return;
     let anyActive = false;
     for (const p of this.ports.values()) {
-      if (p.active) {
+      if (p.opened && p.active) {
         anyActive = true;
         break;
       }
@@ -667,7 +1045,7 @@ export class SharedHub {
       }
       this.pendingWire.set(wireId, req);
     }
-    this.ws.send(JSON.stringify({ v: VERSION, id: wireId, ...msg }));
+    this.ws.send(JSON.stringify({ ...msg, v: VERSION, id: wireId }));
   }
 
   private sendMsgToPort(portId: string, msg: ServerMsg): void {

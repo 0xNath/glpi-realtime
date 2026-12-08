@@ -258,3 +258,39 @@ test("saved scroll position is ignored when stale or on a different path", async
   await scanned(other.list);
   assert.deepEqual(otherScrolls, []);
 });
+
+test("stale grant() response after page navigation does not overwrite watch() for newer rows", async () => {
+  const { document } = page(`<!doctype html><html lang="en"><head></head><body><table class="search-results"><tbody>
+    <tr><td><input type="checkbox" class="massive_action_checkbox" name="item[Ticket][1]"></td><td data-searchopt-content-id="1"><a href="/front/ticket.form.php?id=1">T1</a></td></tr>
+  </tbody></table></body></html>`);
+  const watched: string[][] = [];
+  let resolveFirst!: (rooms: string[]) => void;
+  let grantCalls = 0;
+  const list = new ListPresence(
+    document,
+    { user: { id: 1 }, watch: (r) => watched.push(r), on: () => () => {} },
+    async (items) => {
+      grantCalls++;
+      if (grantCalls === 1) {
+        return await new Promise<string[]>((r) => {
+          resolveFirst = r;
+        });
+      }
+      return items;
+    },
+    "en",
+    () => {},
+  );
+
+  // Trigger first follow (Ticket:1), which stalls in grant().
+  const firstDone = (list as unknown as { follow(): Promise<void> }).follow();
+  // User paginates to Ticket:2 before Ticket:1's grant resolves.
+  document.querySelector("tbody")!.innerHTML = `<tr><td><input type="checkbox" class="massive_action_checkbox" name="item[Ticket][2]"></td><td data-searchopt-content-id="1"><a href="/front/ticket.form.php?id=2">T2</a></td></tr>`;
+  await (list as unknown as { follow(): Promise<void> }).follow();
+  assert.deepEqual(watched, [["Ticket:2"]], "second page watched");
+
+  // Now first page's stale grant resolves -> MUST be ignored!
+  resolveFirst(["Ticket:1"]);
+  await firstDone;
+  assert.deepEqual(watched, [["Ticket:2"]], "stale grant did not overwrite watch() with Ticket:1");
+});

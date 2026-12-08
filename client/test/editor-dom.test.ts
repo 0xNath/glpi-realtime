@@ -257,3 +257,41 @@ test("fields lock holder is reflected on the presence bar avatar", (t) => {
   assert.equal(bobAvatar.classList.contains("is-editing"), false);
   assert.equal(bobAvatar.querySelector(".glpi-rt-avatar-badge"), null);
 });
+
+test("unrelated forbidden errors do not poison editor.state.forbidden, and subscribed resets it", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { document } = page(`<!doctype html><html lang="en"><head></head><body><div id="tab">
+    <form id="itil-form"><input name="name" value="Printer"></form>
+    <button form="itil-form" name="update" type="submit">Save</button></div></body></html>`);
+  let nextId = 10;
+  const sent: number[] = [];
+  const handlers = new Map<string, ((m: any) => void)[]>();
+  const client: EditorClient = {
+    conn: ME.conn,
+    user: { id: ME.id },
+    lockTtl: 30,
+    lock: () => {
+      const id = nextId++;
+      sent.push(id);
+      return id;
+    },
+    unlock: () => {},
+    lockOf: () => null,
+    on: (type, h) => (handlers.set(type, [...(handlers.get(type) ?? []), h]), () => {}),
+  };
+  const emit = (type: string, m: any) => (handlers.get(type) ?? []).forEach((h) => h(m));
+  const editor = new FieldsEditor(document, client, ROOM, "en");
+
+  // Error carrying another module's id (e.g., solution lock id=999) must NOT poison fields editor.
+  emit("error", { id: 999, code: "forbidden", message: "cannot edit this item" });
+  assert.equal(editor.state.forbidden, false, "foreign error id ignored");
+
+  // Trigger a fields lock -> server refuses THAT exact id -> forbidden becomes true.
+  document.querySelector("input[name=name]")!.dispatchEvent(event("focusin", {}, { bubbles: true, cancelable: true }));
+  emit("error", { id: sent[0], code: "forbidden", message: "cannot edit this item" });
+  assert.equal(editor.state.forbidden, true, "matching lock error sets forbidden");
+
+  // Re-subscribing after rights are restored clears forbidden so edits request locks again.
+  emit("subscribed", { room: ROOM });
+  assert.equal(editor.state.forbidden, false, "subscribed resets forbidden");
+});
