@@ -127,11 +127,8 @@ final class InboxBuffer
             }
         }
         // Drop remaining keys from the end until the payload fits.
-        while ($detail !== []) {
+        while (count($detail) > 1) {
             array_pop($detail);
-            if ($detail === []) {
-                return '';
-            }
             $encoded = json_encode($detail, $flags);
             if (is_string($encoded) && mb_strlen($encoded, 'UTF-8') <= self::MAX_DETAIL_CHARS) {
                 return $encoded;
