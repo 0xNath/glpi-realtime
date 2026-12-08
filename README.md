@@ -169,3 +169,23 @@ RHEL (.deb, .rpm), a container setup, and how to upgrade.
 - [End-to-end tests](e2e/README.md): Playwright test suite in real Chromium against a disposable containerized GLPI (11/12/nightly), upgrade checks, and PHP coverage
 - [Maintainers](docs/maintainers.md): release process, `.deb`/`.rpm` packaging (`nfpm`), CI schedule (fuzzing, soak tests, GLPI nightly), and Weblate setup
 - [AI agent guidelines](AGENTS.md) & [CLAUDE.md](CLAUDE.md): project rules, verification workflow, autonomy bounds, and pitfalls for coding agents
+
+## Credits & Inspirations
+
+Several user-facing features of **glpi-realtime** draw inspiration from existing plugins in
+the GLPI ecosystem, re-implemented on top of `glpi-realtime`'s WebSocket push architecture:
+
+- **[Notifier+](https://github.com/RicardoBarboza/glpi-plugin-notifier-plus)** by Ricardo
+  Barboza (Omium Tecnologias & Negócios) — itself an enhanced fork of
+  **[Notifier](https://github.com/dvbnl/glpi-plugin-notifier)** by DVBNL (with contributions
+  from [dinoue/glpi-plugin-notifier](https://github.com/dinoue/glpi-plugin-notifier)):
+  inspired the notification bell's feature set, recipient routing rules (actors, recursive
+  groups, entity technicians for unassigned items, and the *Others* queue gated by `STEAL`),
+  categorized queues (*All*, *New*, *Mine*, *Team*, *Others*, *Resolved*, *Closed* / *Ended*),
+  event-grouping styles (*Priority*, *Combined*, *Multiple*), per-queue sound and user
+  preferences, and the full notifications history page with 1-click *Assume*.
+- **[Unread messages](https://glpi-plugins.readthedocs.io/en/latest/unread/index.html)**
+  (GLPI Network plugin by Teclib'): inspired — strictly from its public documentation, with
+  no code reused — the timeline *"New since your last visit"* unread separator and per-entry
+  markers, unread row highlighting in search lists, and the per-entity *Shared reading* mode
+  (**Administration > Entities > Realtime**, with inheritance and optional per-user opt-in).
