@@ -45,10 +45,32 @@ See [docs/features.md](docs/features.md) for the complete feature list and the
 [feature matrix](docs/configuration.md#feature-matrix) by role and item type. GLPI works
 unchanged when the server, Valkey or the plugin is missing.
 
-| | |
+## Feature showcase
+
+| Live presence & user cards | Notification bell & queues |
 |---|---|
-| ![Who else is on the ticket, with GLPI's user card](docs/img/presence.png) | ![The bell: queues, read and unread, assume, a ticket due soon](docs/img/bell.png) |
-| ![One editor of the fields at a time](docs/img/fields-lock.png) | ![Following a colleague's draft live](docs/img/draft.png) |
+| ![Ticket presence bar showing active and idle rings, live status dot, and GLPI user info card on hover](docs/img/presence.png)<br>*Active (green) and idle (grey) presence rings, live connection status, and GLPI's user card on hover.* | ![Notification bell panel with queue tabs, quick search bar, mention, SLA alert, folded events, and Assume](docs/img/bell.png)<br>*Filter queues (All, New, Mine, Team, Observed, Requested…), `@mentions`, high-priority SLA alerts, folded events, Assume, and quick search.* |
+
+| Shared live drafts with pasted images | Live timeline, unread divider & jump pill |
+|---|---|
+| ![Sandboxed live draft preview displaying text, a pasted diagnostic image, and Leave and Request hand controls](docs/img/draft.png)<br>*Follow a colleague's draft live in a sandboxed frame—including pasted images—with Leave and Request hand controls.* | ![Live ticket timeline showing New since your last visit divider, unread accent bar, and floating New entry jump pill](docs/img/timeline-live.png)<br>*New entries merge without reloading, with a New since your last visit divider, unread highlight, and floating New entry jump pill.* |
+
+| Exclusive fields lock & takeover | Full notifications history (GLPI dark theme) |
+|---|---|
+| ![Ticket fields panel locked by another technician with Take over button and disabled Save button](docs/img/fields-lock.png)<br>*One editor of the fields at a time, with read-only locking and Take over when the holder becomes idle.* | ![Full notifications history table rendered in GLPI Dark Auror theme with search, multi-filters, batch Mark selected read, and Assume](docs/img/notifications-dark.png)<br>*Filterable full history page with status, period, priority, and entity filters, batch actions, and GLPI dark theme support.* |
+
+<details>
+<summary>More views: search list presence, live list updates, assets &amp; diagnostics</summary>
+
+| Ticket list presence & composing badges | Live list change banner |
+|---|---|
+| ![GLPI ticket search list showing per-row presence avatars with composing pencil badge, idle ring, and unread dots](docs/img/list.png)<br>*Compact per-row avatars with composing mini-badges, active/idle rings, and unread row indicators.* | ![GLPI computer search list showing Items changed in this list banner with Refresh button and highlighted modified row](docs/img/list-changed.png)<br>*Rows edited by colleagues are highlighted live with a scroll-preserving Refresh banner.* |
+
+| Assets presence & form lock | Built-in diagnostics, modular toggles & group rollout |
+|---|---|
+| ![GLPI Computer form showing presence avatar with lock badge and exclusive fields lock banner](docs/img/asset.png)<br>*Live presence with lock mini-badges and single-editor protection on Computers and other enabled GLPI assets.* | ![Setup > Plugins > Realtime page showing all green health checks, Copy diagnostics, five feature toggles, and Allowed groups](docs/img/checks.png)<br>*End-to-end health checks, Copy diagnostics, five independent feature toggles, and `allowed_groups` pilot filtering in **Setup > Plugins > Realtime**.* |
+
+</details>
 
 ## How it works
 
