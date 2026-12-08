@@ -349,7 +349,7 @@ final class SessionToken
         $pipe = $r->multi(Redis::PIPELINE);
         $validRooms = [];
         foreach ($rooms as $room) {
-            if (!is_string($room) || $room === '') {
+            if ($room === '') {
                 continue;
             }
             $validRooms[] = $room;
