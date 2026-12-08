@@ -48,10 +48,20 @@ Settings::reset();
 
 // Invalid inputs fail open with 0.
 ok(Api::notify('Ticket;DROP', 42, 'custom_event', [7]) === 0, 'invalid itemtype rejected');
+ok(Api::notify('2BadLeadingDigit', 42, 'custom_event', [7]) === 0, 'itemtype starting with digit rejected');
+ok(Api::notify('Foo\\\\Bar', 42, 'custom_event', [7]) === 0, 'double backslash itemtype rejected');
+ok(Api::notify('Foo\\2Bar', 42, 'custom_event', [7]) === 0, 'namespace segment starting with digit rejected');
+ok(Api::notify('Foo\\', 42, 'custom_event', [7]) === 0, 'trailing backslash itemtype rejected');
+ok(Api::notify(str_repeat('A', 65), 42, 'custom_event', [7]) === 0, 'itemtype longer than 64 chars rejected');
 ok(Api::notify('Ticket', 0, 'custom_event', [7]) === 0, 'non-positive item id rejected');
 ok(Api::notify('Ticket', 42, 'BAD EVENT!', [7]) === 0, 'invalid event slug rejected');
 ok(Api::notify('Ticket', 42, str_repeat('a', 33), [7]) === 0, 'event slug longer than VARCHAR(32) rejected');
 ok(Api::notify('Ticket', 42, 'custom_event', [0, -5]) === 0, 'non-positive recipients ignored');
+
+// Namespaced custom assets and plugin classes containing digits are accepted.
+ok(Api::notify('Glpi\\CustomAsset\\Server2Asset', 42, 'custom_event', [7]) === 1, 'custom asset itemtype with digits accepted');
+ok(Api::notify('PluginOcs2Item', 42, 'custom_event', [7]) === 1, 'plugin itemtype with digits accepted');
+Inbox::reset();
 
 // Valid custom notification buffers rows and fits detail JSON inside VARCHAR(255).
 Session::$uid = 1;

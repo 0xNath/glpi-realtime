@@ -66,15 +66,19 @@ final class Grants
         // Re-sync session facts after GLPI 12's SessionVariables middleware has populated
         // $_SESSION['glpigroups'] / active entity / interface (InitializePlugins runs earlier).
         // Uses syncFacts() (never issues a new cookie after HTML headers were already sent).
-        if (is_numeric($uid) && (int) $uid > 0) {
-            SessionToken::syncFacts((int) $uid);
-        }
-        if (self::write($item)) {
-            // Rooms the client should join on this page.
-            echo sprintf(
-                '<span hidden data-glpi-realtime-room="%s"></span>',
-                htmlescape(self::room($item))
-            );
+        try {
+            if (is_numeric($uid) && (int) $uid > 0) {
+                SessionToken::syncFacts((int) $uid);
+            }
+            if (self::write($item)) {
+                // Rooms the client should join on this page.
+                echo sprintf(
+                    '<span hidden data-glpi-realtime-room="%s"></span>',
+                    htmlescape(self::room($item))
+                );
+            }
+        } catch (\Throwable $e) {
+            \Toolbox::logInFile('realtime', 'room grant skipped: ' . $e->getMessage() . "\n");
         }
     }
 

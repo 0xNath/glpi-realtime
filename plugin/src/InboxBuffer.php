@@ -29,6 +29,13 @@ final class InboxBuffer
     private static array $cleanups = [];
     /** Users whose inbox changed without a new notification (read state): uid => true. */
     private static array $syncs = [];
+    /**
+     * Positive author IDs skipped by add()/broadcast(): they are not notified of their own
+     * action, but their cached inbox may still show the old status/title/queue of the item.
+     *
+     * @var array<int, true>
+     */
+    private static array $touchedAuthors = [];
     /** When true, `flush()` calls `InboxCache::invalidateAll()` (e.g. entity transfer). */
     private static bool $invalidateAll = false;
 
@@ -38,7 +45,12 @@ final class InboxBuffer
      */
     public static function add(int $uid, string $type, int $id, string $event, string $channel, array $detail, array $f, bool $system = false): void
     {
-        if ($uid <= 0 || $id <= 0 || (!$system && $uid === self::author($f))) {
+        if ($uid <= 0 || $id <= 0) {
+            return;
+        }
+        if (!$system && $uid === self::author($f)) {
+            self::$touchedAuthors[$uid] = true;
+            Events::ensureFlush();
             return; // nobody is told about what they did themselves (GLPI's own alerts have no author)
         }
         $key = "$uid|$type|$id|$event";
@@ -141,6 +153,10 @@ final class InboxBuffer
     public static function broadcast(string $type, int $id, string $event, array $uids, array $f): void
     {
         $author = self::author($f);
+        if ($author > 0 && in_array($author, $uids, true)) {
+            self::$touchedAuthors[$author] = true;
+            Events::ensureFlush();
+        }
         $uids = array_values(array_filter($uids, static fn(int $u) => $u > 0 && $u !== $author));
         if ($uids !== []) {
             self::$broadcasts["$type:$id:$event"] = ["$type:$id", $event, $uids];
@@ -160,7 +176,11 @@ final class InboxBuffer
             self::$cleanups[$item] = null; // everyone, whatever came before or after
             return;
         }
-        self::$cleanups[$item] = array_merge(self::$cleanups[$item] ?? [], $uids);
+        $uids = array_values(array_filter(array_map('intval', $uids), static fn(int $u) => $u > 0));
+        if ($uids === []) {
+            return;
+        }
+        self::$cleanups[$item] = array_values(array_unique(array_merge(self::$cleanups[$item] ?? [], $uids)));
     }
 
     private static function author(array $f = []): int
@@ -253,8 +273,9 @@ final class InboxBuffer
         [$rows, $broadcasts] = self::withAccess($rows, $broadcasts);
         $cleanups = self::$cleanups;
         $syncs = self::$syncs;
+        $touchedAuthors = self::$touchedAuthors;
         $invalidateAll = self::$invalidateAll;
-        self::$rows = self::$broadcasts = self::$cleanups = self::$syncs = [];
+        self::$rows = self::$broadcasts = self::$cleanups = self::$syncs = self::$touchedAuthors = [];
         self::$invalidateAll = false;
 
         $insert ??= self::$writer ?? [InboxStore::class, 'write'];
@@ -295,14 +316,16 @@ final class InboxBuffer
         }
         if ($globalCleanup) {
             InboxCache::invalidateAll();
-        } elseif ($pushes !== []) {
-            $affected = [];
+        } else {
+            $affected = array_keys($touchedAuthors);
             foreach ($pushes as [, , $uids]) {
                 foreach ($uids as $u) {
                     $affected[] = (int) $u;
                 }
             }
-            InboxCache::invalidateUsers($affected);
+            if ($affected !== []) {
+                InboxCache::invalidateUsers($affected);
+            }
         }
         return $pushes;
     }
@@ -339,7 +362,7 @@ final class InboxBuffer
     /** @internal tests */
     public static function reset(): void
     {
-        self::$rows = self::$broadcasts = self::$cleanups = self::$syncs = [];
+        self::$rows = self::$broadcasts = self::$cleanups = self::$syncs = self::$touchedAuthors = [];
         self::$invalidateAll = false;
     }
 }

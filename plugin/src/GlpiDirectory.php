@@ -30,35 +30,214 @@ final class GlpiDirectory implements Directory
 
     public function actors(string $itemtype, int $id): array
     {
+        return $id > 0 ? ($this->actorsBatch($itemtype, [$id])[$id] ?? []) : [];
+    }
+
+    public function actorsBatch(string $itemtype, array $ids): array
+    {
         global $DB;
-        if (!isset(self::LINKS[$itemtype]) || $id <= 0) {
+        if (!isset(self::LINKS[$itemtype])) {
+            return [];
+        }
+        $ids = array_values(array_unique(array_filter($ids, static fn(int $id) => $id > 0)));
+        if ($ids === []) {
             return [];
         }
         [$userLink, $groupLink, $fk] = self::LINKS[$itemtype];
+        /** @var array<int, array<int, array{channel: 'direct'|'group', types: list<int>}>> $out */
         $out = [];
-        foreach ($DB->request(['SELECT' => ['users_id', 'type'], 'FROM' => $userLink::getTable(), 'WHERE' => [$fk => $id]]) as $row) {
-            $uid = (int) $row['users_id'];
-            if ($uid > 0) {
-                $out[$uid]['channel'] = 'direct';
-                $out[$uid]['types'][] = (int) $row['type'];
-            }
-        }
-        $groupsByType = [];
-        foreach ($DB->request(['SELECT' => ['groups_id', 'type'], 'FROM' => $groupLink::getTable(), 'WHERE' => [$fk => $id]]) as $row) {
-            $groupsByType[(int) $row['type']][] = (int) $row['groups_id'];
-        }
-        foreach ($groupsByType as $type => $groups) {
-            foreach ($this->members($groups) as $uid) {
-                if (($out[$uid]['channel'] ?? null) !== 'direct') {
-                    $out[$uid]['channel'] = 'group';
+        /** @var array<int, list<int>> $membersCache */
+        $membersCache = [];
+        foreach (array_chunk($ids, 200) as $chunk) {
+            foreach ($DB->request(['SELECT' => [$fk, 'users_id', 'type'], 'FROM' => $userLink::getTable(), 'WHERE' => [$fk => $chunk]]) as $row) {
+                $itemId = (int) $row[$fk];
+                $uid = (int) $row['users_id'];
+                if ($itemId > 0 && $uid > 0) {
+                    if (!isset($out[$itemId][$uid])) {
+                        $out[$itemId][$uid] = ['channel' => 'direct', 'types' => []];
+                    } else {
+                        $out[$itemId][$uid]['channel'] = 'direct';
+                    }
+                    $out[$itemId][$uid]['types'][] = (int) $row['type'];
                 }
-                $out[$uid]['types'][] = $type;
+            }
+            /** @var array<int, array<int, list<int>>> $groupsByItemType */
+            $groupsByItemType = [];
+            /** @var array<int, int> $missingGroupIds */
+            $missingGroupIds = [];
+            foreach ($DB->request(['SELECT' => [$fk, 'groups_id', 'type'], 'FROM' => $groupLink::getTable(), 'WHERE' => [$fk => $chunk]]) as $row) {
+                $itemId = (int) $row[$fk];
+                $gid = (int) $row['groups_id'];
+                $type = (int) $row['type'];
+                if ($itemId > 0 && $gid > 0) {
+                    $groupsByItemType[$itemId][$type][] = $gid;
+                    if (!array_key_exists($gid, $membersCache)) {
+                        $missingGroupIds[$gid] = $gid;
+                    }
+                }
+            }
+            if ($missingGroupIds !== []) {
+                $fetched = $this->membersByGroup(array_values($missingGroupIds));
+                foreach ($missingGroupIds as $gid) {
+                    $membersCache[$gid] = $fetched[$gid] ?? [];
+                }
+            }
+            foreach ($groupsByItemType as $itemId => $byType) {
+                foreach ($byType as $type => $groups) {
+                    foreach ($groups as $gid) {
+                        foreach ($membersCache[$gid] ?? [] as $uid) {
+                            if (!isset($out[$itemId][$uid])) {
+                                $out[$itemId][$uid] = ['channel' => 'group', 'types' => []];
+                            }
+                            $out[$itemId][$uid]['types'][] = $type;
+                        }
+                    }
+                }
             }
         }
-        foreach ($out as &$a) {
-            $a['types'] = array_values(array_unique($a['types']));
+        foreach ($out as &$actors) {
+            foreach ($actors as &$a) {
+                $a['types'] = array_values(array_unique($a['types']));
+            }
+            unset($a);
         }
+        unset($actors);
         return $out;
+    }
+
+    /**
+     * Active members per requested group ID (subgroups included when recursive_membership=1),
+     * fetched in batched queries without cross-group LIMIT starvation.
+     *
+     * @param list<int> $groups
+     * @return array<int, list<int>>
+     */
+    private function membersByGroup(array $groups): array
+    {
+        global $DB;
+        $groups = array_values(array_unique(array_filter($groups, static fn(int $g) => $g > 0)));
+        if ($groups === []) {
+            return [];
+        }
+        /** @var array<int, list<int>> $byGroup */
+        $byGroup = [];
+        foreach (array_chunk($groups, 200) as $chunk) {
+            /** @var array<int, array<int, int>> $parentsByExpanded */
+            $parentsByExpanded = [];
+            /** @var array<int, int> $allExpanded */
+            $allExpanded = [];
+            foreach ($chunk as $gid) {
+                $parentsByExpanded[$gid][$gid] = $gid;
+                $allExpanded[$gid] = $gid;
+            }
+            foreach ($DB->request(['SELECT' => ['id', 'recursive_membership'], 'FROM' => 'glpi_groups', 'WHERE' => ['id' => $chunk]]) as $row) {
+                if (!empty($row['recursive_membership'])) {
+                    $gid = (int) $row['id'];
+                    foreach (array_keys(getSonsOf('glpi_groups', $gid)) as $son) {
+                        $sonId = (int) $son;
+                        if ($sonId > 0) {
+                            $parentsByExpanded[$sonId][$gid] = $gid;
+                            $allExpanded[$sonId] = $sonId;
+                        }
+                    }
+                }
+            }
+            /** @var array<int, array<int, true>> $seen */
+            $seen = [];
+            $record = static function (iterable $rows) use (&$seen, &$byGroup, $parentsByExpanded): void {
+                foreach ($rows as $row) {
+                    $subGid = (int) $row['groups_id'];
+                    $uid = (int) $row['users_id'];
+                    if ($uid <= 0) {
+                        continue;
+                    }
+                    foreach ($parentsByExpanded[$subGid] ?? [] as $parentGid) {
+                        if (!isset($seen[$parentGid][$uid]) && count($seen[$parentGid] ?? []) < self::MAX) {
+                            $seen[$parentGid][$uid] = true;
+                            $byGroup[$parentGid][] = $uid;
+                        }
+                    }
+                }
+            };
+
+            $expandedList = array_values($allExpanded);
+            if (count($expandedList) === 1) {
+                $record($DB->request([
+                    'SELECT'     => ['gu.groups_id', 'gu.users_id'],
+                    'DISTINCT'   => true,
+                    'FROM'       => 'glpi_groups_users AS gu',
+                    'INNER JOIN' => ['glpi_users AS u' => ['ON' => ['u' => 'id', 'gu' => 'users_id']]],
+                    'WHERE'      => ['gu.groups_id' => $expandedList, 'u.is_active' => 1, 'u.is_deleted' => 0],
+                    'LIMIT'      => self::MAX,
+                ]));
+                continue;
+            }
+
+            // Count rows per expanded group (index-only) so oversized groups (> MAX) are
+            // queried individually with LIMIT MAX and can never starve smaller groups in the batch.
+            /** @var array<int, int> $counts */
+            $counts = [];
+            foreach (array_chunk($expandedList, 500) as $expChunk) {
+                foreach ($DB->request([
+                    'SELECT'  => ['groups_id'],
+                    'COUNT'   => 'cpt',
+                    'FROM'    => 'glpi_groups_users',
+                    'WHERE'   => ['groups_id' => $expChunk],
+                    'GROUPBY' => ['groups_id'],
+                ]) as $row) {
+                    $counts[(int) $row['groups_id']] = (int) $row['cpt'];
+                }
+            }
+
+            /** @var list<int> $oversized */
+            $oversized = [];
+            /** @var list<list<int>> $packedBatches */
+            $packedBatches = [];
+            /** @var list<int> $curBatch */
+            $curBatch = [];
+            $curRows = 0;
+            foreach ($expandedList as $gid) {
+                $cpt = $counts[$gid] ?? 0;
+                if ($cpt <= 0) {
+                    continue;
+                }
+                if ($cpt > self::MAX) {
+                    $oversized[] = $gid;
+                    continue;
+                }
+                if ($curBatch !== [] && ($curRows + $cpt > 10000 || count($curBatch) >= 500)) {
+                    $packedBatches[] = $curBatch;
+                    $curBatch = [];
+                    $curRows = 0;
+                }
+                $curBatch[] = $gid;
+                $curRows += $cpt;
+            }
+            if ($curBatch !== []) {
+                $packedBatches[] = $curBatch;
+            }
+
+            foreach ($oversized as $gid) {
+                $record($DB->request([
+                    'SELECT'     => ['gu.groups_id', 'gu.users_id'],
+                    'DISTINCT'   => true,
+                    'FROM'       => 'glpi_groups_users AS gu',
+                    'INNER JOIN' => ['glpi_users AS u' => ['ON' => ['u' => 'id', 'gu' => 'users_id']]],
+                    'WHERE'      => ['gu.groups_id' => $gid, 'u.is_active' => 1, 'u.is_deleted' => 0],
+                    'LIMIT'      => self::MAX,
+                ]));
+            }
+            foreach ($packedBatches as $batch) {
+                $record($DB->request([
+                    'SELECT'     => ['gu.groups_id', 'gu.users_id'],
+                    'DISTINCT'   => true,
+                    'FROM'       => 'glpi_groups_users AS gu',
+                    'INNER JOIN' => ['glpi_users AS u' => ['ON' => ['u' => 'id', 'gu' => 'users_id']]],
+                    'WHERE'      => ['gu.groups_id' => $batch, 'u.is_active' => 1, 'u.is_deleted' => 0],
+                ]));
+            }
+        }
+        return $byGroup;
     }
 
     public function hasAssignee(string $itemtype, int $id): bool
@@ -247,13 +426,21 @@ final class GlpiDirectory implements Directory
     {
         global $DB;
         $out = [];
+        /** @var list<int> $groupIds */
+        $groupIds = [];
         foreach ($DB->request(['SELECT' => ['itemtype', 'items_id'], 'FROM' => 'glpi_projecttaskteams', 'WHERE' => ['projecttasks_id' => $projecttasks_id]]) as $row) {
             if ($row['itemtype'] === 'User') {
                 $out[(int) $row['items_id']] = 'direct';
             } elseif ($row['itemtype'] === 'Group') {
-                foreach ($this->groupMembers((int) $row['items_id']) as $uid) {
-                    $out[$uid] ??= 'group';
+                $gid = (int) $row['items_id'];
+                if ($gid > 0) {
+                    $groupIds[] = $gid;
                 }
+            }
+        }
+        if ($groupIds !== []) {
+            foreach ($this->members($groupIds) as $uid) {
+                $out[$uid] ??= 'group';
             }
         }
         unset($out[0]);

@@ -35,6 +35,8 @@ final class SharedRead
 
     /** @var array<int, int> */
     private static array $cache = [];
+    /** @var array<int, list<int>> Per-request memoized technicians with plugin access per entity */
+    private static array $techniciansCache = [];
 
     /**
      * The mode of an entity: its own value, else its parent's, up to the root (whose
@@ -108,14 +110,14 @@ final class SharedRead
      * @param list<string> $events
      * @return list<int>
      */
-    public static function propagate(int $uid, string $type, int $id, array $events, bool $offered = false): array
+    public static function propagate(int $uid, string $type, int $id, array $events, bool $offered = false, bool $deferCache = false): array
     {
         global $DB;
         $events = array_values(array_diff($events, self::PERSONAL_EVENTS));
         if (!in_array($type, self::ITEMTYPES, true) || ($events === [] && !$offered) || Session::getCurrentInterface() !== 'central') {
             return [];
         }
-        $dir = new GlpiDirectory();
+        $dir = Inbox::dir();
         $entity = $dir->entityOf($type, $id);
         if ($entity < 0) {
             return [];
@@ -124,7 +126,8 @@ final class SharedRead
         if ($mode === self::PERSONAL || ($mode !== self::SHARED && !self::shared($mode, (bool) InboxPreferences::get($uid)['shared_read']))) {
             return [];
         }
-        $candidates = array_values(array_filter($dir->technicians($entity), static fn(int $v) => $v !== $uid));
+        $techs = self::$techniciansCache[$entity] ??= $dir->withAccess($dir->technicians($entity));
+        $candidates = array_values(array_filter($techs, static fn(int $v) => $v !== $uid));
         if ($mode === self::SHARED) {
             $team = $candidates;
         } else {
@@ -159,19 +162,39 @@ final class SharedRead
             foreach ($DB->request(['SELECT' => ['users_id'], 'FROM' => Inbox::TABLE, 'WHERE' => ['itemtype' => 'Ticket', 'items_id' => $id, 'users_id' => $team]]) as $row) {
                 $seen[(int) $row['users_id']] = true;
             }
+            $toInsert = [];
             foreach ($team as $v) {
                 if (!isset($seen[$v])) {
-                    $DB->insert(Inbox::TABLE, [
-                        'users_id' => $v, 'actor_users_id' => 0, 'itemtype' => 'Ticket', 'items_id' => $id,
-                        'event' => Inbox::CREATED, 'channel' => 'seen', 'detail' => '', 'is_read' => 1,
-                        'date_creation' => $now, 'date_mod' => $now,
-                    ]);
+                    $seen[$v] = true;
+                    $toInsert[] = $v;
                     $told[] = $v;
+                }
+            }
+            if ($toInsert !== []) {
+                $table = $DB::quoteName(Inbox::TABLE);
+                $created = $DB->escape(Inbox::CREATED);
+                $escapedNow = $DB->escape($now);
+                foreach (array_chunk($toInsert, 200) as $chunk) {
+                    $values = [];
+                    foreach ($chunk as $v) {
+                        $values[] = sprintf(
+                            "(%d, 0, 'Ticket', %d, '%s', 'seen', '', 1, '%s', '%s')",
+                            (int) $v,
+                            $id,
+                            $created,
+                            $escapedNow,
+                            $escapedNow,
+                        );
+                    }
+                    $DB->doQuery(
+                        "INSERT INTO $table (`users_id`, `actor_users_id`, `itemtype`, `items_id`, `event`, `channel`, `detail`, `is_read`, `date_creation`, `date_mod`) VALUES "
+                        . implode(', ', $values)
+                    );
                 }
             }
         }
         $told = array_values(array_unique($told));
-        if ($told !== []) {
+        if ($told !== [] && !$deferCache) {
             InboxCache::invalidateUsers($told);
         }
         foreach ($told as $v) {
@@ -184,5 +207,6 @@ final class SharedRead
     public static function reset(): void
     {
         self::$cache = [];
+        self::$techniciansCache = [];
     }
 }

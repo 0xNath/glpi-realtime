@@ -25,6 +25,7 @@ sleep 0.3
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/events_test.php" "$PORT"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/inbox_test.php"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/inbox_cache_test.php" "$PORT"
+"$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/batch_sql_test.php" "$PORT"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/grants_batch_test.php"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/solution_test.php"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/guard_test.php"

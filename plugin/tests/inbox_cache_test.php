@@ -139,6 +139,22 @@ InboxBuffer::cleanup('Ticket:5', null);
 InboxBuffer::flush();
 check(InboxCache::get(7, $ctxBase) === null && InboxCache::get(8, $ctxBase) === null, 'global cleanup invalidates all user caches');
 
+// 6b. Author skipped by InboxBuffer::add() / broadcast() still gets their own InboxCache invalidated on flush.
+Session::$uid = 7;
+InboxCache::set(7, $ctxBase, $payload);
+InboxCache::set(8, $ctxBase, $payload);
+InboxBuffer::add(7, 'Ticket', 5, 'status_changed', 'direct', ['status' => 5], []);
+InboxBuffer::flush();
+check(InboxCache::get(7, $ctxBase) === null, 'author skipped by InboxBuffer::add still has InboxCache invalidated on flush');
+check(InboxCache::get(8, $ctxBase) === $payload, 'unrelated user stays cached when only author acted');
+
+InboxCache::set(7, $ctxBase, $payload);
+InboxCache::set(8, $ctxBase, $payload);
+InboxBuffer::broadcast('Ticket', 6, 'created', [7], []);
+InboxBuffer::flush();
+check(InboxCache::get(7, $ctxBase) === null, 'author skipped by InboxBuffer::broadcast still has InboxCache invalidated on flush');
+check(InboxCache::get(8, $ctxBase) === $payload, 'unrelated user stays cached after solo broadcast');
+
 // 7. Fail-open when Valkey is down.
 $saved = Valkey::$override;
 Valkey::$override = null;

@@ -23,6 +23,14 @@ interface Directory
      */
     public function actors(string $itemtype, int $id): array;
 
+    /**
+     * Batched `actors()` lookup for multiple items of the same ITIL type.
+     *
+     * @param list<int> $ids
+     * @return array<int, array<int, array{channel: 'direct'|'group', types: list<int>}>> item id => actors
+     */
+    public function actorsBatch(string $itemtype, array $ids): array;
+
     /** Whether a user or a group is assigned (CommonITILActor::ASSIGN). */
     public function hasAssignee(string $itemtype, int $id): bool;
 

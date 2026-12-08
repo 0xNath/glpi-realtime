@@ -248,6 +248,20 @@ abstract class CommonDBTM
     {
         return $this->readable;
     }
+
+    public static function getTable($classname = null): string
+    {
+        $cls = $classname ?? static::class;
+        return match ($cls) {
+            'Ticket_User'   => 'glpi_tickets_users',
+            'Group_Ticket'  => 'glpi_groups_tickets',
+            'Change_User'   => 'glpi_changes_users',
+            'Change_Group'  => 'glpi_changes_groups',
+            'Problem_User'  => 'glpi_problems_users',
+            'Group_Problem' => 'glpi_groups_problems',
+            default         => 'glpi_' . strtolower($cls) . 's',
+        };
+    }
 }
 
 abstract class CommonITILObject extends CommonDBTM
@@ -279,6 +293,30 @@ abstract class CommonITILObject extends CommonDBTM
     {
         return false;
     }
+
+    /** @return list<int> */
+    public static function getSolvedStatusArray(): array
+    {
+        return [self::SOLVED];
+    }
+
+    /** @return list<int> */
+    public static function getClosedStatusArray(): array
+    {
+        return [self::CLOSED];
+    }
+
+    /** @var array<string, array<int, int>> class => id => status */
+    public static array $statuses = [];
+
+    public function getFromDB($id): bool
+    {
+        if (isset(self::$statuses[static::class][(int) $id])) {
+            $this->fields = ['id' => (int) $id, 'status' => self::$statuses[static::class][(int) $id]];
+            return true;
+        }
+        return false;
+    }
 }
 
 final class Ticket extends CommonITILObject
@@ -290,6 +328,10 @@ final class Ticket extends CommonITILObject
 
     public function getFromDB($id): bool
     {
+        if (isset(self::$statuses[self::class][(int) $id])) {
+            $this->fields = ['id' => (int) $id, 'status' => self::$statuses[self::class][(int) $id]];
+            return true;
+        }
         if (!isset(self::$actors[$id])) {
             return false;
         }
@@ -432,14 +474,32 @@ final class FakeDirectory implements Directory
     /** @var array<string, int> */
     public array $entities = [];
 
+    public int $actorsCalls = 0;
+    public int $actorsBatchCalls = 0;
+    public int $groupMembersCalls = 0;
+    public int $techniciansCalls = 0;
+
     public function actors(string $itemtype, int $id): array
     {
+        $this->actorsCalls++;
         return $this->actors["$itemtype:$id"] ?? [];
+    }
+
+    public function actorsBatch(string $itemtype, array $ids): array
+    {
+        $this->actorsBatchCalls++;
+        $out = [];
+        foreach ($ids as $id) {
+            if (isset($this->actors["$itemtype:$id"])) {
+                $out[$id] = $this->actors["$itemtype:$id"];
+            }
+        }
+        return $out;
     }
 
     public function hasAssignee(string $itemtype, int $id): bool
     {
-        foreach ($this->actors($itemtype, $id) as $a) {
+        foreach (($this->actors["$itemtype:$id"] ?? []) as $a) {
             if (in_array(CommonITILActor::ASSIGN, $a['types'], true)) {
                 return true;
             }
@@ -449,11 +509,13 @@ final class FakeDirectory implements Directory
 
     public function groupMembers(int $groups_id): array
     {
+        $this->groupMembersCalls++;
         return $this->groups[$groups_id] ?? [];
     }
 
     public function technicians(int $entities_id): array
     {
+        $this->techniciansCalls++;
         return $this->technicians[$entities_id] ?? [];
     }
 

@@ -591,4 +591,8 @@ check(str_contains($inboxAjaxSrc, "Settings::featureEnabled('bell')"), 'ajax/inb
 check(str_contains($prefsAjaxSrc, "Settings::featureEnabled('bell')"), 'ajax/preferences.php enforces feature_bell');
 check(str_contains($notifFrontSrc, "Settings::featureEnabled('bell')"), 'front/notifications.php enforces feature_bell');
 
+// --- Pass 3 PR 2: InboxBuffer::cleanup() ignores empty uid arrays ---
+[, , $emptyCleanups] = request(static fn() => InboxBuffer::cleanup('Ticket:5', []));
+check($emptyCleanups === [], 'InboxBuffer::cleanup with empty uid list is a no-op');
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

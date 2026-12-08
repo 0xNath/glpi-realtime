@@ -102,4 +102,82 @@ $s7->input = ['itemtype' => 'Ticket', 'items_id' => 10];
 SolutionGuard::onPreAdd($s7);
 check($locks === [] && is_array($s7->input), 'exception during existing() releases GET_LOCK immediately');
 
+// --- Real SolutionGuard::existing() against reopened vs solved/waiting items ---
+/** @var list<array{itemtype: string, items_id: int, status: int}> $solutionRows */
+$solutionRows = [];
+function countElementsInTable(string $table, array $criteria): int
+{
+    global $solutionRows;
+    if ($table !== 'glpi_itilsolutions') {
+        return 0;
+    }
+    $count = 0;
+    foreach ($solutionRows as $row) {
+        if ($row['itemtype'] !== ($criteria['itemtype'] ?? '') || $row['items_id'] !== (int) ($criteria['items_id'] ?? 0)) {
+            continue;
+        }
+        if (isset($criteria['status']) && $row['status'] !== (int) $criteria['status']) {
+            continue;
+        }
+        if (isset($criteria['NOT']['status']) && $row['status'] === (int) $criteria['NOT']['status']) {
+            continue;
+        }
+        $count++;
+    }
+    return $count;
+}
+
+SolutionGuard::$counter = null;
+
+// 1. Reopened Ticket with historical ACCEPTED solution: must allow proposing a new solution.
+CommonITILObject::$statuses[Ticket::class][50] = CommonITILObject::ASSIGNED;
+$solutionRows = [['itemtype' => 'Ticket', 'items_id' => 50, 'status' => CommonITILValidation::ACCEPTED]];
+$reopenedTicket = new ITILSolution();
+$reopenedTicket->input = ['itemtype' => 'Ticket', 'items_id' => 50, 'content' => 'second fix'];
+SolutionGuard::onPreAdd($reopenedTicket);
+check(is_array($reopenedTicket->input), 'reopened ticket with historical ACCEPTED solution can be solved again');
+SolutionGuard::releaseAll();
+
+// 2. Reopened Change with historical ACCEPTED solution: must allow proposing a new solution.
+CommonITILObject::$statuses[Change::class][51] = CommonITILObject::ASSIGNED;
+$solutionRows = [['itemtype' => 'Change', 'items_id' => 51, 'status' => CommonITILValidation::ACCEPTED]];
+$reopenedChange = new ITILSolution();
+$reopenedChange->input = ['itemtype' => 'Change', 'items_id' => 51, 'content' => 'new change solution'];
+SolutionGuard::onPreAdd($reopenedChange);
+check(is_array($reopenedChange->input), 'reopened change with historical ACCEPTED solution can be solved again');
+SolutionGuard::releaseAll();
+
+// 3. Open Ticket with a WAITING solution: must still block concurrent/duplicate solutions.
+CommonITILObject::$statuses[Ticket::class][52] = CommonITILObject::ASSIGNED;
+$solutionRows = [['itemtype' => 'Ticket', 'items_id' => 52, 'status' => CommonITILValidation::WAITING]];
+$waitingTicket = new ITILSolution();
+$waitingTicket->input = ['itemtype' => 'Ticket', 'items_id' => 52, 'content' => 'duplicate'];
+SolutionGuard::onPreAdd($waitingTicket);
+check($waitingTicket->input === false && $locks === [], 'open ticket with WAITING solution is still blocked');
+
+// 4. Solved Change with an ACCEPTED solution (concurrent double-submit on Change/Problem or autoclose=0): must block.
+CommonITILObject::$statuses[Change::class][53] = CommonITILObject::SOLVED;
+$solutionRows = [['itemtype' => 'Change', 'items_id' => 53, 'status' => CommonITILValidation::ACCEPTED]];
+$solvedChange = new ITILSolution();
+$solvedChange->input = ['itemtype' => 'Change', 'items_id' => 53, 'content' => 'duplicate change'];
+SolutionGuard::onPreAdd($solvedChange);
+check($solvedChange->input === false && $locks === [], 'solved change with ACCEPTED solution blocks duplicate submission');
+
+// 5. Solved Ticket with only a REFUSED solution: allowed.
+CommonITILObject::$statuses[Ticket::class][54] = CommonITILObject::SOLVED;
+$solutionRows = [['itemtype' => 'Ticket', 'items_id' => 54, 'status' => CommonITILValidation::REFUSED]];
+$refusedOnly = new ITILSolution();
+$refusedOnly->input = ['itemtype' => 'Ticket', 'items_id' => 54, 'content' => 'replacement'];
+SolutionGuard::onPreAdd($refusedOnly);
+check(is_array($refusedOnly->input), 'refused-only historical solution does not block');
+SolutionGuard::releaseAll();
+
+// 6. Closed Ticket (e.g. autoclose_delay=0) with an ACCEPTED solution: must block duplicate submission.
+CommonITILObject::$statuses[Ticket::class][55] = CommonITILObject::CLOSED;
+$solutionRows = [['itemtype' => 'Ticket', 'items_id' => 55, 'status' => CommonITILValidation::ACCEPTED]];
+$closedTicket = new ITILSolution();
+$closedTicket->input = ['itemtype' => 'Ticket', 'items_id' => 55, 'content' => 'duplicate autoclose'];
+SolutionGuard::onPreAdd($closedTicket);
+check($closedTicket->input === false && $locks === [], 'closed ticket with ACCEPTED solution blocks duplicate submission');
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

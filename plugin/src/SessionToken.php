@@ -24,20 +24,27 @@ final class SessionToken
 {
     private const SESSION_KEY = 'plugin_realtime';
 
+    /** @internal tests: allow invoking onPostInit() under PHP CLI */
+    public static bool $allowCli = false;
+
     public static function onPostInit(mixed $unused = null): void
     {
-        if (PHP_SAPI === 'cli' || session_status() !== PHP_SESSION_ACTIVE) {
+        if ((PHP_SAPI === 'cli' && !self::$allowCli) || session_status() !== PHP_SESSION_ACTIVE) {
             return;
         }
-        if (self::isLogoutRequest()) {
-            self::revoke();
-            return;
+        try {
+            if (self::isLogoutRequest()) {
+                self::revoke();
+                return;
+            }
+            $uid = Session::getLoginUserID();
+            if (!is_numeric($uid) || (int) $uid <= 0) {
+                return;
+            }
+            self::ensure((int) $uid);
+        } catch (\Throwable $e) {
+            \Toolbox::logInFile('realtime', 'session token skipped: ' . $e->getMessage() . "\n");
         }
-        $uid = Session::getLoginUserID();
-        if (!is_numeric($uid) || (int) $uid <= 0) {
-            return;
-        }
-        self::ensure((int) $uid);
     }
 
     /**
