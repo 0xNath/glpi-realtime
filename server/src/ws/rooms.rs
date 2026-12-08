@@ -124,19 +124,37 @@ impl Connection {
         let _ = self.refresh_session().await?;
         match self.read_grant(&r).await {
             Ok(Some(g)) => {
+                let mut was_stale = false;
                 let mut presence_update = None;
                 if let Some(j) = self.rooms.get_mut(&r) {
+                    was_stale = j.stale_until.take().is_some();
                     j.grant = g.clone();
-                    j.stale_until = None;
                     presence_update = Some((j.since, j.composing.clone()));
                 }
                 self.app.hub.update_grant(&r, self.reg.id, g.clone());
                 self.app.drafts.refresh_grant(&r, self.reg.id, &g);
+                self.out.send(&ServerMsg::Subscribed { room }, id)?;
                 if let Some((since, composing)) = presence_update {
                     let entry = self.entry(since, composing, Some(drafts::allowed_kinds_mask(&g)));
-                    self.app.presence.update(&r, self.reg.id, entry).await;
+                    if was_stale {
+                        self.app.presence.resume(&r, self.reg.id, entry).await;
+                    } else {
+                        self.app.presence.update(&r, self.reg.id, entry).await;
+                    }
                 }
-                self.out.send(&ServerMsg::Subscribed { room }, id)
+                if was_stale {
+                    for scope in Scope::ALL {
+                        if let Some(msg) = self.app.locks.state(&r, scope).await {
+                            self.out.send(&msg, None)?;
+                        }
+                    }
+                    for (kind, msg) in self.app.drafts.infos(&r).await {
+                        if kind.allows(&g) {
+                            self.out.send(&msg, None)?;
+                        }
+                    }
+                }
+                Ok(())
             }
             Ok(None) => {
                 info!(conn = %self.reg.id, uid = self.session.uid, room = %r, "grant gone: leaving room");
@@ -242,6 +260,17 @@ impl Connection {
         match d {
             Delivery::Room(room, batch) => self.deliver_batch(&room, &batch).await,
             Delivery::Text(text) => self.out.text(text),
+            Delivery::RoomText(room, text) => {
+                if self
+                    .rooms
+                    .get(&room)
+                    .is_some_and(|j| j.stale_until.is_none())
+                {
+                    self.out.text((*text).clone())
+                } else {
+                    Ok(())
+                }
+            }
             Delivery::DraftFrame(room, text, kind) => {
                 // Only to members with a live, non-stale grant allowing that draft kind.
                 let ok = self
@@ -314,11 +343,12 @@ impl Connection {
             return Ok(());
         };
         j.stale_until = Some(Instant::now() + timeout);
+        j.composing = None;
         let since = j.since;
-        let composing = j.composing.clone();
         self.app.drafts.unwatch_all(room, self.reg.id);
         self.app.hub.clear_room_grant(room, self.reg.id);
-        let entry = self.entry(since, composing, Some(0));
+        self.app.presence.set_stale(room, self.reg.id, true);
+        let entry = self.entry(since, None, Some(0));
         self.app.presence.update(room, self.reg.id, entry).await;
         self.out.send(
             &ServerMsg::Regrant {

@@ -428,3 +428,37 @@ async fn unlock_requires_room_subscription_and_does_not_disclose_holder() {
     assert_eq!(r["code"], "forbidden");
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn requester_with_only_add_followup_cannot_hold_fields_for_pending() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let requester = session(&vk, 75, "Requester").await;
+    grant(
+        &vk,
+        &requester,
+        "Ticket:14",
+        &[
+            ("read", "1"),
+            ("see_public_followup", "1"),
+            ("add_followup", "1"),
+        ],
+    )
+    .await;
+    let (mut q, _) = editor(addr, &requester, "Ticket:14").await;
+
+    send(
+        &mut q,
+        json!({"v":1,"id":7,"t":"lock","room":"Ticket:14","scope":"fields","reason":"pending"}),
+    )
+    .await;
+    let r = recv_matching(&mut q, Duration::from_secs(3), |m| m["id"] == 7)
+        .await
+        .unwrap();
+    assert_eq!(
+        (r["t"].as_str(), r["code"].as_str()),
+        (Some("error"), Some("forbidden")),
+        "self-service requester must not lock fields with reason=pending: {r}"
+    );
+    srv.stop().await.unwrap();
+}

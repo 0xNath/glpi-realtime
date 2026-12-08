@@ -128,24 +128,71 @@ pub struct Locks {
     known: Mutex<HashMap<(Room, Scope), Option<Holder>>>,
     /// Per-room weak lock serializing `refresh` even across empty -> re-join transitions
     /// without ever leaking entries once no refresh is active.
-    refresh_locks: Mutex<HashMap<Room, Weak<tokio::sync::Mutex<()>>>>,
+    refresh_locks: RefreshLocks,
 }
 
-/// Removes a room's `Weak` entry from `refresh_locks` once the last active `refresh` drops it.
-struct RefreshLockGuard<'a> {
+/// Per-room weak async mutex serializing refreshes even across empty -> re-join
+/// transitions without leaking entries once no refresh is active.
+#[derive(Default)]
+pub(crate) struct RefreshLocks(Mutex<HashMap<Room, Weak<tokio::sync::Mutex<()>>>>);
+
+struct RefreshCleanup<'a> {
     map: &'a Mutex<HashMap<Room, Weak<tokio::sync::Mutex<()>>>>,
     room: Room,
-    lock: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
-impl Drop for RefreshLockGuard<'_> {
+impl Drop for RefreshCleanup<'_> {
     fn drop(&mut self) {
-        // Drop our `Arc` BEFORE checking `strong_count` so no entry lingers when count hits 0.
-        self.lock.take();
-        let mut map = self.map.lock().expect("locks poisoned");
+        let mut map = self.map.lock().expect("refresh locks poisoned");
         if map.get(&self.room).is_some_and(|w| w.strong_count() == 0) {
             map.remove(&self.room);
         }
+    }
+}
+
+pub(crate) struct RefreshGuard<'a> {
+    owned: Option<tokio::sync::OwnedMutexGuard<()>>,
+    cleanup: Option<RefreshCleanup<'a>>,
+}
+
+impl Drop for RefreshGuard<'_> {
+    fn drop(&mut self) {
+        // Drop the OwnedMutexGuard (and its Arc) BEFORE cleanup so strong_count() hits 0.
+        self.owned.take();
+        self.cleanup.take();
+    }
+}
+
+impl RefreshLocks {
+    pub(crate) async fn lock(&self, room: &Room) -> RefreshGuard<'_> {
+        // Declared BEFORE the inner lock future so cancellation while awaiting still drops
+        // the Arc before RefreshCleanup inspects strong_count().
+        let mut cleanup = Some(RefreshCleanup {
+            map: &self.0,
+            room: room.clone(),
+        });
+        let owned = {
+            let lock = {
+                let mut map = self.0.lock().expect("refresh locks poisoned");
+                if let Some(existing) = map.get(room).and_then(Weak::upgrade) {
+                    existing
+                } else {
+                    let fresh = Arc::new(tokio::sync::Mutex::new(()));
+                    map.insert(room.clone(), Arc::downgrade(&fresh));
+                    fresh
+                }
+            };
+            lock.lock_owned().await
+        };
+        RefreshGuard {
+            owned: Some(owned),
+            cleanup: cleanup.take(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.lock().expect("refresh locks poisoned").is_empty()
     }
 }
 
@@ -163,7 +210,7 @@ impl Locks {
             instance: Uuid::new_v4().to_string(),
             ttl_ms: ttl_secs.max(1) * 1000,
             known: Mutex::default(),
-            refresh_locks: Mutex::default(),
+            refresh_locks: RefreshLocks::default(),
         })
     }
 
@@ -320,22 +367,7 @@ impl Locks {
             self.forget(room);
             return;
         }
-        let lock = {
-            let mut locks = self.refresh_locks.lock().expect("locks poisoned");
-            if let Some(existing) = locks.get(room).and_then(Weak::upgrade) {
-                existing
-            } else {
-                let fresh = Arc::new(tokio::sync::Mutex::new(()));
-                locks.insert(room.clone(), Arc::downgrade(&fresh));
-                fresh
-            }
-        };
-        let _cleanup = RefreshLockGuard {
-            map: &self.refresh_locks,
-            room: room.clone(),
-            lock: Some(Arc::clone(&lock)),
-        };
-        let _guard = lock.lock().await;
+        let _guard = self.refresh_locks.lock(room).await;
         let Ok(holder) = self.holder(room, scope).await else {
             return;
         };
@@ -458,5 +490,77 @@ pub fn holder(
         avatar,
         reason: None,
         anon,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::Registry;
+    use crate::store::Grant;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn refresh_cleans_up_refresh_locks_entry() {
+        let registry = Registry::new(10, 100);
+        let hub = Hub::new(registry);
+        let locks = Locks::new(Store::disconnected(), Arc::clone(&hub), 30);
+        let room = Room::parse("Ticket:42", &["Ticket".into()]).unwrap();
+        let (tx, _rx) = mpsc::channel(4);
+        hub.join(&room, Uuid::new_v4(), tx, Grant::default());
+
+        locks.refresh(&room, Scope::Fields).await;
+
+        assert!(
+            locks.refresh_locks.is_empty(),
+            "refresh_locks leaked an entry after refresh() returned"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_locks_cleans_up_after_concurrent_and_cancelled_waiters() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        let locks = Arc::new(RefreshLocks::default());
+        let room = Room::parse("Ticket:43", &["Ticket".into()]).unwrap();
+
+        // 1. Sole remaining waiter cancelled while parked on `lock_owned().await`:
+        //    proves `cleanup` drops AFTER the inner `lock` future drops the last `Arc`.
+        let first = locks.lock(&room).await;
+        let mut parked = Box::pin(locks.lock(&room));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            matches!(parked.as_mut().poll(&mut cx), Poll::Pending),
+            "waiter must park behind `first`"
+        );
+        // Dropping `first` leaves `parked` as the sole `Arc` owner (strong_count == 1).
+        drop(first);
+        assert!(
+            !locks.is_empty(),
+            "entry stays while parked waiter still owns the Arc"
+        );
+        // Dropping `parked` without polling it again must drop strong_count 1 -> 0 and clean up.
+        drop(parked);
+        assert!(
+            locks.is_empty(),
+            "cancelled waiter dropping last Arc must remove the refresh_locks entry"
+        );
+
+        // 2. Concurrent waiter completing normally after `first` drops.
+        let first = locks.lock(&room).await;
+        let waiter = {
+            let locks = Arc::clone(&locks);
+            let room = room.clone();
+            tokio::spawn(async move {
+                let _g = locks.lock(&room).await;
+            })
+        };
+        drop(first);
+        waiter.await.unwrap();
+        assert!(
+            locks.is_empty(),
+            "refresh_locks must be empty after concurrent waiter finishes"
+        );
     }
 }

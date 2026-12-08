@@ -454,6 +454,17 @@ impl Store {
         })
         .await
     }
+
+    #[cfg(test)]
+    pub(crate) fn disconnected() -> Self {
+        let pool = Builder::default_centralized()
+            .build_pool(1)
+            .expect("test pool");
+        Self {
+            pool,
+            prefix: "rt:".into(),
+        }
+    }
 }
 
 async fn timed<T>(op: &'static str, fut: impl std::future::Future<Output = T>) -> T {

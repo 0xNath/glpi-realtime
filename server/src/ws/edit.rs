@@ -32,11 +32,19 @@ impl Connection {
             return self.error(ErrorCode::BadRequest, "unknown room", id);
         };
         let allowed = self.rooms.get(&r).is_some_and(|j| {
-            // Editing the fields needs `update`; holding them for an answer that
-            // changes the status needs the right to add that answer.
+            // Editing the fields needs `update`; holding them for a solution needs `solve`;
+            // holding them for a pending answer needs the right to add an answer AND a
+            // technician-level right (prevents self-service requesters from locking fields).
             let right = match reason.as_deref() {
                 Some("solution") => j.grant.has("solve"),
-                Some(_) => j.grant.has("add_followup") || j.grant.has("add_task"),
+                Some("pending") => {
+                    (j.grant.has("add_followup") || j.grant.has("add_task"))
+                        && (j.grant.has("update")
+                            || j.grant.has("solve")
+                            || j.grant.has("add_task")
+                            || j.grant.has("see_private_followup"))
+                }
+                Some(_) => false,
                 None => j.grant.has(scope.right()),
             };
             j.stale_until.is_none() && right
@@ -94,17 +102,13 @@ impl Connection {
         let Some(r) = self.parse_room(room) else {
             return self.error(ErrorCode::BadRequest, "unknown room", id);
         };
-        let Some(j) = self.rooms.get_mut(&r) else {
+        let Some(j) = self.rooms.get_mut(&r).filter(|j| j.stale_until.is_none()) else {
             return self.not_subscribed(id);
         };
         if j.composing != kind {
             j.composing.clone_from(&kind);
             let since = j.since;
-            let mask = if j.stale_until.is_some() {
-                0
-            } else {
-                drafts::allowed_kinds_mask(&j.grant)
-            };
+            let mask = drafts::allowed_kinds_mask(&j.grant);
             let entry = self.entry(since, kind, Some(mask));
             self.app.presence.update(&r, self.reg.id, entry).await;
         }

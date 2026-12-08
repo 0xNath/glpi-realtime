@@ -372,6 +372,23 @@ async fn heartbeat_repopulates_presence_after_valkey_expiry() {
     // Wait for the presence heartbeat to detect the missing field (HEXPIRE = -2) and re-insert it.
     tokio::time::sleep(Duration::from_millis(1600)).await;
 
+    // Drain any presence updates Alice received during the wipe/restore window: if `sweep`
+    // momentarily saw an empty hash before `touch` restored it, `restore_missing` must have
+    // immediately refreshed Alice back to `[95]` rather than leaving her stuck at `[]`.
+    let mut alice_last = vec![95u64];
+    while let Some(p) = recv_matching(&mut a, Duration::from_millis(150), |m| {
+        m["t"] == "presence" && m["room"] == "Ticket:31"
+    })
+    .await
+    {
+        alice_last = present(&p);
+    }
+    assert_eq!(
+        alice_last,
+        vec![95],
+        "Alice's local presence must converge back to [95] after Valkey wipe"
+    );
+
     let mut b = joined(addr, &bob, "Ticket:31").await;
     let seen = recv_matching(&mut b, Duration::from_secs(3), |m| {
         m["t"] == "presence"
@@ -383,6 +400,64 @@ async fn heartbeat_repopulates_presence_after_valkey_expiry() {
     assert!(
         seen.is_some(),
         "heartbeat must re-insert expired local presence entries so Bob still sees Alice"
+    );
+    srv.stop().await.unwrap();
+}
+
+async fn hgetall_calls(vk: &Valkey) -> u64 {
+    let info: String = vk
+        .client
+        .info(Some(fred::types::InfoKind::CommandStats))
+        .await
+        .unwrap();
+    for line in info.lines() {
+        if let Some(rest) = line.strip_prefix("cmdstat_hgetall:calls=")
+            && let Some(num) = rest.split(',').next()
+        {
+            return num.parse().unwrap_or(0);
+        }
+    }
+    0
+}
+
+#[tokio::test]
+async fn heartbeat_skips_refresh_of_empty_watched_rooms() {
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.presence.heartbeat_secs = 1;
+    cfg.presence.ttl_secs = 5;
+    let (srv, addr) = start(cfg).await;
+    let viewer = session(&vk, 97, "Viewer").await;
+    let rooms: Vec<String> = (101..=120).map(|i| format!("Ticket:{i}")).collect();
+    for r in &rooms {
+        grant(&vk, &viewer, r, &[("read", "1")]).await;
+    }
+
+    let mut ws = connect(addr, Some(ORIGIN), Some(&viewer)).await.unwrap();
+    recv(&mut ws).await; // hello
+    send(&mut ws, json!({"v":1,"id":1,"t":"watch","rooms":rooms})).await;
+    assert_eq!(
+        recv_matching(&mut ws, Duration::from_secs(3), |m| m["id"] == 1)
+            .await
+            .unwrap()["t"],
+        "watching"
+    );
+    // Drain the 20 initial empty presence frames.
+    for _ in 0..20 {
+        assert!(
+            recv_matching(&mut ws, Duration::from_secs(3), |m| m["t"] == "presence")
+                .await
+                .is_some()
+        );
+    }
+
+    let before = hgetall_calls(&vk).await;
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    let after = hgetall_calls(&vk).await;
+    let delta = after.saturating_sub(before);
+    assert!(
+        delta < 5,
+        "heartbeat must not HGETALL 20 empty watcher-only rooms every tick (delta={delta})"
     );
     srv.stop().await.unwrap();
 }
