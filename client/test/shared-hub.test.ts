@@ -838,3 +838,55 @@ test("Pass 3: transport openDirect catches constructor throw on async fallback a
   assert.equal(closed, 1006, "async fallback openDirect throw must emit onclose(1006) instead of unhandled exception");
   assert.equal((s as unknown as { readyState: number }).readyState, 3, "closed MultiplexedWebSocket reports readyState 3");
 });
+
+test("SharedHub prevents in-flight sibling lock hijack and preserves sibling draft watchers across draft_take", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((u) => new FakeUpstream(u));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-race", ping_interval: 30, lock_ttl: 30 });
+  p2.open();
+
+  // Subscribe both tabs to Ticket:70; lockCache is initially empty.
+  p1.send({ id: 1, t: "sub", room: "Ticket:70" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:70" });
+  p2.send({ id: 2, t: "sub", room: "Ticket:70" });
+
+  // 1a. p1 claims fields lock (upstream reply not back yet -> lockCache empty).
+  p1.send({ id: 10, t: "lock", room: "Ticket:70", scope: "fields", force: false });
+  const locksAfterP1 = ws.sent.filter((m) => m.t === "lock").length;
+  // p2 tries non-forced lock while p1's lock is still in flight -> must NOT steal localLockOwner or send upstream.
+  p2.send({ id: 11, t: "lock", room: "Ticket:70", scope: "fields", force: false });
+  assert.equal(ws.sent.filter((m) => m.t === "lock").length, locksAfterP1, "in-flight lock must block sibling non-forced lock");
+  const p2Reply1 = p2.messages.at(-1) as { id?: number; t?: string; holder?: { conn?: string } | null };
+  assert.equal(p2Reply1?.t, "lock");
+  assert.equal(p2Reply1?.id, 11);
+  assert.equal(p2Reply1?.holder?.conn, `srv-race:${p1.id}`, "sibling must see p1 as holder even before upstream replies");
+
+  // 1b. Same race when lockCache has initial { holder: null } from room join (solution scope).
+  ws.serverSays({ t: "lock", room: "Ticket:70", scope: "solution", holder: null });
+  p1.send({ id: 12, t: "lock", room: "Ticket:70", scope: "solution", force: false });
+  const solLocksAfterP1 = ws.sent.filter((m) => m.t === "lock" && m.scope === "solution").length;
+  p2.send({ id: 13, t: "lock", room: "Ticket:70", scope: "solution", force: false });
+  assert.equal(ws.sent.filter((m) => m.t === "lock" && m.scope === "solution").length, solLocksAfterP1);
+  const p2Reply2 = p2.messages.at(-1) as { id?: number; t?: string; holder?: { conn?: string } | null };
+  assert.equal(p2Reply2?.holder?.conn, `srv-race:${p1.id}`, "cached holder:null must not be returned while p1 claim is in flight");
+
+  // 2. Sibling watcher preservation across draft_take:
+  //    p1 and p2 both watch draft d-sib; p2 calls draft_take -> server unwatches realConn, so hub must
+  //    re-subscribe upstream draft_watch(on:true) because p1 is still watching.
+  p1.send({ id: 20, t: "draft_watch", room: "Ticket:70", kind: "followup", draft_id: "d-sib", on: true });
+  p2.send({ id: 21, t: "draft_watch", room: "Ticket:70", kind: "followup", draft_id: "d-sib", on: true });
+  const watchCountBefore = ws.sent.filter((m) => m.t === "draft_watch" && m.on === true).length;
+  p2.send({ id: 22, t: "draft_take", room: "Ticket:70", kind: "followup", draft_id: "d-sib" });
+  const watchAfterTake = ws.sent.filter((m) => m.t === "draft_watch" && m.on === true);
+  assert.equal(
+    watchAfterTake.length,
+    watchCountBefore + 1,
+    "hub must re-register upstream draft_watch(on:true) after draft_take when sibling p1 still watches",
+  );
+  p1.close();
+  p2.close();
+});
