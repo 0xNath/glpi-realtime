@@ -199,4 +199,20 @@ check(
     'SessionToken::onPostInit logs session token failure'
 );
 
+// --- Events::flush() clears RightsWatch queues even when Valkey is down ------------------
+$use($settings + ['valkey_password' => 'enc:wrong']);
+GlpiPlugin\Realtime\Events::$autoFlush = false;
+GlpiPlugin\Realtime\RightsWatch::reset();
+GlpiPlugin\Realtime\RightsWatch::record(new Group_User(['users_id' => 7, 'groups_id' => 1]), 'add');
+GlpiPlugin\Realtime\RightsWatch::record(new User(['id' => 9, 'is_active' => 0], ['is_active']), 'update');
+check(
+    GlpiPlugin\Realtime\RightsWatch::pending() === ['regrant' => [7], 'revoke' => [9]],
+    'RightsWatch recorded pending regrant and revoke before flush'
+);
+GlpiPlugin\Realtime\Events::flush();
+check(
+    GlpiPlugin\Realtime\RightsWatch::pending() === ['regrant' => [], 'revoke' => []],
+    'Events::flush() drains RightsWatch queues even when Valkey fails open'
+);
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

@@ -330,6 +330,18 @@ $r->set(Valkey::key('srv:a'), json_encode(['keyspace_events' => true, 'keyspace_
 check(results()['keyspace'][0] === Health::INFO, 'keyspace configuration unknown: info');
 $r->set(Valkey::key('srv:a'), json_encode($status));
 
+// Multi-instance HA: srv:a is OK, srv:b has degraded/missing keyspace config -> must not be masked by srv:a.
+$r->set(Valkey::key('srv:b'), json_encode(['instance' => 'b', 'keyspace_events' => true, 'keyspace_config' => 'missing (Ex)'] + $status));
+$res = results();
+check($res['keyspace'][0] === Health::WARNING && str_contains($res['keyspace'][1], '(Ex)'), 'multi-instance: missing keyspace on secondary instance reports WARNING');
+$r->set(Valkey::key('srv:b'), json_encode(['instance' => 'b', 'keyspace_events' => false, 'keyspace_config' => ''] + $status));
+$res = results();
+check($res['keyspace'][0] === Health::INFO && str_contains($res['keyspace'][1], 'keyspace_events = false'), 'multi-instance: keyspace off on secondary instance reports INFO');
+$r->set(Valkey::key('srv:b'), json_encode(['instance' => 'b', 'keyspace_events' => true, 'keyspace_config' => 'unknown (NOPERM)'] + $status));
+$res = results();
+check($res['keyspace'][0] === Health::INFO && str_contains($res['keyspace'][1], 'CONFIG GET'), 'multi-instance: unknown keyspace on secondary instance reports INFO');
+$r->del(Valkey::key('srv:b'));
+
 // --- Valkey refuses one of the plugin's commands (ACL).
 final class NoPublishValkey extends Redis
 {
