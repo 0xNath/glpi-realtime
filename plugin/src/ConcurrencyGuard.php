@@ -128,8 +128,8 @@ final class ConcurrencyGuard
 
     /**
      * Returns true only when the current request may subsequently invoke `onPreUpdate()`
-     * with `_glpi_rt_date_mod`, avoiding unnecessary DB reads on CLI/cron, GET requests,
-     * users without plugin access, and non-form POSTs (followups, tasks, actors, etc.).
+     * with `_glpi_rt_date_mod`, avoiding unnecessary DB reads on CLI/cron, non-POST requests
+     * (GET, REST API PUT/PATCH/DELETE), users without plugin access, and non-form POSTs.
      */
     private static function shouldCaptureBaseline(): bool
     {
@@ -139,7 +139,7 @@ final class ConcurrencyGuard
         $method = is_string($_SERVER['REQUEST_METHOD'] ?? null)
             ? strtoupper($_SERVER['REQUEST_METHOD'])
             : '';
-        if ($method !== '' && in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+        if ($method !== '' && $method !== 'POST') {
             return false;
         }
         // In production (no test reader overrides), CLI/cron/mail-collector and

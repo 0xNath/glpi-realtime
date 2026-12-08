@@ -562,14 +562,16 @@ $_POST = ['ticket_details' => 'id=42&_glpi_rt_date_mod=2026-12-08+19%3A00%3A00&_
 ConcurrencyGuard::onPreActorMutation($obsHot);
 check($reads === 2, 'POST carrying _glpi_rt_date_mod in serialized payload captures baseline');
 
-// 14. HTTP GET request skips baseline capture even when $_POST is empty.
-ConcurrencyGuard::reset();
-$reads = 0;
-$_POST = [];
-$_SERVER['REQUEST_METHOD'] = 'GET';
-ConcurrencyGuard::onPreActorMutation($obsHot);
-ConcurrencyGuard::onPreUpdate($tProgHot);
-check($reads === 0, 'HTTP GET skips baseline lookups');
+// 14. Non-POST HTTP methods (GET, PUT, PATCH, DELETE — e.g. GLPI REST API) skip baseline capture even when $_POST is empty.
+foreach (['GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'DELETE'] as $httpMethod) {
+    ConcurrencyGuard::reset();
+    $reads = 0;
+    $_POST = [];
+    $_SERVER['REQUEST_METHOD'] = $httpMethod;
+    ConcurrencyGuard::onPreActorMutation($obsHot);
+    ConcurrencyGuard::onPreUpdate($tProgHot);
+    check($reads === 0, "HTTP {$httpMethod} skips baseline lookups");
+}
 $_POST = $savedPost;
 if ($savedMethod === null) {
     unset($_SERVER['REQUEST_METHOD']);
