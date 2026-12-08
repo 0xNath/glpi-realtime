@@ -4,7 +4,7 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 1.1.1 (2026-12-08)
 
 Configuration: optional security hardening for existing Valkey deployments — restrict
 `/etc/valkey/valkey.conf` to mode `0600` (owned by `valkey:root`) and tighten `user rt-server`
@@ -18,8 +18,7 @@ in `valkey.conf` to read-only session/grant key selectors (`%R~rt:s:* %R~rt:g:* 
     scoped `BroadcastChannel` payloads to the active user/profile/interface, restricted
     sandboxed draft preview iframes to an explicit CSP (`default-src 'none'; img-src data:;
     style-src 'unsafe-inline'`) with `<img src="data:image/...">` allowlisting only,
-    bounded `sanitizeDraftHtml()` fixed-point loops against O(N²) CPU freezes, and
-    redacted the authenticated user's name (`[redacted]`) from the `Copy diagnostics` JSON.
+    bounded `sanitizeDraftHtml()` fixed-point loops against O(N²) CPU freezes.
 - **Security** — Rust server & PHP plugin authorization hardening:
   - Enforced server-side `can(READ)` on `ajax/inbox.php` `read` (and non-deleted items in
     `InboxStore::canReadItem()`), bounded JSON body sizes (`Request::jsonBody`),
@@ -27,7 +26,9 @@ in `valkey.conf` to read-only session/grant key selectors (`%R~rt:s:* %R~rt:g:* 
     visibility in live events and bell notifications, multi-entity helpdesk agent
     anonymization (`User::getAnonymizedNameForUser()` per item entity), entity/profile-switch
     grant revocation (`CHANGE_PROFILE` / `CHANGE_ENTITY`), private-item & validation bell
-    isolation, and `Health` origin/port & `SettingsForm` validation hardening.
+    isolation, `Health` origin/port & `SettingsForm` validation hardening, and redaction of
+    the authenticated user's name (`[redacted]`) from the `Copy diagnostics` JSON in
+    `plugin/front/config.php`.
   - Closed Rust `sub`/`watch` TOCTOU and `Hub::broadcast_info` grant-filtering windows,
     hardened WebSocket cookie parsing (exact byte-level cookie-name matching), rate-limited
     WebSocket ping/pong frames and proportional `watch`/`activity` costs, refreshed pasted
@@ -38,13 +39,14 @@ in `valkey.conf` to read-only session/grant key selectors (`%R~rt:s:* %R~rt:g:* 
     with `docs/**`-scoped allowlisted tools and a separate `triage_post` job pinned to the
     triggering issue number, plus `persist-credentials: false`), `.github/workflows/ci.yml`
     (archive checksum/attestation verification, Dependabot-sourced Valkey image, `:latest`
-    semver/non-prerelease tag guard on tag pushes, pinned `cargo-fuzz@0.13.2`, `--locked`
-    scripts), `deploy/examples/apache-glpi.conf` (`<LocationMatch "^/ws$">`), `packaging/`
-    (GPL `LICENSE` in `.deb`/`.rpm`/OCI image, pre-existing group & RPM `$1 >= 2` handling,
-    non-silent upgrade restart failures), `deploy/install.sh` (private `0700` `mktemp -d`
-    staging, `--no-dereference`, rollback on `mv` failure, preflight `GLPI_USER`,
-    configurable `GLPI_ADMIN`), and internal network isolation in
-    `deploy/examples/compose.yaml`.
+    semver/non-prerelease tag guard on tag pushes, pinned `cargo-fuzz@0.13.2`, `gettext` in
+    `release-build`), local scripts (`--locked` in `scripts/test-all.sh` and
+    `scripts/check-examples.sh`), `deploy/examples/apache-glpi.conf` (`<LocationMatch "^/ws$">` +
+    `ProxyPassMatch`), `packaging/` (GPL `LICENSE` under `/usr/share/licenses/` in
+    `.deb`/`.rpm`/OCI image, pre-existing group & RPM `$1 >= 2` handling, non-silent upgrade
+    restart failures), `deploy/install.sh` (private `0700` `mktemp -d` staging,
+    `--no-dereference`, rollback on `mv` failure, preflight `GLPI_USER`, configurable
+    `GLPI_ADMIN`), and internal network isolation in `deploy/examples/compose.yaml`.
 - **Performance & scalability**:
   - Eliminated N+1 SQL queries in `InboxAlerts` (`Directory::notifiedBatch()` scoped &
     chunked per `items_id`, batched `actorsBatch()` / `membersByGroup()` without cross-group
@@ -56,9 +58,10 @@ in `valkey.conf` to read-only session/grant key selectors (`%R~rt:s:* %R~rt:g:* 
     `InboxStore::purge()`, fixed `GlpiDirectory::others()` for `Change`/`Problem`
     (`CommonITILObject::READALL`), and short-circuited `InboxRecorder::record()` and
     `Inbox::cronSlaalert()` when `feature_bell=0`.
-  - Decoupled Rust pub/sub reader & coalescing workers across presence, locks, and drafts
-    with bounded concurrency, chunked pipelined `restore_missing`, `MAX_PRESENCE_USERS`
-    cap, pre-encoded per-visibility-class fan-out frames (zero JSON re-parsing), and
+  - Decoupled Rust pub/sub reader, presence heartbeat, and coalescing workers across
+    presence, locks, and drafts with bounded concurrency, fixed `refresh_locks` leak &
+    gated stale regrants, chunked pipelined `restore_missing`, `MAX_PRESENCE_USERS` cap,
+    pre-encoded per-visibility-class fan-out frames (zero JSON re-parsing), and
     pre-initialized alert counters at server startup.
   - Pipelined `SessionToken::ensure()` TTL refreshes, pruned dead hashes from `rt:us:{uid}`
     in `RightsWatch::flush()`, reduced `ActivityTracker` timer churn to a single lazy timer,
@@ -88,11 +91,12 @@ in `valkey.conf` to read-only session/grant key selectors (`%R~rt:s:* %R~rt:g:* 
     UTF-8-safe `VARCHAR(255)`-bounded `InboxBuffer::encodeDetail()` and
     `JSON_INVALID_UTF8_SUBSTITUTE` on `Events`; cleaned up `ProjectTaskTeam` purge rows.
   - Completed 100% of German (`de_DE`), Spanish (`es_ES`), Italian (`it_IT`), and Brazilian
-    Portuguese (`pt_BR`) plugin (`.po`/`.mo`) and browser (`client/*.json`) translations,
-    fixed positional `%1$s` `php-format` extraction in `scripts/i18n.py`, declared Rust
-    MSRV `1.89` in `server/Cargo.toml` and `CONTRIBUTING.md`, aligned protocol/security/install
-    docs with code, and expanded E2E & CI invariants (`allowed_groups`, `InboxCache`,
-    `draft_patch`/`draft_handoff`, pasted draft images, worker cookie-save serialization).
+    Portuguese (`pt_BR`) plugin (`.po`/`.mo`) and browser (`plugin/locales/client/*.json`)
+    translations, fixed positional `%1$s` `php-format` extraction in `scripts/i18n.py`,
+    declared Rust MSRV `1.89` in `server/Cargo.toml` and `CONTRIBUTING.md`, aligned
+    protocol/security/install docs with code, and expanded E2E & CI invariants
+    (`allowed_groups`, `InboxCache`, `draft_patch`/`draft_handoff`, pasted draft images,
+    worker cookie-save serialization).
 
 ## 1.1.0 (2026-12-08)
 
