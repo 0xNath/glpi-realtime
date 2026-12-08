@@ -16,6 +16,13 @@ use crate::presence;
 use crate::protocol::{ByeReason, ErrorCode, Room, ServerMsg};
 use crate::store::Grant;
 
+struct GrantRefresh {
+    was_stale: bool,
+    downgrade_ok: bool,
+    mask_changed: bool,
+    presence: Option<(u64, Option<String>)>,
+}
+
 impl Connection {
     /// `sub`: join a room GLPI granted `read` on; then the client is told who is there,
     /// who edits what, and which shared drafts it may follow.
@@ -81,15 +88,18 @@ impl Connection {
                 self.out.anon_view(),
             )
             .await;
-        // Who edits the fields, right away.
+        self.send_room_snapshot(&r, &grant).await
+    }
+
+    /// Sends current lock states and allowed shared draft summaries for `r`.
+    async fn send_room_snapshot(&self, r: &Room, grant: &Grant) -> Flow {
         for scope in Scope::ALL {
-            if let Some(msg) = self.app.locks.state(&r, scope).await {
+            if let Some(msg) = self.app.locks.state(r, scope).await {
                 self.out.send(&msg, None)?;
             }
         }
-        // Shared drafts in progress (or left), for those who may follow them.
-        for (kind, msg) in self.app.drafts.infos(&r, self.out.is_anon_view()).await {
-            if kind.allows(&grant) {
+        for (kind, msg) in self.app.drafts.infos(r, self.out.is_anon_view()).await {
+            if kind.allows(grant) {
                 self.out.send(&msg, None)?;
             }
         }
@@ -140,48 +150,21 @@ impl Connection {
         let _ = self.refresh_session().await?;
         match self.read_grant(&r).await {
             Ok(Some(g)) => {
-                let mut was_stale = false;
-                let mut presence_update = None;
-                let mut downgrade = None;
-                if let Some(j) = self.rooms.get_mut(&r) {
-                    was_stale = j.stale_until.take().is_some();
-                    let old_grant = std::mem::replace(&mut j.grant, g.clone());
-                    downgrade = Some((old_grant, j.has_locked, j.pending_downgrade));
-                    presence_update = Some((j.since, j.composing.clone()));
-                }
-                self.app.hub.update_grant(&r, self.reg.id, g.clone());
-                self.app.drafts.refresh_grant(&r, self.reg.id, &g);
-                if let Some((old_grant, has_locked, retry_pending)) = downgrade {
-                    let ok = self
-                        .enforce_grant_downgrade(&r, &old_grant, &g, has_locked, retry_pending)
-                        .await;
-                    if let Some(j) = self.rooms.get_mut(&r) {
-                        j.pending_downgrade = !ok;
-                    }
-                    if !ok {
-                        self.schedule_resync_retry();
-                    }
+                let res = self.apply_refreshed_grant(&r, &g, true).await;
+                if !res.downgrade_ok {
+                    self.schedule_resync_retry();
                 }
                 self.out.send(&ServerMsg::Subscribed { room }, id)?;
-                if let Some((since, composing)) = presence_update {
+                if let Some((since, composing)) = res.presence {
                     let entry = self.entry(since, composing, Some(drafts::allowed_kinds_mask(&g)));
-                    if was_stale {
+                    if res.was_stale {
                         self.app.presence.resume(&r, self.reg.id, entry).await;
                     } else {
                         self.app.presence.update(&r, self.reg.id, entry).await;
                     }
                 }
-                if was_stale {
-                    for scope in Scope::ALL {
-                        if let Some(msg) = self.app.locks.state(&r, scope).await {
-                            self.out.send(&msg, None)?;
-                        }
-                    }
-                    for (kind, msg) in self.app.drafts.infos(&r, self.out.is_anon_view()).await {
-                        if kind.allows(&g) {
-                            self.out.send(&msg, None)?;
-                        }
-                    }
+                if res.was_stale {
+                    self.send_room_snapshot(&r, &g).await?;
                 }
                 Ok(())
             }
@@ -437,38 +420,15 @@ impl Connection {
         for room in rooms {
             match self.read_grant(&room).await {
                 Ok(Some(g)) => {
-                    let new_mask = drafts::allowed_kinds_mask(&g);
-                    let mut presence_update = None;
-                    let mut downgrade = None;
-                    if let Some(j) = self.rooms.get_mut(&room) {
-                        let old_mask = drafts::allowed_kinds_mask(&j.grant);
-                        let old_grant = std::mem::replace(&mut j.grant, g.clone());
-                        downgrade = Some((old_grant, j.has_locked, j.pending_downgrade));
-                        if new_mask != old_mask {
-                            presence_update = Some((j.since, j.composing.clone()));
-                        }
+                    let res = self.apply_refreshed_grant(&room, &g, false).await;
+                    if !res.downgrade_ok {
+                        incomplete = true;
                     }
-                    self.app.hub.update_grant(&room, self.reg.id, g.clone());
-                    self.app.drafts.refresh_grant(&room, self.reg.id, &g);
-                    if let Some((old_grant, has_locked, retry_pending)) = downgrade {
-                        let ok = self
-                            .enforce_grant_downgrade(
-                                &room,
-                                &old_grant,
-                                &g,
-                                has_locked,
-                                retry_pending,
-                            )
-                            .await;
-                        if let Some(j) = self.rooms.get_mut(&room) {
-                            j.pending_downgrade = !ok;
-                        }
-                        if !ok {
-                            incomplete = true;
-                        }
-                    }
-                    if let Some((since, composing)) = presence_update {
-                        let entry = self.entry(since, composing, Some(new_mask));
+                    if res.mask_changed
+                        && let Some((since, composing)) = res.presence
+                    {
+                        let entry =
+                            self.entry(since, composing, Some(drafts::allowed_kinds_mask(&g)));
                         self.app.presence.update(&room, self.reg.id, entry).await;
                     }
                 }
@@ -497,6 +457,49 @@ impl Connection {
             self.resync_retry = None;
         }
         Ok(())
+    }
+
+    /// Updates a joined room's cached grant across connection state, event hub, and draft
+    /// watchers, then enforces any lock/draft downgrade cleanup (marking `pending_downgrade`
+    /// if a transient Valkey error prevented full cleanup).
+    async fn apply_refreshed_grant(
+        &mut self,
+        r: &Room,
+        g: &Grant,
+        clear_stale: bool,
+    ) -> GrantRefresh {
+        let new_mask = drafts::allowed_kinds_mask(g);
+        let mut was_stale = false;
+        let mut mask_changed = false;
+        let mut presence = None;
+        let mut downgrade = None;
+        if let Some(j) = self.rooms.get_mut(r) {
+            if clear_stale {
+                was_stale = j.stale_until.take().is_some();
+            }
+            let old_mask = drafts::allowed_kinds_mask(&j.grant);
+            mask_changed = new_mask != old_mask;
+            let old_grant = std::mem::replace(&mut j.grant, g.clone());
+            downgrade = Some((old_grant, j.has_locked, j.pending_downgrade));
+            presence = Some((j.since, j.composing.clone()));
+        }
+        self.app.hub.update_grant(r, self.reg.id, g.clone());
+        self.app.drafts.refresh_grant(r, self.reg.id, g);
+        let mut downgrade_ok = true;
+        if let Some((old_grant, has_locked, retry_pending)) = downgrade {
+            downgrade_ok = self
+                .enforce_grant_downgrade(r, &old_grant, g, has_locked, retry_pending)
+                .await;
+            if let Some(j) = self.rooms.get_mut(r) {
+                j.pending_downgrade = !downgrade_ok;
+            }
+        }
+        GrantRefresh {
+            was_stale,
+            downgrade_ok,
+            mask_changed,
+            presence,
+        }
     }
 
     /// Releases any held lock whose right was revoked and opens handoff on any active draft

@@ -930,3 +930,185 @@ async fn partial_right_downgrade_checks_fields_lock_reason_pending_and_solution(
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn pending_downgrade_retries_lock_and_draft_cleanup_after_transient_valkey_error() {
+    use fred::prelude::*;
+
+    let Some(vk) = valkey_with(
+        &["--user", "rt-fault", "on", ">pw", "~*", "&*", "+@all"],
+        None,
+    )
+    .await
+    else {
+        return eprintln!("valkey-server not found: test skipped");
+    };
+    let mut cfg = config(&vk);
+    cfg.valkey.username = Some("rt-fault".into());
+    cfg.valkey.password = Some("pw".into());
+    let (srv, addr) = start(cfg).await;
+
+    let alice = session(&vk, 83, "Alice").await;
+    let bob = session(&vk, 84, "Bob").await;
+    let alice_hash = glpi_realtime::auth::token_hash(&alice);
+    let full = &[
+        ("read", "1"),
+        ("update", "1"),
+        ("solve", "1"),
+        ("add_followup", "1"),
+        ("see_private_followup", "1"),
+    ];
+    grant(&vk, &alice, "Ticket:94", full).await;
+    grant(&vk, &bob, "Ticket:94", full).await;
+
+    let (mut a, _) = editor(addr, &alice, "Ticket:94").await;
+    let (mut b, _) = editor(addr, &bob, "Ticket:94").await;
+
+    // 1. Alice acquires a fields lock and writes an active followup draft.
+    send(
+        &mut a,
+        json!({"v":1,"id":1,"t":"lock","room":"Ticket:94","scope":"fields"}),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 1)
+            .await
+            .unwrap()["holder"]["id"],
+        83
+    );
+    recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "lock" && m["scope"] == "fields" && m["holder"]["id"] == 83
+    })
+    .await
+    .unwrap();
+
+    send(
+        &mut a,
+        json!({"v":1,"id":2,"t":"draft","room":"Ticket:94","kind":"followup","draft_id":"d1","html":"<p>wip</p>","private":false}),
+    )
+    .await;
+    let info = recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "draft_info" && m["draft_id"] == "d1" && m["writer"]["id"] == 83
+    })
+    .await
+    .expect("Bob sees Alice's active draft");
+    assert_eq!(info["away"], false);
+
+    // 2. Downgrade Alice to read-only, and inject a surgical Valkey Lua failure (`-eval -evalsha`)
+    //    so `refresh_session()` and `read_grant()` succeed (updating `Joined.grant` to read-only),
+    //    while `enforce_grant_downgrade()` fails transiently on both lock release and draft handoff.
+    let _: i64 = vk
+        .client
+        .del(format!("rt:g:{alice_hash}:Ticket:94"))
+        .await
+        .unwrap();
+    grant(&vk, &alice, "Ticket:94", &[("read", "1")]).await;
+    let _: String = vk
+        .client
+        .custom(
+            fred::cmd!("ACL"),
+            vec!["SETUSER", "rt-fault", "-eval", "-evalsha"],
+        )
+        .await
+        .unwrap();
+
+    let _: i64 = vk
+        .client
+        .publish(
+            "rt:ev",
+            json!({"room":"Ticket:94","by":{"id":1,"name":"Admin"},"regrant":true,"sessions":[alice_hash],"events":[]}).to_string(),
+        )
+        .await
+        .unwrap();
+    recv_matching(&mut a, Duration::from_secs(3), |m| m["t"] == "regrant")
+        .await
+        .unwrap();
+    send(&mut a, json!({"v":1,"id":3,"t":"sub","room":"Ticket:94"})).await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 3)
+            .await
+            .unwrap()["t"],
+        "subscribed"
+    );
+
+    // Confirm the transient failure actually left both the lock and draft pinned before recovery.
+    let lock_raw: Option<String> = vk.client.get("rt:l:Ticket:94").await.unwrap();
+    assert!(
+        lock_raw.as_deref().is_some_and(|s| s.contains("Alice")),
+        "lock should still be pinned right after transient Valkey error: {lock_raw:?}"
+    );
+    let draft_raw: Option<String> = vk.client.get("rt:d:Ticket:94:followup:d1").await.unwrap();
+    assert!(
+        draft_raw
+            .as_deref()
+            .is_some_and(|s| s.contains("\"handoff_open\":false")),
+        "draft handoff should still be closed right after transient Valkey error: {draft_raw:?}"
+    );
+
+    // 3. Restore Valkey Lua permissions without touching Alice's grant (`old_grant == new_grant`).
+    //    `Joined.pending_downgrade` must drive `retry_resync()` to release the lock and open draft
+    //    handoff (`away: true`) automatically without any further client message or regrant.
+    let _: String = vk
+        .client
+        .custom(
+            fred::cmd!("ACL"),
+            vec!["SETUSER", "rt-fault", "+eval", "+evalsha"],
+        )
+        .await
+        .unwrap();
+
+    let mut lock_released = false;
+    let mut draft_opened = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    while (!lock_released || !draft_opened) && tokio::time::Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let Some(m) = recv_matching(&mut b, rem, |m| {
+            (m["t"] == "lock"
+                && m["room"] == "Ticket:94"
+                && m["scope"] == "fields"
+                && m["holder"].is_null())
+                || (m["t"] == "draft_info"
+                    && m["room"] == "Ticket:94"
+                    && m["draft_id"] == "d1"
+                    && m["away"] == true)
+        })
+        .await
+        else {
+            break;
+        };
+        if m["t"] == "lock" {
+            lock_released = true;
+        } else if m["t"] == "draft_info" {
+            draft_opened = true;
+        }
+    }
+    assert!(
+        lock_released && draft_opened,
+        "pending_downgrade retry must release lock and open draft handoff even when old_grant == new_grant (lock_released={lock_released}, draft_opened={draft_opened})"
+    );
+
+    // 4. Bob can now acquire the fields lock without force and take over the draft immediately.
+    send(
+        &mut b,
+        json!({"v":1,"id":4,"t":"lock","room":"Ticket:94","scope":"fields","force":false}),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 4)
+            .await
+            .unwrap()["holder"]["id"],
+        84
+    );
+    send(
+        &mut b,
+        json!({"v":1,"id":5,"t":"draft_take","room":"Ticket:94","kind":"followup","draft_id":"d1"}),
+    )
+    .await;
+    let taken = recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 5)
+        .await
+        .unwrap();
+    assert_eq!(taken["t"], "draft");
+    assert_eq!(taken["draft"]["writer"]["id"], 84);
+
+    srv.stop().await.unwrap();
+}
