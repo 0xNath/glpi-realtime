@@ -522,3 +522,93 @@ async fn resubscribe_refreshes_session_groups_and_anonymization() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn stale_member_after_regrant_receives_no_lock_or_presence_and_cannot_compose() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 80, "Alice").await;
+    let bob = session(&vk, 81, "Bob").await;
+    let carol = session(&vk, 82, "Carol").await;
+    grant(&vk, &alice, "Ticket:70", &[("read", "1"), ("update", "1")]).await;
+    grant(&vk, &bob, "Ticket:70", &[("read", "1"), ("update", "1")]).await;
+    grant(&vk, &carol, "Ticket:70", &[("read", "1")]).await;
+
+    let mut a = joined(addr, &alice, "Ticket:70").await;
+    assert_eq!(present(&recv_presence(&mut a, "Ticket:70").await), [80]);
+    let mut b = joined(addr, &bob, "Ticket:70").await;
+    assert_eq!(present(&recv_presence(&mut a, "Ticket:70").await), [80, 81]);
+    assert_eq!(present(&recv_presence(&mut b, "Ticket:70").await), [80, 81]);
+
+    // Revoke Bob's grant and issue a regrant; Bob ignores it and stays stale.
+    let _: i64 = vk
+        .client
+        .del(format!("rt:g:{}:Ticket:70", token_hash(&bob)))
+        .await
+        .unwrap();
+    publish(
+        &vk,
+        json!({"room":"Ticket:70","regrant":true,"sessions":[token_hash(&bob)]}),
+    )
+    .await;
+    assert_eq!(next(&mut b).await.unwrap()["t"], "regrant");
+
+    // 1. Alice acquires a fields lock: stale Bob must NOT receive the lock broadcast.
+    send(&mut a, json!({"v":1,"id":1,"t":"lock","room":"Ticket:70"})).await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 1)
+            .await
+            .unwrap()["holder"]["id"],
+        80
+    );
+    assert!(
+        recv_matching(&mut b, Duration::from_millis(400), |m| m["t"] == "lock")
+            .await
+            .is_none(),
+        "stale member must not receive lock broadcasts"
+    );
+
+    // 2. Carol joins: stale Bob must NOT receive presence updates showing Carol.
+    let _c = joined(addr, &carol, "Ticket:70").await;
+    assert_eq!(
+        present(&recv_presence(&mut a, "Ticket:70").await),
+        [80, 81, 82]
+    );
+    assert!(
+        recv_matching(&mut b, Duration::from_millis(400), |m| m["t"] == "presence")
+            .await
+            .is_none(),
+        "stale member must not receive presence updates"
+    );
+
+    // 3. Stale Bob tries to compose: must be rejected with forbidden.
+    send(
+        &mut b,
+        json!({"v":1,"id":9,"t":"compose","room":"Ticket:70","kind":"followup"}),
+    )
+    .await;
+    let resp = recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 9)
+        .await
+        .expect("compose error reply");
+    assert_eq!(
+        (resp["t"].as_str(), resp["code"].as_str()),
+        (Some("error"), Some("forbidden")),
+        "stale member must not compose: {resp}"
+    );
+
+    // 4. If Bob regains access and resubscribes, Bob catches up on presence & locks.
+    grant(&vk, &bob, "Ticket:70", &[("read", "1")]).await;
+    send(&mut b, json!({"v":1,"id":10,"t":"sub","room":"Ticket:70"})).await;
+    assert_eq!(
+        recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 10)
+            .await
+            .unwrap()["t"],
+        "subscribed"
+    );
+    assert_eq!(
+        present(&recv_presence(&mut b, "Ticket:70").await),
+        [80, 81, 82]
+    );
+    assert_eq!(recv_lock(&mut b, "Ticket:70").await["holder"]["id"], 80);
+    srv.stop().await.unwrap();
+}

@@ -187,8 +187,9 @@ main item. The timeline (followups, tasks, solutions) is not locked.
   lock. A lock that is not renewed expires after `locks.ttl_secs` (30 s).
 - **Answers that change the status hold the fields too.** Writing a solution, or a
   followup/task with *Put on hold* checked, takes the fields lock with
-  `reason: "solution"` / `"pending"` (needs `solve` / `add_followup` or `add_task` instead
-  of `update`). Others see the fields locked and why (no take over); and while someone
+  `reason: "solution"` (needs `solve`) or `reason: "pending"` (needs `add_followup` or
+  `add_task`, plus at least one technician right: `update`, `solve`, `add_task`, or
+  `see_private_followup`). Others see the fields locked and why (no take over); and while someone
   else edits the fields, the Solution button is disabled and *Put on hold* is unchecked.
 - Taking the lock needs the grant flag `update`, and no pending `regrant`
   (`forbidden` otherwise). `force: true` takes it from a holder whose tab is inactive

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::Message;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, warn};
@@ -21,6 +22,7 @@ use uuid::Uuid;
 
 use crate::avatar::{Anon, Avatar};
 use crate::config::Config;
+use crate::locks::RefreshLocks;
 use crate::protocol::{self, ByeReason, Room, ServerMsg};
 use crate::registry::Registry;
 use crate::store::{Listener, Received, Store};
@@ -83,6 +85,8 @@ struct LocalMember {
     anon_view: Arc<AtomicBool>,
     /// Last serialized [`Entry`] written to Valkey, re-inserted on heartbeat if Valkey lost it.
     entry_json: String,
+    /// True while awaiting `regrant`: presence frames are withheld until the grant is renewed.
+    stale: bool,
 }
 
 struct LocalWatcher {
@@ -97,8 +101,6 @@ struct LocalRoom {
     /// are not in it.
     watchers: HashMap<Uuid, LocalWatcher>,
     last_sent: Option<Vec<PresenceUser>>,
-    /// Serializes refreshes of this room so that an older list never overwrites a newer one.
-    refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl LocalRoom {
@@ -113,6 +115,8 @@ pub struct Presence {
     instance: String,
     ttl_secs: i64,
     rooms: Mutex<HashMap<Room, LocalRoom>>,
+    /// Serializes refreshes per room across empty -> re-join transitions without leaking entries.
+    refresh_locks: RefreshLocks,
 }
 
 pub fn now() -> u64 {
@@ -178,6 +182,7 @@ impl Presence {
             instance: Uuid::new_v4().to_string(),
             ttl_secs: ttl_secs.max(1) as i64,
             rooms: Mutex::new(HashMap::new()),
+            refresh_locks: RefreshLocks::default(),
         })
     }
 
@@ -204,6 +209,7 @@ impl Presence {
                     tx,
                     anon_view,
                     entry_json: json.clone(),
+                    stale: false,
                 },
             );
         self.record_json(room, conn, &json).await;
@@ -211,23 +217,53 @@ impl Presence {
         self.refresh(room, Some(conn)).await;
     }
 
+    /// Marks a member stale while a `regrant` is pending (suppresses presence pushes to it).
+    pub fn set_stale(&self, room: &Room, conn: Uuid, stale: bool) {
+        if let Some(m) = self
+            .rooms()
+            .get_mut(room)
+            .and_then(|r| r.members.get_mut(&conn))
+        {
+            m.stale = stale;
+        }
+    }
+
     /// Replaces the entry of a connection already in the room (activity / composing / grant change).
     pub async fn update(&self, room: &Room, conn: Uuid, entry: Entry) {
+        self.update_inner(room, conn, entry, false).await;
+    }
+
+    /// Clears a pending `regrant` stale flag, updates the entry, and pushes the current list
+    /// to `conn` even if the room list did not change during the `regrant` window.
+    pub async fn resume(&self, room: &Room, conn: Uuid, entry: Entry) {
+        self.update_inner(room, conn, entry, true).await;
+    }
+
+    async fn update_inner(&self, room: &Room, conn: Uuid, entry: Entry, clear_stale: bool) {
         let json = serde_json::to_string(&entry).expect("entry serializes");
         let present = {
             let mut rooms = self.rooms();
             if let Some(m) = rooms.get_mut(room).and_then(|r| r.members.get_mut(&conn)) {
                 m.entry_json.clone_from(&json);
+                if clear_stale {
+                    m.stale = false;
+                }
                 true
             } else {
                 false
             }
         };
-        if !present || !self.record_json(room, conn, &json).await {
+        if !present {
+            return;
+        }
+        if !self.record_json(room, conn, &json).await {
+            if clear_stale {
+                self.refresh(room, Some(conn)).await;
+            }
             return;
         }
         self.announce(room).await;
-        self.refresh(room, None).await;
+        self.refresh(room, clear_stale.then_some(conn)).await;
     }
 
     /// Writes this connection's JSON entry, with the field TTL the heartbeat renews.
@@ -306,13 +342,10 @@ impl Presence {
     /// Re-reads the room and pushes the list to local members if it changed
     /// (and to `force` in any case).
     pub async fn refresh(&self, room: &Room, force: Option<Uuid>) {
-        let lock = {
-            match self.rooms().get(room) {
-                Some(r) => Arc::clone(&r.refresh_lock),
-                None => return,
-            }
-        };
-        let _guard = lock.lock().await;
+        if !self.has_room(room) {
+            return;
+        }
+        let _guard = self.refresh_locks.lock(room).await;
 
         let raw = match self.store.presence_list(room).await {
             Ok(raw) => raw,
@@ -332,6 +365,7 @@ impl Presence {
             }
             r.members
                 .iter()
+                .filter(|(_, m)| !m.stale)
                 .map(|(id, m)| (*id, &m.tx, m.anon_view.load(Ordering::Acquire)))
                 .chain(
                     r.watchers
@@ -389,10 +423,11 @@ impl Presence {
         }
     }
 
-    /// Rooms followed here, with the connections that are in them.
-    fn local_rooms(&self) -> Vec<(Room, Vec<String>)> {
+    /// Rooms with local members (whose Valkey hash fields need `HEXPIRE`).
+    fn member_rooms(&self) -> Vec<(Room, Vec<String>)> {
         self.rooms()
             .iter()
+            .filter(|(_, r)| !r.members.is_empty())
             .map(|(room, r)| {
                 (
                     room.clone(),
@@ -400,6 +435,24 @@ impl Presence {
                 )
             })
             .collect()
+    }
+
+    /// Rooms that need periodic expiry checks: rooms with local members, rooms whose initial
+    /// read failed (`last_sent` is `None`), or watched rooms with at least one known user.
+    /// Empty watcher-only list rooms are skipped (remote joins arrive via pub/sub `rt:pc`).
+    fn refreshable_rooms(&self) -> Vec<Room> {
+        self.rooms()
+            .iter()
+            .filter(|(_, r)| {
+                !r.members.is_empty() || r.last_sent.as_ref().is_none_or(|u| !u.is_empty())
+            })
+            .map(|(room, _)| room.clone())
+            .collect()
+    }
+
+    /// Every room currently followed here (members or watchers), used on pub/sub reconnect gaps.
+    fn all_rooms(&self) -> Vec<Room> {
+        self.rooms().keys().cloned().collect()
     }
 
     fn has_room(&self, room: &Room) -> bool {
@@ -458,32 +511,68 @@ impl Presence {
             }
             if restored {
                 self.announce(&room).await;
+                self.refresh(&room, None).await;
             }
         }
     }
 
     /// Keeps this instance's fields alive and notices entries that expired elsewhere.
-    pub async fn heartbeat(self: Arc<Self>, every: Duration, mut stop: watch::Receiver<bool>) {
-        let mut tick = tokio::time::interval(every);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                _ = tick.tick() => {}
-                _ = stop.changed() => return,
+    /// TTL renewal (`HEXPIRE`) and remote-expiry refreshes run on independent, staggered loops
+    /// so a burst of watched rooms can never starve `HEXPIRE` of live members or race `touch`.
+    pub async fn heartbeat(self: Arc<Self>, every: Duration, stop: watch::Receiver<bool>) {
+        let touch = {
+            let this = Arc::clone(&self);
+            let mut stop = stop.clone();
+            async move {
+                let mut tick = tokio::time::interval(every);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        _ = tick.tick() => {}
+                        _ = stop.changed() => return,
+                    }
+                    let rooms = this.member_rooms();
+                    if rooms.is_empty() {
+                        continue;
+                    }
+                    match this.store.presence_touch(&rooms, this.ttl_secs).await {
+                        Ok(missing) if !missing.is_empty() => this.restore_missing(missing).await,
+                        Ok(_) => {}
+                        Err(e) => warn!(error = %e, "presence: heartbeat failed"),
+                    }
+                }
             }
-            let rooms = self.local_rooms();
-            if rooms.is_empty() {
-                continue;
+        };
+        let sweep = {
+            let this = Arc::clone(&self);
+            let mut stop = stop;
+            async move {
+                // Stagger half a period behind `touch` so Valkey wipes are restored before `sweep`
+                // reads the hash and peak Valkey traffic is spread across the interval.
+                let mut tick =
+                    tokio::time::interval_at(tokio::time::Instant::now() + every / 2, every);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        _ = tick.tick() => {}
+                        _ = stop.changed() => return,
+                    }
+                    let rooms = this.refreshable_rooms();
+                    if rooms.is_empty() {
+                        continue;
+                    }
+                    tokio::select! {
+                        _ = stop.changed() => return,
+                        _ = futures_util::stream::iter(rooms)
+                            .for_each_concurrent(16, |room| {
+                                let this = Arc::clone(&this);
+                                async move { this.refresh(&room, None).await }
+                            }) => {}
+                    }
+                }
             }
-            match self.store.presence_touch(&rooms, self.ttl_secs).await {
-                Ok(missing) if !missing.is_empty() => self.restore_missing(missing).await,
-                Ok(_) => {}
-                Err(e) => warn!(error = %e, "presence: heartbeat failed"),
-            }
-            for (room, _) in &rooms {
-                self.refresh(room, None).await;
-            }
-        }
+        };
+        tokio::join!(touch, sweep);
     }
 
     /// Reacts to changes announced by other instances.
@@ -500,7 +589,7 @@ impl Presence {
                     Received::Message(text) => text,
                     // Changes may have been missed: every local room is read again.
                     Received::Gap => {
-                        for (room, _) in self.local_rooms() {
+                        for room in self.all_rooms() {
                             self.refresh(&room, None).await;
                         }
                         continue;
@@ -622,6 +711,66 @@ mod tests {
             forward[0].anon.as_ref().map(|a| a.name.as_str()),
             Some("Support"),
             "anonymization preserved when any connection requires it"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_serializes_across_empty_and_rejoin() {
+        let registry = Registry::new(10, 100);
+        let presence = Presence::new(Store::disconnected(), registry, 30);
+        let room = Room::parse("Ticket:99", &["Ticket".into()]).unwrap();
+        let (tx1, _rx1) = mpsc::channel(4);
+        let (tx2, _rx2) = mpsc::channel(4);
+        let c1 = Uuid::new_v4();
+        let c2 = Uuid::new_v4();
+
+        // Member 1 joins and an in-flight refresh acquires the room's refresh lock.
+        presence
+            .rooms()
+            .entry(room.clone())
+            .or_default()
+            .members
+            .insert(
+                c1,
+                LocalMember {
+                    tx: tx1,
+                    anon_view: Arc::new(AtomicBool::new(false)),
+                    entry_json: "{}".into(),
+                    stale: false,
+                },
+            );
+        let inflight_guard = presence.refresh_locks.lock(&room).await;
+
+        // Room empties, then member 2 re-joins while the first refresh is still in flight.
+        presence.remove(&room, |r| r.members.remove(&c1));
+        presence
+            .rooms()
+            .entry(room.clone())
+            .or_default()
+            .members
+            .insert(
+                c2,
+                LocalMember {
+                    tx: tx2,
+                    anon_view: Arc::new(AtomicBool::new(false)),
+                    entry_json: "{}".into(),
+                    stale: false,
+                },
+            );
+
+        // A new refresh MUST block behind the in-flight refresh rather than racing it.
+        let waited =
+            tokio::time::timeout(Duration::from_millis(50), presence.refresh(&room, Some(c2)))
+                .await;
+        assert!(
+            waited.is_err(),
+            "second refresh ran concurrently with in-flight refresh across empty -> re-join"
+        );
+        drop(inflight_guard);
+        presence.refresh(&room, Some(c2)).await;
+        assert!(
+            presence.refresh_locks.is_empty(),
+            "presence refresh_locks must be empty once refreshes complete"
         );
     }
 }

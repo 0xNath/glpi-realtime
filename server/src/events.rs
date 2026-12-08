@@ -211,6 +211,9 @@ pub enum Delivery {
     Room(Room, Arc<Batch>),
     /// Encoded `notification` frame, already targeted.
     Text(String),
+    /// Encoded room-scoped frame (e.g. `lock`): delivered only while the member is still
+    /// subscribed to `Room` and not waiting on a `regrant`.
+    RoomText(Room, Arc<String>),
     /// Encoded draft frame (`draft`, `draft_info`, `draft_request`): the connection checks in
     /// FIFO order that it still holds a live, non-stale grant allowing `Kind`.
     DraftFrame(Room, Arc<String>, Kind),
@@ -393,10 +396,15 @@ impl Hub {
         self.rooms.lock().keys().cloned().collect()
     }
 
-    /// An encoded frame to every local member of a room.
+    /// An encoded frame to every local member of a room (gated on non-stale membership).
     pub fn broadcast(&self, room: &Room, text: &str) {
-        for (id, tx) in self.rooms.targets(room) {
-            self.deliver(id, &tx, Delivery::Text(text.to_owned()));
+        let targets = self.rooms.targets(room);
+        if targets.is_empty() {
+            return;
+        }
+        let text = Arc::new(text.to_owned());
+        for (id, tx) in targets {
+            self.deliver(id, &tx, Delivery::RoomText(room.clone(), Arc::clone(&text)));
         }
     }
 
