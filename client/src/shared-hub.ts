@@ -558,6 +558,12 @@ export class SharedHub {
         this.sendUpstream(wire, { portId: p.id, clientId });
         return;
       }
+      case "world_move": {
+        if (p.rooms.has("World:0")) {
+          this.sendUpstream(wire, { portId: p.id, clientId, room: "World:0" });
+        }
+        return;
+      }
       default:
         assertNever(wire);
     }
@@ -959,6 +965,12 @@ export class SharedHub {
           if (p.watched.length === 0) continue;
           const rooms = p.watched.filter((r) => active.has(r));
           this.sendMsgToPort(p.id, { v: VERSION, t: "watching", rooms });
+        }
+        return;
+      }
+      case "world_peer": {
+        for (const pid of this.roomPorts.get("World:0") ?? []) {
+          this.sendMsgToPort(pid, msg);
         }
         return;
       }

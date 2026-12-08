@@ -34,10 +34,14 @@ as_root test -f "$PLUGINS/realtime/setup.php" \
 if [[ ! -f "$ROOT/plugin/public/realtime.js" ]] ||
    [[ ! -f "$ROOT/plugin/public/realtime-worker.js" ]] ||
    [[ ! -f "$ROOT/plugin/public/realtime.css" ]] ||
+   [[ ! -f "$ROOT/plugin/public/realtime-world.js" ]] ||
+   [[ ! -f "$ROOT/plugin/public/realtime-world.css" ]] ||
    [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime.js" -print -quit)" ]] ||
    [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime-worker.js" -print -quit)" ]] ||
-   [[ -n "$(find "$ROOT/client/src" -name '*.css' -newer "$ROOT/plugin/public/realtime.css" -print -quit)" ]]; then
-    die "plugin/public/realtime.{js,css} or realtime-worker.js is missing or older than client/src: run 'npm run build' in client/ first"
+   [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime-world.js" -print -quit)" ]] ||
+   [[ -n "$(find "$ROOT/client/src" -name '*.css' -newer "$ROOT/plugin/public/realtime.css" -print -quit)" ]] ||
+   [[ -n "$(find "$ROOT/client/src" -name '*.css' -newer "$ROOT/plugin/public/realtime-world.css" -print -quit)" ]]; then
+    die "plugin/public/realtime*.{js,css} is missing or older than client/src: run 'npm run build' in client/ first"
 fi
 
 WORK="$(mktemp -d)"
