@@ -72,8 +72,8 @@ flags (`read`, `update`, `solve`, `add_followup`, `see_public_followup`,
 `see_private_task`, `see_private_task_groups`, `see_validation`). If an administrator
 changes a profile, group, or entity—or deactivates the user—`RightsWatch` immediately
 deletes the affected grants/sessions, invalidates `rt:ic:*`, and notifies the Rust server
-(which also refreshes `rt:s:{hash}` on `sub` / resubscribe after `regrant` and on `resync`
-so group membership and helpdesk anonymization stay in sync).
+(which also refreshes `rt:s:{hash}` on `sub` / resubscribe after `regrant`, `watch`, and
+`resync` so group membership and helpdesk anonymization stay in sync).
 
 ```mermaid
 sequenceDiagram

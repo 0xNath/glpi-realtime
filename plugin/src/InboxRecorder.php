@@ -284,6 +284,10 @@ final class InboxRecorder
             if ($gone !== []) {
                 InboxBuffer::cleanup("$type:$id", $gone);
             }
+            if ((int) ($f['type'] ?? 0) === CommonITILActor::ASSIGN && !Inbox::dir()->hasAssignee($type, $id)) {
+                // Removing the last assignee puts the item back into every technician's "New" queue.
+                InboxBuffer::invalidateAllCaches();
+            }
             return;
         }
         if ($action !== 'add' && !($action === 'update' && in_array('type', $updates, true))) {
@@ -292,6 +296,9 @@ final class InboxRecorder
         $role = (int) ($f['type'] ?? 0);
         $channel = $isUser ? 'direct' : 'group';
         if ($role === CommonITILActor::ASSIGN) {
+            // Assigning an item can remove it from every technician's "New" (unassigned) queue,
+            // and the acting user is skipped by InboxBuffer::add(): invalidate cached bell lists.
+            InboxBuffer::invalidateAllCaches();
             foreach ($members as $uid) {
                 InboxBuffer::add($uid, $type, $id, Inbox::ASSIGNED, $channel, [], $f);
             }

@@ -25,7 +25,11 @@ else
     return {'not_found', ''}
   end
   local slot = redis.call('HGET', KEYS[2], ARGV[5])
-  if not slot then
+  if slot then
+    if string.sub(slot, 1, 4) == 'img:' and slot ~= ('img:' .. ARGV[1]) then
+      return {'locked_slot', ''}
+    end
+  else
     local existing = redis.call('HGETALL', KEYS[2])
     if (#existing / 2) >= tonumber(ARGV[6]) then
       return {'too_many_drafts', ''}

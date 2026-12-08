@@ -46,15 +46,15 @@ multiplexing instead of falling back to direct per-tab WebSockets).
     external/GET-CSRF `<img src>`, unsafe `<a href>` schemes, CSS `url()`, and inline
     event handlers before TinyMCE insertion; resolved all CodeQL JavaScript/TypeScript
     alerts.
-  - Scoped browser `localStorage` draft backups and `BroadcastChannel` inbox/timeline
-    message payloads by the active GLPI user, profile, and interface
-    (`<meta name="glpi-realtime-user">`) to prevent cross-account leaks on shared browser
-    profiles.
+  - Scoped browser `localStorage` draft backups, `BroadcastChannel` inbox/timeline message
+    payloads, and `SharedWorker` instances by the active GLPI user, profile, and interface
+    (`<meta name="glpi-realtime-user">`, failing closed to direct WebSockets when
+    unscoped) to prevent cross-profile and cross-account leaks on shared browser profiles.
 - **Security** — Rust server authorization & DoS hardening:
   - Enforced live room grants on queued FIFO `draft` / `watch` deliveries, `unlock`, and
     cross-instance `draft_handoff` (including `draft_kinds` masks), fail-closed
     `WatchRegrant`, and live `refresh_session()` (`groups` + `anon_view`) on `sub` /
-    resubscribe after `regrant` and `resync`.
+    resubscribe after `regrant`, `watch`, and `resync`.
   - Bounded pre-draft `draft_image_put` room slots (`MAX_DRAFTS_PER_ROOM` = 8, 60 s
     connection-bound reservation TTL promoted on `draft`), bounded per-`(room, conn)`
     draft watchers indexed by room, rate-limited rejected binary frames, and aborted slow

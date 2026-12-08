@@ -43,9 +43,8 @@ already prevents the cookie from being sent from another site).
   grants `SEEPRIVATE` on the item's entity.
 - Rights changes on an item (actor removed or demoted, entity moved) delete every grant on
   it. Members receive no further event, draft frame or watch notification until GLPI
-  grants them again (`regrant`), and are removed from the item after 30 s otherwise. On
-  `sub`, the server also re-reads `rt:s:{hash}` so updated groups and helpdesk
-  anonymization take effect immediately without reconnecting. `ajax/grant.php` deletes the
+  grants them again (`regrant`), and are removed from the item after 30 s otherwise. On `sub`, `watch`, and `resync`, the server also re-reads `rt:s:{hash}` so updated groups
+  and helpdesk anonymization take effect immediately without reconnecting. `ajax/grant.php` deletes the
   grant when GLPI refuses `READ`.
 - Notifications are addressed by user id, chosen by the plugin among the item's actors
   (and technicians of its entity for unassigned items). The WebSocket frame carries the
@@ -102,9 +101,11 @@ strips dangerous elements, inline event handlers, CSS `url()`/`@import`, unsafe 
 schemes (`javascript:`, `data:`, protocol-relative `//`) in `<a href>`, and external or
 GET-CSRF `<img src>` URLs (allowing only safe inline image data URLs and GLPI document
 paths), defending against mutation XSS (mXSS).
-Browser-side draft backups and cross-tab channels (`localStorage`, `BroadcastChannel`) are
-scoped by the logged-in user ID (`<meta name="glpi-realtime-user">`) so switching accounts
-in a shared browser profile never leaks drafts or cached inbox/timeline data across users.
+Browser-side draft backups, cross-tab channels (`localStorage`, `BroadcastChannel`), and
+the `SharedWorker` multiplexer name (`realtime-worker.js`) are scoped by the active GLPI
+user, interface, and profile (`<meta name="glpi-realtime-user">`, failing closed to direct
+WebSockets when unscoped) so switching profiles or accounts in a shared browser profile
+never leaks drafts, WebSocket sessions, or cached room/inbox/timeline data.
 
 The server checks the writer's and each follower's grant flags (including live checks on
 `draft_watch`, `draft_handoff` and queued deliveries), as for a private answer whatever

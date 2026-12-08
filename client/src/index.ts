@@ -198,6 +198,7 @@ function boot(): void {
     WebSocket: createWebSocketFactory({
       workerUrl: workerUrlFor(document, rootDoc),
       win: window,
+      scope: initialScope,
       onTransport: (kind) => diagnostics.setTransport(kind),
     }),
     diagnostics,

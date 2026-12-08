@@ -234,3 +234,76 @@ async fn regrant_evicts_watched_room_when_grant_is_deleted() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn watch_refreshes_session_anon_view_and_revocation() {
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.revocation.keyspace_events = false;
+    cfg.revocation.sweep_interval_secs = 3600;
+    let (srv, addr) = start(cfg).await;
+
+    // Alice is a support agent with an anonymized display name for helpdesk viewers.
+    let alice = session(&vk, 10, "Alice Real").await;
+    let alice_hash = glpi_realtime::auth::token_hash(&alice);
+    let _: () = vk
+        .client
+        .hset(
+            format!("rt:s:{alice_hash}"),
+            (
+                "anon",
+                r##"{"name":"Helpdesk Agent","avatar":{"picture":"","initials":"HA","color":"#888888","fg":"#ffffff"}}"##,
+            ),
+        )
+        .await
+        .unwrap();
+    grant(&vk, &alice, "Ticket:5", &[("read", "1")]).await;
+    let mut a = on_item(addr, &alice, "Ticket:5").await;
+    recv_presence(&mut a, "Ticket:5").await;
+
+    // Bob initially connects with anon_view = 0 (Entity A without anonymization).
+    let bob = session(&vk, 22, "Bob").await;
+    let bob_hash = glpi_realtime::auth::token_hash(&bob);
+    grant(&vk, &bob, "Ticket:5", &[("read", "1")]).await;
+    let mut b = connect(addr, Some(ORIGIN), Some(&bob)).await.unwrap();
+    recv(&mut b).await;
+
+    // GLPI updates Bob's session to Entity B with anonymize_support_agents enabled (anon_view = 1).
+    let _: () = vk
+        .client
+        .hset(format!("rt:s:{bob_hash}"), ("anon_view", "1"))
+        .await
+        .unwrap();
+
+    // Bob watches the ticket list: watch() must refresh session so Alice is anonymized.
+    send(
+        &mut b,
+        json!({"v":1,"id":1,"t":"watch","rooms":["Ticket:5"]}),
+    )
+    .await;
+    assert_eq!(recv(&mut b).await["t"], "watching");
+    let p = recv_presence(&mut b, "Ticket:5").await;
+    let alice_entry = p["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["id"] == 10)
+        .expect("Alice in watched presence");
+    assert_eq!(
+        alice_entry["name"], "Helpdesk Agent",
+        "watch() must refresh anon_view from Valkey before pushing presence"
+    );
+
+    // If Bob's session is revoked while keyspace_events=false, watch() closes with bye{revoked}.
+    let _: () = vk.client.del(format!("rt:s:{bob_hash}")).await.unwrap();
+    send(
+        &mut b,
+        json!({"v":1,"id":2,"t":"watch","rooms":["Ticket:5"]}),
+    )
+    .await;
+    let bye = recv_matching(&mut b, Duration::from_secs(3), |m| m["t"] == "bye")
+        .await
+        .expect("revoked session must receive bye on watch");
+    assert_eq!(bye["reason"], "revoked");
+    srv.stop().await.unwrap();
+}
