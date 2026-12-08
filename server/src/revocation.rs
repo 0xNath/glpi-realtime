@@ -68,7 +68,9 @@ pub async fn keyspace(
     let key_prefix = store.session_key("");
     let pattern = format!("__keyspace@{}__:{key_prefix}*", cfg.valkey.db);
     if let Err(e) = sub.psubscribe(pattern).await {
-        return warn!(error = %e, "keyspace subscriber disabled");
+        warn!(error = %e, "keyspace subscriber disabled");
+        let _ = sub.quit().await;
+        return;
     }
     info!("listening to keyspace notifications for session revocation");
     loop {

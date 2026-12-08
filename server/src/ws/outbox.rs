@@ -53,7 +53,7 @@ pub(super) fn spawn(
     let writer_anon = Arc::clone(&anon_flag);
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
-            let anon = writer_anon.load(Ordering::Relaxed);
+            let anon = writer_anon.load(Ordering::Acquire);
             let m = match m {
                 Message::Text(t) => match crate::avatar::anonymize(t.as_str(), anon) {
                     Cow::Borrowed(_) => Message::Text(t),
@@ -80,7 +80,7 @@ pub(super) fn spawn(
 impl Outbox {
     /// Updates whether outgoing frames must anonymize support agents (after session refresh).
     pub(super) fn set_anon_view(&self, v: bool) {
-        self.anon_view.store(v, Ordering::Relaxed);
+        self.anon_view.store(v, Ordering::Release);
     }
 
     /// Queues a frame without waiting: a full queue means the client does not keep up.
@@ -106,5 +106,10 @@ impl Outbox {
     /// For the presence tracker, which writes to this connection itself.
     pub(super) fn sender(&self) -> mpsc::Sender<Message> {
         self.tx.clone()
+    }
+
+    /// Shared `anon_view` flag so broadcast fan-outs can pre-anonymize once per visibility class.
+    pub(super) fn anon_view(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.anon_view)
     }
 }

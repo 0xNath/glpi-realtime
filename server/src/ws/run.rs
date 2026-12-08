@@ -117,26 +117,40 @@ impl Connection {
     async fn on_frame(&mut self, msg: Message) -> Flow {
         match msg {
             Message::Text(text) => {
-                metrics::counter!("rt_messages_in_total").increment(1);
-                let allowed = self.limiter.check().is_ok()
-                    && self.app.user_limiter.check_key(&self.session.uid).is_ok();
-                if allowed {
-                    self.dispatch(&text).await
-                } else {
-                    self.violations += 1;
-                    if self.violations > self.app.cfg.limits.max_violations {
-                        Err(End::Bye(ByeReason::Policy))
-                    } else {
-                        self.error(ErrorCode::RateLimited, "slow down", None)
-                    }
+                if let Some(flow) = self.check_rate_limit() {
+                    return flow;
                 }
+                self.dispatch(&text).await
             }
-            Message::Binary(_) => self.error(
-                ErrorCode::BadRequest,
-                "binary frames are not supported yet",
-                None,
-            ),
+            Message::Binary(_) => {
+                if let Some(flow) = self.check_rate_limit() {
+                    return flow;
+                }
+                self.error(
+                    ErrorCode::BadRequest,
+                    "binary frames are not supported yet",
+                    None,
+                )
+            }
             Message::Ping(_) | Message::Pong(_) | Message::Close(_) => Ok(()),
+        }
+    }
+
+    /// Applies per-connection and per-user rate limits to every incoming client frame.
+    /// Returns `Some(flow)` if the frame was rejected (rate_limited or policy close).
+    fn check_rate_limit(&mut self) -> Option<Flow> {
+        metrics::counter!("rt_messages_in_total").increment(1);
+        let allowed = self.limiter.check().is_ok()
+            && self.app.user_limiter.check_key(&self.session.uid).is_ok();
+        if allowed {
+            None
+        } else {
+            self.violations += 1;
+            if self.violations > self.app.cfg.limits.max_violations {
+                Some(Err(End::Bye(ByeReason::Policy)))
+            } else {
+                Some(self.error(ErrorCode::RateLimited, "slow down", None))
+            }
         }
     }
 
@@ -265,7 +279,7 @@ impl Connection {
             };
             let entry = self.entry(j.since, j.composing.clone(), Some(mask));
             self.app.presence.update(room, self.reg.id, entry).await;
-            self.app.drafts.writer_left(room, &self.conn).await;
+            self.app.drafts.writer_left(room, &self.conn, false).await;
         }
         Ok(())
     }
@@ -285,8 +299,10 @@ impl Connection {
 
         let Self { out, reg, .. } = self;
         match end {
-            End::Gone => drop(out),
-            End::Slow => writer.abort(),
+            End::Gone | End::Slow | End::Bye(ByeReason::Slow) => {
+                drop(out);
+                writer.abort();
+            }
             End::Bye(r) => {
                 let _ = out.send(&ServerMsg::Bye { reason: r }, None);
                 let _ = out.push(Message::Close(Some(CloseFrame {
@@ -294,8 +310,15 @@ impl Connection {
                     reason: Utf8Bytes::from_static(r.label()),
                 })));
                 drop(out);
-                // Leave the client a moment to read `bye`, but never hang on a dead peer.
-                let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+                // Leave the client a moment to read `bye`, but abort on timeout so a dead peer
+                // never leaks a detached writer task or socket FD.
+                let abort = writer.abort_handle();
+                if tokio::time::timeout(Duration::from_secs(2), writer)
+                    .await
+                    .is_err()
+                {
+                    abort.abort();
+                }
             }
         }
         drop(reg);

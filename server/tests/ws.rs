@@ -516,3 +516,41 @@ async fn edits_outside_a_joined_room_are_refused() {
     assert_eq!(m["t"], "pong", "{m}");
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn binary_frames_are_rate_limited_and_close_on_policy() {
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.limits.messages_per_second = 1;
+    cfg.limits.burst = 2;
+    cfg.limits.max_violations = 2;
+    let (srv, addr) = start(cfg).await;
+    let tok = session(&vk, 88, "bin").await;
+    let mut ws = connect(addr, Some(ORIGIN), Some(&tok)).await.unwrap();
+    recv(&mut ws).await;
+
+    for _ in 0..8 {
+        let _ = ws.send(Message::Binary(vec![0u8, 1, 2, 3].into())).await;
+    }
+    let mut seen = Vec::new();
+    while let Some(m) = recv_within(&mut ws, Duration::from_secs(2)).await {
+        let label = m["code"]
+            .as_str()
+            .or(m["reason"].as_str())
+            .or(m["t"].as_str())
+            .unwrap()
+            .to_string();
+        seen.push(label);
+    }
+    assert_eq!(
+        seen,
+        [
+            "bad_request",
+            "bad_request",
+            "rate_limited",
+            "rate_limited",
+            "policy"
+        ]
+    );
+    srv.stop().await.unwrap();
+}

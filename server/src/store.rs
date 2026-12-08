@@ -407,28 +407,42 @@ impl Store {
     }
 
     /// Refreshes the TTL of this instance's fields, one pipeline for all rooms.
+    /// Returns any `(room, missing_conns)` for which `HEXPIRE` reported `-2` (missing field,
+    /// e.g. after a Valkey restart or network partition longer than `presence_ttl_secs`).
     pub async fn presence_touch(
         &self,
         rooms: &[(Room, Vec<String>)],
         ttl_secs: i64,
-    ) -> Result<(), Error> {
-        if rooms.is_empty() {
-            return Ok(());
+    ) -> Result<Vec<(Room, Vec<String>)>, Error> {
+        let active: Vec<&(Room, Vec<String>)> =
+            rooms.iter().filter(|(_, c)| !c.is_empty()).collect();
+        if active.is_empty() {
+            return Ok(vec![]);
         }
         timed("presence", async {
-            for chunk in rooms.chunks(500) {
+            let mut missing = Vec::new();
+            for chunk in active.chunks(500) {
                 let client = self.client()?;
                 let pipe = client.pipeline();
                 for (room, conns) in chunk {
-                    if !conns.is_empty() {
-                        let _: () = pipe
-                            .hexpire(self.presence_key(room), ttl_secs, None, conns.clone())
-                            .await?;
+                    let _: () = pipe
+                        .hexpire(self.presence_key(room), ttl_secs, None, conns.clone())
+                        .await?;
+                }
+                let res: Vec<Vec<i64>> = pipe.all().await?;
+                for ((room, conns), codes) in chunk.iter().zip(res) {
+                    let expired: Vec<String> = conns
+                        .iter()
+                        .zip(codes)
+                        .filter(|&(_, code)| code == -2)
+                        .map(|(conn, _)| conn.clone())
+                        .collect();
+                    if !expired.is_empty() {
+                        missing.push((room.clone(), expired));
                     }
                 }
-                let _: Vec<Value> = pipe.all().await?;
             }
-            Ok(())
+            Ok(missing)
         })
         .await
     }

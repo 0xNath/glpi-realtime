@@ -62,6 +62,7 @@ impl Connection {
                 self.reg.id,
                 self.entry(since, None, Some(drafts::allowed_kinds_mask(&grant))),
                 self.out.sender(),
+                self.out.anon_view(),
             )
             .await;
         // Who edits the fields, right away.
@@ -174,20 +175,24 @@ impl Connection {
         self.app.presence.leave(r, self.reg.id).await;
         // After presence: our drafts are then seen as left, ready to be taken over.
         self.app.drafts.unwatch_all(r, self.reg.id);
-        self.app.drafts.writer_left(r, &self.conn).await;
+        self.app.drafts.writer_left(r, &self.conn, true).await;
     }
 
     /// `watch`: presence of list rows, for items this session may read.
     pub(super) async fn watch(&mut self, rooms: &[String], id: Option<u32>) -> Flow {
-        let mut wanted: Vec<Room> = vec![];
+        let max = self.app.cfg.limits.max_watched_rooms;
+        let mut seen: HashSet<Room> = HashSet::with_capacity(rooms.len().min(max));
+        let mut wanted: Vec<Room> = Vec::with_capacity(rooms.len().min(max));
         for raw in rooms {
+            if wanted.len() >= max {
+                break;
+            }
             if let Some(r) = self.parse_room(raw)
-                && !wanted.contains(&r)
+                && seen.insert(r.clone())
             {
                 wanted.push(r);
             }
         }
-        wanted.truncate(self.app.cfg.limits.max_watched_rooms);
         metrics::counter!("rt_watch_total").increment(1);
         let readable = match self.app.store.readable(&self.hash, &wanted).await {
             Ok(v) => v,
@@ -217,7 +222,7 @@ impl Connection {
         for r in added {
             self.app
                 .presence
-                .watch(&r, self.reg.id, self.out.sender())
+                .watch(&r, self.reg.id, self.out.sender(), self.out.anon_view())
                 .await;
         }
         Ok(())
