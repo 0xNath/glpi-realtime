@@ -244,14 +244,14 @@ test("a live draft updates via incremental draft_patch and hands off cleanly to 
 
   // Start a draft long enough (>64 unchanged bytes) that a small edit uses incremental draft_patch.
   await openAnswer(alice.page, "ITILFollowup");
-  const baseText = `Incremental draft patch test body with enough unchanged prefix bytes for UTF-8 diffing (${Date.now()})`;
+  const baseText = `Incremental draft patch test body with enough unchanged prefix bytes for UTF-8 diffing - ${Date.now()}`;
   await typeAnswer(alice.page, "ITILFollowup", baseText);
 
   const placeholder = bob.page.locator(".itil-timeline > .glpi-rt-composing:not(.glpi-rt-draft-left)");
   await expect(placeholder).toContainText(/alice/i);
   await placeholder.getByRole("button", { name: /rejoindre|join/i }).click();
   const frame = placeholder.locator("iframe[sandbox]");
-  await expect(frame).toHaveAttribute("srcdoc", new RegExp(baseText.replace(/[()]/g, "\\$&")));
+  await expect.poll(() => frame.getAttribute("srcdoc")).toContain(baseText);
   await waitForFrame(
     alice,
     (f) => f.t === "draft_info" && f.room === ticket.room && f.kind === "followup" && typeof f.rev === "number" && f.rev >= 1,
