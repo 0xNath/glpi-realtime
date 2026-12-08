@@ -66,6 +66,7 @@ impl Connection {
                 stale_until: None,
                 composing: None,
                 has_locked: false,
+                pending_downgrade: false,
             },
         );
         self.app.hub.update_grant(&r, self.reg.id, grant.clone());
@@ -145,14 +146,21 @@ impl Connection {
                 if let Some(j) = self.rooms.get_mut(&r) {
                     was_stale = j.stale_until.take().is_some();
                     let old_grant = std::mem::replace(&mut j.grant, g.clone());
-                    downgrade = Some((old_grant, j.has_locked));
+                    downgrade = Some((old_grant, j.has_locked, j.pending_downgrade));
                     presence_update = Some((j.since, j.composing.clone()));
                 }
                 self.app.hub.update_grant(&r, self.reg.id, g.clone());
                 self.app.drafts.refresh_grant(&r, self.reg.id, &g);
-                if let Some((old_grant, has_locked)) = downgrade {
-                    self.enforce_grant_downgrade(&r, &old_grant, &g, has_locked)
+                if let Some((old_grant, has_locked, retry_pending)) = downgrade {
+                    let ok = self
+                        .enforce_grant_downgrade(&r, &old_grant, &g, has_locked, retry_pending)
                         .await;
+                    if let Some(j) = self.rooms.get_mut(&r) {
+                        j.pending_downgrade = !ok;
+                    }
+                    if !ok {
+                        self.schedule_resync_retry();
+                    }
                 }
                 self.out.send(&ServerMsg::Subscribed { room }, id)?;
                 if let Some((since, composing)) = presence_update {
@@ -435,16 +443,29 @@ impl Connection {
                     if let Some(j) = self.rooms.get_mut(&room) {
                         let old_mask = drafts::allowed_kinds_mask(&j.grant);
                         let old_grant = std::mem::replace(&mut j.grant, g.clone());
-                        downgrade = Some((old_grant, j.has_locked));
+                        downgrade = Some((old_grant, j.has_locked, j.pending_downgrade));
                         if new_mask != old_mask {
                             presence_update = Some((j.since, j.composing.clone()));
                         }
                     }
                     self.app.hub.update_grant(&room, self.reg.id, g.clone());
                     self.app.drafts.refresh_grant(&room, self.reg.id, &g);
-                    if let Some((old_grant, has_locked)) = downgrade {
-                        self.enforce_grant_downgrade(&room, &old_grant, &g, has_locked)
+                    if let Some((old_grant, has_locked, retry_pending)) = downgrade {
+                        let ok = self
+                            .enforce_grant_downgrade(
+                                &room,
+                                &old_grant,
+                                &g,
+                                has_locked,
+                                retry_pending,
+                            )
                             .await;
+                        if let Some(j) = self.rooms.get_mut(&room) {
+                            j.pending_downgrade = !ok;
+                        }
+                        if !ok {
+                            incomplete = true;
+                        }
                     }
                     if let Some((since, composing)) = presence_update {
                         let entry = self.entry(since, composing, Some(new_mask));
@@ -479,43 +500,61 @@ impl Connection {
     }
 
     /// Releases any held lock whose right was revoked and opens handoff on any active draft
-    /// whose kind is no longer permitted after a partial grant downgrade.
+    /// whose kind is no longer permitted after a partial grant downgrade. Returns `false` if a
+    /// transient Valkey error prevented full cleanup so the caller schedules a retry.
     async fn enforce_grant_downgrade(
         &self,
         room: &Room,
         old: &Grant,
         new: &Grant,
         has_locked: bool,
-    ) {
+        retry_pending: bool,
+    ) -> bool {
+        let mut ok = true;
         if has_locked {
-            let lost_fields = (locks::can_hold_lock(old, Scope::Fields, None)
-                && !locks::can_hold_lock(new, Scope::Fields, None))
+            let lost_fields = retry_pending
+                || (locks::can_hold_lock(old, Scope::Fields, None)
+                    && !locks::can_hold_lock(new, Scope::Fields, None))
                 || (locks::can_hold_lock(old, Scope::Fields, Some("solution"))
                     && !locks::can_hold_lock(new, Scope::Fields, Some("solution")))
                 || (locks::can_hold_lock(old, Scope::Fields, Some("pending"))
                     && !locks::can_hold_lock(new, Scope::Fields, Some("pending")));
-            if lost_fields {
-                self.app
+            if lost_fields
+                && self
+                    .app
                     .locks
                     .release_if_unauthorized(room, Scope::Fields, &self.conn, new)
-                    .await;
-            }
-            if locks::can_hold_lock(old, Scope::Solution, None)
-                && !locks::can_hold_lock(new, Scope::Solution, None)
+                    .await
+                    .is_err()
             {
-                self.app
+                ok = false;
+            }
+            let lost_solution = retry_pending
+                || (locks::can_hold_lock(old, Scope::Solution, None)
+                    && !locks::can_hold_lock(new, Scope::Solution, None));
+            if lost_solution
+                && self
+                    .app
                     .locks
                     .release_if_unauthorized(room, Scope::Solution, &self.conn, new)
-                    .await;
+                    .await
+                    .is_err()
+            {
+                ok = false;
             }
         }
         let lost_draft_kinds = drafts::allowed_kinds_mask(old) & !drafts::allowed_kinds_mask(new);
-        if lost_draft_kinds != 0 {
-            self.app
+        if (retry_pending || lost_draft_kinds != 0)
+            && self
+                .app
                 .drafts
                 .release_unauthorized_writer(room, &self.conn, new)
-                .await;
+                .await
+                .is_err()
+        {
+            ok = false;
         }
+        ok
     }
 
     fn schedule_resync_retry(&mut self) {

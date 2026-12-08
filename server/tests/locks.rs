@@ -715,3 +715,218 @@ async fn partial_right_downgrade_releases_unauthorized_locks() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn partial_right_downgrade_checks_fields_lock_reason_pending_and_solution() {
+    use fred::prelude::*;
+
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 81, "Alice").await;
+    let bob = session(&vk, 82, "Bob").await;
+    let alice_hash = glpi_realtime::auth::token_hash(&alice);
+    grant(
+        &vk,
+        &alice,
+        "Ticket:93",
+        &[
+            ("read", "1"),
+            ("update", "1"),
+            ("solve", "1"),
+            ("add_followup", "1"),
+            ("see_private_followup", "1"),
+        ],
+    )
+    .await;
+    grant(
+        &vk,
+        &bob,
+        "Ticket:93",
+        &[("read", "1"), ("update", "1"), ("solve", "1")],
+    )
+    .await;
+
+    let (mut a, _) = editor(addr, &alice, "Ticket:93").await;
+    let (mut b, _) = editor(addr, &bob, "Ticket:93").await;
+
+    // 1. Alice holds `fields` with reason="pending".
+    send(
+        &mut a,
+        json!({"v":1,"id":1,"t":"lock","room":"Ticket:93","scope":"fields","reason":"pending"}),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 1)
+            .await
+            .unwrap()["holder"]["reason"],
+        "pending"
+    );
+    recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "lock" && m["scope"] == "fields" && m["holder"]["id"] == 81
+    })
+    .await
+    .unwrap();
+
+    // Downgrade 1: drop `update` & `solve`, keep `add_followup + see_private_followup`.
+    // `reason="pending"` is still authorized -> Alice MUST keep the fields lock.
+    let _: i64 = vk
+        .client
+        .del(format!("rt:g:{alice_hash}:Ticket:93"))
+        .await
+        .unwrap();
+    grant(
+        &vk,
+        &alice,
+        "Ticket:93",
+        &[
+            ("read", "1"),
+            ("add_followup", "1"),
+            ("see_private_followup", "1"),
+        ],
+    )
+    .await;
+    let _: i64 = vk
+        .client
+        .publish(
+            "rt:ev",
+            json!({"room":"Ticket:93","by":{"id":1,"name":"Admin"},"regrant":true,"sessions":[alice_hash],"events":[]}).to_string(),
+        )
+        .await
+        .unwrap();
+    recv_matching(&mut a, Duration::from_secs(3), |m| m["t"] == "regrant")
+        .await
+        .unwrap();
+    send(&mut a, json!({"v":1,"id":2,"t":"sub","room":"Ticket:93"})).await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 2)
+            .await
+            .unwrap()["t"],
+        "subscribed"
+    );
+    send(
+        &mut b,
+        json!({"v":1,"id":3,"t":"lock","room":"Ticket:93","scope":"fields","force":false}),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 3)
+            .await
+            .unwrap()["holder"]["id"],
+        81,
+        "pending fields lock must remain held while add_followup + see_private_followup are kept"
+    );
+
+    // Downgrade 2: drop `see_private_followup` (keep `read + add_followup`).
+    // `reason="pending"` is no longer authorized -> fields lock MUST be released immediately.
+    let _: i64 = vk
+        .client
+        .del(format!("rt:g:{alice_hash}:Ticket:93"))
+        .await
+        .unwrap();
+    grant(
+        &vk,
+        &alice,
+        "Ticket:93",
+        &[("read", "1"), ("add_followup", "1")],
+    )
+    .await;
+    let _: i64 = vk
+        .client
+        .publish(
+            "rt:ev",
+            json!({"room":"Ticket:93","by":{"id":1,"name":"Admin"},"regrant":true,"sessions":[alice_hash],"events":[]}).to_string(),
+        )
+        .await
+        .unwrap();
+    recv_matching(&mut a, Duration::from_secs(3), |m| m["t"] == "regrant")
+        .await
+        .unwrap();
+    send(&mut a, json!({"v":1,"id":4,"t":"sub","room":"Ticket:93"})).await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 4)
+            .await
+            .unwrap()["t"],
+        "subscribed"
+    );
+    let released_pending = recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "lock" && m["scope"] == "fields" && m["holder"].is_null()
+    })
+    .await;
+    assert!(
+        released_pending.is_some(),
+        "pending fields lock must be released when see_private_followup is revoked"
+    );
+
+    // 2. Restore `update + solve`; Alice holds `fields` with reason="solution".
+    let _: i64 = vk
+        .client
+        .del(format!("rt:g:{alice_hash}:Ticket:93"))
+        .await
+        .unwrap();
+    grant(
+        &vk,
+        &alice,
+        "Ticket:93",
+        &[("read", "1"), ("update", "1"), ("solve", "1")],
+    )
+    .await;
+    send(&mut a, json!({"v":1,"id":5,"t":"sub","room":"Ticket:93"})).await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 5)
+            .await
+            .unwrap()["t"],
+        "subscribed"
+    );
+    send(
+        &mut a,
+        json!({"v":1,"id":6,"t":"lock","room":"Ticket:93","scope":"fields","reason":"solution"}),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 6)
+            .await
+            .unwrap()["holder"]["reason"],
+        "solution"
+    );
+    recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "lock" && m["scope"] == "fields" && m["holder"]["id"] == 81
+    })
+    .await
+    .unwrap();
+
+    // Downgrade 3: drop `solve` while keeping `update`.
+    // `fields` lock held with `reason="solution"` MUST be released even though `update` remains.
+    let _: i64 = vk
+        .client
+        .del(format!("rt:g:{alice_hash}:Ticket:93"))
+        .await
+        .unwrap();
+    grant(&vk, &alice, "Ticket:93", &[("read", "1"), ("update", "1")]).await;
+    let _: i64 = vk
+        .client
+        .publish(
+            "rt:ev",
+            json!({"room":"Ticket:93","by":{"id":1,"name":"Admin"},"regrant":true,"sessions":[alice_hash],"events":[]}).to_string(),
+        )
+        .await
+        .unwrap();
+    recv_matching(&mut a, Duration::from_secs(3), |m| m["t"] == "regrant")
+        .await
+        .unwrap();
+    send(&mut a, json!({"v":1,"id":7,"t":"sub","room":"Ticket:93"})).await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 7)
+            .await
+            .unwrap()["t"],
+        "subscribed"
+    );
+    let released_solution_fields = recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "lock" && m["scope"] == "fields" && m["holder"].is_null()
+    })
+    .await;
+    assert!(
+        released_solution_fields.is_some(),
+        "fields lock with reason=solution must be released when solve right is revoked despite update remaining"
+    );
+    srv.stop().await.unwrap();
+}

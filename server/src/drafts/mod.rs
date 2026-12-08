@@ -1240,22 +1240,37 @@ impl Drafts {
     /// Opens handoff (`handoff_open = true`, broadcasting `away: true`) on any draft in
     /// `room` owned by `conn` whose `kind` is no longer allowed by `grant`, so teammates
     /// can take over immediately after a partial right downgrade without waiting for disconnect.
-    pub async fn release_unauthorized_writer(&self, room: &Room, conn: &str, grant: &Grant) {
+    /// Propagates transient Valkey errors so callers can schedule a retry instead of leaving
+    /// unauthorized drafts pinned with `away: false`.
+    pub async fn release_unauthorized_writer(
+        &self,
+        room: &Room,
+        conn: &str,
+        grant: &Grant,
+    ) -> Result<(), DraftError> {
         if !self.is_local_writer(room, conn) {
-            return;
+            return Ok(());
         }
-        let Ok(keys) = self.list_keys(room).await else {
-            return;
-        };
+        let keys = self.list_keys(room).await?;
+        let mut incomplete = false;
         for (kind, draft_id) in keys {
             if kind.allows(grant) {
                 continue;
             }
+            let mut done = false;
             for attempt in 0..2 {
-                let Ok(Some(mut d)) = self.get(room, kind, &draft_id).await else {
+                let Some(mut d) = (match self.get(room, kind, &draft_id).await {
+                    Ok(v) => v,
+                    Err(_) => {
+                        incomplete = true;
+                        break;
+                    }
+                }) else {
+                    done = true;
                     break;
                 };
                 if d.writer.conn != conn || d.handoff_open {
+                    done = true;
                     break;
                 }
                 let expected_rev = d.rev;
@@ -1267,12 +1282,28 @@ impl Drafts {
                 {
                     Ok(stored) => {
                         self.changed_info_only(room, kind, &draft_id, stored).await;
+                        done = true;
                         break;
                     }
                     Err(DraftError::StaleRev) if attempt == 0 => continue,
-                    Err(_) => break,
+                    Err(DraftError::NotFound | DraftError::Locked(_) | DraftError::LockedImage) => {
+                        done = true;
+                        break;
+                    }
+                    Err(_) => {
+                        incomplete = true;
+                        break;
+                    }
                 }
             }
+            if !done {
+                incomplete = true;
+            }
+        }
+        if incomplete {
+            Err(DraftError::Unavailable)
+        } else {
+            Ok(())
         }
     }
 
@@ -1902,5 +1933,115 @@ mod tests {
         let (stop_tx, mut stop_rx) = watch::channel(true);
         assert!(!drafts.resync_all_rooms(&mut stop_rx).await);
         drop(stop_tx);
+    }
+
+    #[tokio::test]
+    async fn release_unauthorized_writer_propagates_valkey_unavailable() {
+        let registry = crate::registry::Registry::new(10, 100);
+        let hub = Hub::new(registry);
+        let drafts = Drafts::new(Store::disconnected(), Arc::clone(&hub), 3600);
+        let room = Room::parse("Ticket:58", &["Ticket".into()]).unwrap();
+        let read_only = Grant::from_flags([("read".into(), true)]);
+
+        // Fast path: non-writer succeeds without touching Valkey.
+        assert_eq!(
+            drafts
+                .release_unauthorized_writer(&room, "non-writer", &read_only)
+                .await,
+            Ok(())
+        );
+
+        // Marked local writer: Valkey failure must propagate so caller retries downgrade enforcement.
+        drafts.mark_writer(&room, "c1");
+        assert_eq!(
+            drafts
+                .release_unauthorized_writer(&room, "c1", &read_only)
+                .await,
+            Err(DraftError::Unavailable),
+            "draft downgrade cleanup failure must propagate for retry"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_lua_returns_not_found_for_missing_owner_draft_with_expected_rev() {
+        use std::process::{Child, Command, Stdio};
+
+        struct ChildGuard(Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let Some(bin) = ["valkey-server", "redis-server"].into_iter().find(|b| {
+            Command::new(b)
+                .arg("--version")
+                .stdout(Stdio::null())
+                .status()
+                .is_ok()
+        }) else {
+            eprintln!("skipping: valkey-server/redis-server not installed");
+            return;
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("valkey.sock");
+        let _child = ChildGuard(
+            Command::new(bin)
+                .args(["--port", "0", "--save", "", "--appendonly", "no"])
+                .arg("--unixsocket")
+                .arg(&socket)
+                .arg("--dir")
+                .arg(dir.path())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        for _ in 0..500 {
+            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let vcfg = crate::config::ValkeyConfig {
+            url: format!("unix://{}", socket.display()),
+            pool_size: 1,
+            ..Default::default()
+        };
+        let store = Store::connect(&vcfg).await.unwrap();
+        let registry = crate::registry::Registry::new(10, 100);
+        let hub = Hub::new(registry);
+        let drafts = Drafts::new(store, hub, 3600);
+        let room = Room::parse("Ticket:59", &["Ticket".into()]).unwrap();
+        let draft = Draft {
+            writer: crate::locks::holder(Uuid::new_v4(), 7, "Alice", None, None),
+            html: "<p>deleted</p>".into(),
+            private: false,
+            meta: BTreeMap::new(),
+            updated: 1,
+            rev: 1,
+            handoff_open: true,
+        };
+
+        // mode="owner" with expected_rev=Some(1) on a missing key must return NotFound (not StaleRev).
+        let res = drafts
+            .store_draft(
+                &room,
+                Kind::Followup,
+                "default",
+                &draft,
+                &draft.writer.conn,
+                "owner",
+                Some(1),
+            )
+            .await;
+        assert_eq!(
+            res,
+            Err(DraftError::NotFound),
+            "missing owner draft with expected_rev must return NotFound instead of StaleRev"
+        );
     }
 }

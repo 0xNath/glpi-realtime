@@ -348,20 +348,35 @@ impl Locks {
         Ok(serde_json::from_str(stored).ok())
     }
 
-    /// Releases the lock if `conn` holds it (unlock, leaving the room, disconnection).
-    pub async fn release(&self, room: &Room, scope: Scope, conn: &str) {
-        let res: Result<i64, _> = self
+    /// Releases the lock if `conn` holds it, propagating Valkey errors so callers can retry.
+    pub async fn try_release(
+        &self,
+        room: &Room,
+        scope: Scope,
+        conn: &str,
+    ) -> Result<bool, LockError> {
+        let res: i64 = self
             .store
             .with("lock", |c| async move {
                 c.eval(RELEASE, self.key(room, scope), vec![conn.to_string()])
                     .await
             })
-            .await;
-        match res {
-            Ok(1) => self.changed(room, scope).await,
-            Ok(_) => {}
-            Err(e) => warn!(error = %e, %room, "locks: release failed"),
+            .await
+            .map_err(|e| {
+                warn!(error = %e, %room, "locks: release failed");
+                LockError::Unavailable
+            })?;
+        if res == 1 {
+            self.changed(room, scope).await;
+            Ok(true)
+        } else {
+            Ok(false)
         }
+    }
+
+    /// Releases the lock if `conn` holds it (unlock, leaving the room, disconnection).
+    pub async fn release(&self, room: &Room, scope: Scope, conn: &str) {
+        let _ = self.try_release(room, scope, conn).await;
     }
 
     /// Releases every scope held by `conn` on the room.
@@ -372,17 +387,19 @@ impl Locks {
     }
 
     /// Releases a lock held by `conn` on `(room, scope)` if `grant` no longer authorizes it.
+    /// Propagates Valkey errors so callers can schedule a retry instead of leaving an
+    /// unauthorized lock pinned until its TTL expires.
     pub async fn release_if_unauthorized(
         &self,
         room: &Room,
         scope: Scope,
         conn: &str,
         grant: &Grant,
-    ) {
+    ) -> Result<(), LockError> {
         match scope {
             Scope::Solution => {
                 if !can_hold_lock(grant, Scope::Solution, None) {
-                    self.release(room, Scope::Solution, conn).await;
+                    self.try_release(room, Scope::Solution, conn).await?;
                 }
             }
             Scope::Fields => {
@@ -390,17 +407,18 @@ impl Locks {
                     || can_hold_lock(grant, Scope::Fields, Some("solution"))
                     || can_hold_lock(grant, Scope::Fields, Some("pending"));
                 if !any_fields {
-                    self.release(room, Scope::Fields, conn).await;
-                    return;
+                    self.try_release(room, Scope::Fields, conn).await?;
+                    return Ok(());
                 }
-                if let Ok(Some(h)) = self.holder(room, Scope::Fields).await
+                if let Some(h) = self.holder(room, Scope::Fields).await?
                     && h.conn == conn
                     && !can_hold_lock(grant, Scope::Fields, h.reason.as_deref())
                 {
-                    self.release(room, Scope::Fields, conn).await;
+                    self.try_release(room, Scope::Fields, conn).await?;
                 }
             }
         }
+        Ok(())
     }
 
     /// If the current holder's tab is inactive or gone, returns `Some(Some(prev_conn))` for
@@ -763,6 +781,42 @@ mod tests {
         assert!(
             locks.is_empty(),
             "refresh_locks must be empty after concurrent waiter finishes"
+        );
+    }
+
+    #[tokio::test]
+    async fn release_if_unauthorized_propagates_valkey_unavailable() {
+        let registry = Registry::new(10, 100);
+        let hub = Hub::new(registry);
+        let locks = Locks::new(Store::disconnected(), Arc::clone(&hub), 30);
+        let room = Room::parse("Ticket:44", &["Ticket".into()]).unwrap();
+        let read_only = Grant::from_flags([("read".into(), true)]);
+        let partial_pending = Grant::from_flags([
+            ("read".into(), true),
+            ("add_followup".into(), true),
+            ("see_private_followup".into(), true),
+        ]);
+
+        assert_eq!(
+            locks
+                .release_if_unauthorized(&room, Scope::Fields, "c1", &read_only)
+                .await,
+            Err(LockError::Unavailable),
+            "fields release failure must propagate so caller retries downgrade enforcement"
+        );
+        assert_eq!(
+            locks
+                .release_if_unauthorized(&room, Scope::Fields, "c1", &partial_pending)
+                .await,
+            Err(LockError::Unavailable),
+            "fields holder lookup failure on partial grant must propagate for retry"
+        );
+        assert_eq!(
+            locks
+                .release_if_unauthorized(&room, Scope::Solution, "c1", &read_only)
+                .await,
+            Err(LockError::Unavailable),
+            "solution release failure must propagate so caller retries downgrade enforcement"
         );
     }
 }

@@ -151,6 +151,9 @@ struct Joined {
     /// Whether this connection ever attempted to acquire a lock in this room (skips lock release
     /// Valkey round-trips on leave/disconnect for read-only viewers).
     has_locked: bool,
+    /// True when a transient Valkey error prevented full lock/draft downgrade enforcement;
+    /// forces the next `resync` retry to re-check locks and active drafts against `grant`.
+    pending_downgrade: bool,
 }
 
 struct Connection {
