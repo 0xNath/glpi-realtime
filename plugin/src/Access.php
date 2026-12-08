@@ -33,6 +33,9 @@ final class Access
     /** @var array<int, bool> this request's group-filter answers, per user */
     private static array $knownGroups = [];
 
+    /** @var bool|null whether any `plugin_realtime` row exists globally in `glpi_profilerights` */
+    private static ?bool $rightInstalled = null;
+
     /**
      * Whether the session user, with their active profile (and optional `allowed_groups`
      * filter), may use the plugin.
@@ -74,6 +77,7 @@ final class Access
     {
         self::$known = [];
         self::$knownGroups = [];
+        self::$rightInstalled = null;
     }
 
     /** For the plugin's own pages and AJAX endpoints: 403 without the right. */
@@ -201,9 +205,10 @@ final class Access
     }
 
     /**
-     * The profile's bits for the right, null only when no row exists for that valid profile yet
-     * (plugin not yet upgraded). Fails closed (returns 0) when the profile ID is missing/invalid
-     * or the database query fails.
+     * The profile's bits for the right, null only when no `plugin_realtime` row exists
+     * anywhere in `glpi_profilerights` yet (plugin not yet upgraded). Fails closed (returns 0)
+     * when the profile ID is missing/invalid, when `plugin_realtime` is installed globally
+     * without a row for this profile, or when the database query fails.
      */
     private static function profileRights(int $profiles_id): ?int
     {
@@ -220,10 +225,21 @@ final class Access
                 'FROM'   => 'glpi_profilerights',
                 'WHERE'  => ['profiles_id' => $profiles_id, 'name' => self::RIGHT],
             ])->current();
+            if (is_array($row)) {
+                return (int) $row['rights'];
+            }
+            if (self::$rightInstalled === null) {
+                $exists = $DB->request([
+                    'COUNT' => 'cpt',
+                    'FROM'  => 'glpi_profilerights',
+                    'WHERE' => ['name' => self::RIGHT],
+                ])->current();
+                self::$rightInstalled = (int) ($exists['cpt'] ?? 0) > 0;
+            }
         } catch (\Throwable) {
             return 0;
         }
-        return $row === null ? null : (int) $row['rights'];
+        return self::$rightInstalled ? 0 : null;
     }
 
     /**
@@ -243,11 +259,13 @@ final class Access
         }
         \ProfileRight::addProfileRights([self::RIGHT]);
         $DB->update('glpi_profilerights', ['rights' => self::USE], ['name' => self::RIGHT]);
+        self::reset();
         return true;
     }
 
     public static function uninstall(): void
     {
         \ProfileRight::deleteProfileRights([self::RIGHT]);
+        self::reset();
     }
 }

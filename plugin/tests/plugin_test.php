@@ -177,6 +177,45 @@ ob_end_clean();
 Toolbox::$logs = [];
 check($r->hGet($k, 'groups') === '[11,22]', 'onPostItemForm re-syncs SessionToken facts into Valkey');
 
+// Switching active profile or active entities revokes stale room grants (rt:g:{hash}:*) immediately.
+$_SESSION['glpiactiveprofile'] = ['id' => 4];
+$_SESSION['glpiactiveentities'] = [0];
+SessionToken::ensure(9);
+Grants::write(new Ticket(['id' => 42]));
+check($r->exists(Valkey::key('g:' . $h3 . ':Ticket:42')) === 1, 'grant exists before profile switch');
+$_SESSION['glpiactiveprofile'] = ['id' => 5];
+SessionToken::ensure(9);
+check(
+    $r->exists(Valkey::key('g:' . $h3 . ':Ticket:42')) === 0 && $r->exists(Valkey::key('gs:' . $h3)) === 0,
+    'switching active profile revokes stale Valkey room grants'
+);
+Grants::write(new Ticket(['id' => 42]));
+$_SESSION['glpiactiveentities'] = [2];
+SessionToken::ensure(9);
+check(
+    $r->exists(Valkey::key('g:' . $h3 . ':Ticket:42')) === 0 && $r->exists(Valkey::key('gs:' . $h3)) === 0,
+    'switching active entities revokes stale Valkey room grants'
+);
+// syncFacts() also revokes stale grants on glpiactive_entity-only switch (when glpiactiveentities is absent).
+unset($_SESSION['glpiactiveentities']);
+$_SESSION['glpiactive_entity'] = 3;
+SessionToken::syncFacts(9);
+Grants::write(new Ticket(['id' => 42]));
+$_SESSION['glpiactive_entity'] = 4;
+SessionToken::syncFacts(9);
+check(
+    $r->exists(Valkey::key('g:' . $h3 . ':Ticket:42')) === 0 && $r->exists(Valkey::key('gs:' . $h3)) === 0,
+    'syncFacts revokes stale grants on glpiactive_entity-only switch'
+);
+unset($_SESSION['glpiactive_entity']);
+$_SESSION['glpiactiveprofile'] = ['id' => 4];
+SessionToken::ensure(9);
+$setupSrc = (string) file_get_contents(dirname(__DIR__) . '/setup.php');
+check(
+    str_contains($setupSrc, 'Hooks::CHANGE_PROFILE') && str_contains($setupSrc, 'Hooks::CHANGE_ENTITY'),
+    'setup.php registers CHANGE_PROFILE and CHANGE_ENTITY hooks for immediate scope revocation'
+);
+
 // --- Request::jsonBody bounded reader ----------------------------------------------
 check(GlpiPlugin\Realtime\Request::jsonBody(64, '{"a":1}') === ['ok' => true, 'status' => 200, 'data' => ['a' => 1]], 'Request::jsonBody parses valid JSON object');
 check(GlpiPlugin\Realtime\Request::jsonBody(64, '') === ['ok' => true, 'status' => 200, 'data' => []], 'Request::jsonBody accepts empty body');

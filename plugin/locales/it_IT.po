@@ -90,7 +90,9 @@ msgstr ""
 #: front/config.php:146
 msgid ""
 "Advisory field lock while editing, plus server-side conflict protection."
-msgstr "Blocco consultivo dei campi durante la modifica, più protezione lato server contro i conflitti."
+msgstr ""
+"Blocco consultivo dei campi durante la modifica, più protezione lato server "
+"contro i conflitti."
 
 #: front/config.php:176
 msgid "Allowed groups"
@@ -223,7 +225,11 @@ msgid ""
 "Delete shared drafts untouched for this many minutes via the \"draftpurge\" "
 "automatic action (5 to 43200, default 1440 = 24 hours). Set to 0 to disable "
 "and rely only on the server's Valkey TTL."
-msgstr "Elimina le bozze condivise non modificate per questo numero di minuti tramite l'azione automatica «draftpurge» (da 5 a 43200, predefinito 1440 = 24 ore). Imposta 0 per disabilitare e affidarti solo al TTL Valkey del server."
+msgstr ""
+"Elimina le bozze condivise non modificate per questo numero di minuti "
+"tramite l'azione automatica «draftpurge» (da 5 a 43200, predefinito 1440 = "
+"24 ore). Imposta 0 per disabilitare e affidarti solo al TTL Valkey del "
+"server."
 
 #: src/Console/CheckCommand.php:36
 msgid "Do not request GLPI's URL (web server checks)"
@@ -237,7 +243,9 @@ msgstr "Scadenza bozze (minuti)"
 msgid ""
 "Draft expiration (minutes): 0 to disable, or a number from 5 to 43200 (30 "
 "days)."
-msgstr "Scadenza bozze (minuti): 0 per disabilitare, oppure un numero da 5 a 43200 (30 giorni)."
+msgstr ""
+"Scadenza bozze (minuti): 0 per disabilitare, oppure un numero da 5 a 43200 "
+"(30 giorni)."
 
 #: src/EntityTab.php:46
 msgid "Each user's choice (their preference)"
@@ -261,7 +269,9 @@ msgstr ""
 msgid ""
 "Enable or disable individual modules for all users. Changes take effect on "
 "the next page load."
-msgstr "Abilita o disabilita i singoli moduli per tutti gli utenti. Le modifiche hanno effetto al successivo caricamento della pagina."
+msgstr ""
+"Abilita o disabilita i singoli moduli per tutti gli utenti. Le modifiche "
+"hanno effetto al successivo caricamento della pagina."
 
 #: src/HealthValkey.php:301
 msgid ""
@@ -311,7 +321,9 @@ msgstr "Filtra tipi di elemento…"
 #: front/config.php:154
 msgid ""
 "Follow and take over answer drafts in progress (requires Live timeline)."
-msgstr "Segui e prendi il controllo delle bozze di risposta in corso (richiede Cronologia in diretta)."
+msgstr ""
+"Segui e prendi il controllo delle bozze di risposta in corso (richiede "
+"Cronologia in diretta)."
 
 #: src/HealthValkey.php:318
 msgid ""
@@ -409,7 +421,9 @@ msgstr ""
 msgid ""
 "In-app notification bell, inbox page, desktop alerts, and self-service "
 "toasts."
-msgstr "Campanella notifiche nell'app, pagina posta in arrivo, avvisi desktop e notifiche self-service."
+msgstr ""
+"Campanella notifiche nell'app, pagina posta in arrivo, avvisi desktop e "
+"notifiche self-service."
 
 #: front/config.php:53 src/Console/CheckCommand.php:67
 msgid "Info"
@@ -494,7 +508,9 @@ msgstr "Cronologia in diretta e indicatori non letti"
 #: front/config.php:150
 msgid ""
 "Live updates, typing indicators, one-solution guard, and unread markers."
-msgstr "Aggiornamenti in tempo reale, indicatori di scrittura, protezione soluzione unica e indicatori non letti."
+msgstr ""
+"Aggiornamenti in tempo reale, indicatori di scrittura, protezione soluzione "
+"unica e indicatori non letti."
 
 #: src/Health.php:382
 msgid ""
@@ -609,7 +625,11 @@ msgid ""
 "addition to the profile right). Leave all unchecked to allow every user "
 "whose profile has the Realtime right. Useful for progressive rollouts and "
 "pilots."
-msgstr "Opzionale: limita il plugin ai membri dei gruppi GLPI selezionati (oltre al diritto del profilo). Lascia tutto deselezionato per consentire l'accesso a tutti gli utenti il cui profilo ha il diritto Realtime. Utile per rilasci graduali e gruppi pilota."
+msgstr ""
+"Opzionale: limita il plugin ai membri dei gruppi GLPI selezionati (oltre al "
+"diritto del profilo). Lascia tutto deselezionato per consentire l'accesso a "
+"tutti gli utenti il cui profilo ha il diritto Realtime. Utile per rilasci "
+"graduali e gruppi pilota."
 
 #: src/Console/CheckCommand.php:35
 msgid "Output format: text or json"
@@ -1141,7 +1161,7 @@ msgstr ""
 "Nome utente o password errati: controlla valkey_username e valkey_password "
 "in valkey.conf."
 
-#: ajax/assign.php:55
+#: ajax/assign.php:60
 msgid "You are already assigned to this item."
 msgstr "Sei già assegnato a questo elemento."
 

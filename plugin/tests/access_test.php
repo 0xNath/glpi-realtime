@@ -165,6 +165,35 @@ $GLOBALS['DB'] = new class {
 };
 Access::reset();
 check(Access::allowed() === false, 'database error in profileRights fails closed');
+
+// Missing profile row fails closed once plugin_realtime is installed globally, and fails open only before install.
+$GLOBALS['DB'] = new class {
+    public int $globalRows = 1;
+
+    public function request(array $criteria): object
+    {
+        $row = null;
+        if (isset($criteria['COUNT'])) {
+            $row = ['cpt' => $this->globalRows];
+        }
+        return new class ($row) {
+            public function __construct(private ?array $row)
+            {
+            }
+
+            public function current(): ?array
+            {
+                return $this->row;
+            }
+        };
+    }
+};
+$_SESSION['glpiactiveprofile'] = ['id' => 9];
+Access::reset();
+check(Access::allowed() === false, 'missing profilerights row fails closed when plugin_realtime exists globally');
+$GLOBALS['DB']->globalRows = 0;
+Access::reset();
+check(Access::allowed() === true, 'missing profilerights row fails open only when plugin_realtime has zero global rows (pre-upgrade)');
 unset($GLOBALS['DB']);
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

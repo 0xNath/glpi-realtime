@@ -11,11 +11,18 @@ use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\InboxPreferences;
 use GlpiPlugin\Realtime\InboxStore;
 use GlpiPlugin\Realtime\Request;
+use GlpiPlugin\Realtime\Settings;
 
 Session::checkLoginUser();
 Access::check();
 header('Content-Type: application/json; charset=UTF-8');
 header('Cache-Control: no-store');
+
+if (!Settings::featureEnabled('bell')) {
+    http_response_code(403);
+    echo json_encode(['error' => 'bell disabled']);
+    return;
+}
 
 $uid = (int) Session::getLoginUserID();
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {

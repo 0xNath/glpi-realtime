@@ -359,7 +359,7 @@ final class InboxStore
         if ($item instanceof CommonITILObject) {
             $o['status_label'] = $item::getStatus($o['status']);
             $o['priority'] = (int) ($f['priority'] ?? 0);
-            $o['can_assign'] = $item->canAssignToMe();
+            $o['can_assign'] = $item->canAssignToMe() && Session::haveAccessToEntity($item->getEntityID());
             if ($full) {
                 $o['priority_label'] = CommonITILObject::getPriorityName($o['priority']);
                 $eid = (int) ($f['entities_id'] ?? 0);

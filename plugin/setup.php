@@ -121,6 +121,10 @@ function plugin_init_realtime(): void
 
         // Session token: issued, slid and revoked on regular GLPI requests (no extra request).
         $PLUGIN_HOOKS[Hooks::POST_INIT]['realtime'] = [SessionToken::class, 'onPostInit'];
+        // Profile or entity switch (POST /Session/ChangeProfile, ChangeEntity, force_profile/entity):
+        // revoke stale room grants (or the session itself if the new profile lacks access) immediately.
+        $PLUGIN_HOOKS[Hooks::CHANGE_PROFILE]['realtime'] = [SessionToken::class, 'onScopeChange'];
+        $PLUGIN_HOOKS[Hooks::CHANGE_ENTITY]['realtime'] = [SessionToken::class, 'onScopeChange'];
 
         // Per-item grants, computed by GLPI when the item form is displayed.
         $PLUGIN_HOOKS[Hooks::POST_ITEM_FORM]['realtime'] = [Grants::class, 'onPostItemForm'];

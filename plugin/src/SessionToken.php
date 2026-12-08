@@ -40,6 +40,27 @@ final class SessionToken
         self::ensure((int) $uid);
     }
 
+    /**
+     * Hooks `change_profile` and `change_entity`: GLPI fires these after `post_init` when
+     * the user switches active profile or entity (including XHR switches without reload).
+     */
+    public static function onScopeChange(mixed $unused = null): void
+    {
+        if (PHP_SAPI === 'cli' || session_status() !== PHP_SESSION_ACTIVE) {
+            return;
+        }
+        try {
+            Access::reset();
+            $uid = Session::getLoginUserID();
+            if (!is_numeric($uid) || (int) $uid <= 0) {
+                return;
+            }
+            self::syncFacts((int) $uid);
+        } catch (\Throwable $e) {
+            \Toolbox::logInFile('realtime', 'scope sync skipped: ' . $e->getMessage() . "\n");
+        }
+    }
+
     public static function ensure(int $uid): void
     {
         if (!Access::allowed()) {
@@ -50,14 +71,17 @@ final class SessionToken
         $ttl = Settings::sessionTtl();
 
         if (is_array($state) && ($state['uid'] ?? null) === $uid && isset($state['hash'])) {
+            $hash = (string) $state['hash'];
             $facts = self::facts($uid);
+            $scope = self::scope();
             $factsChanged = ($state['facts'] ?? null) !== $facts;
-            // Slide the TTL in one pipeline when facts are unchanged; when facts changed, check
-            // session existence first so a revoked key is never resurrected by hMSet.
-            $alive = Valkey::run(function (Redis $r) use ($state, $uid, $ttl, $facts, $factsChanged) {
-                $key = self::sessionKey((string) $state['hash']);
+            $scopeChanged = array_key_exists('scope', $state) && $state['scope'] !== $scope;
+            // Slide the TTL in one pipeline when facts and scope are unchanged; when either changed,
+            // check session existence first so a revoked key is never resurrected by hMSet.
+            $alive = Valkey::run(function (Redis $r) use ($hash, $uid, $ttl, $facts, $factsChanged, $scopeChanged) {
+                $key = self::sessionKey($hash);
                 $userKey = Valkey::key('us:' . $uid);
-                if (!$factsChanged) {
+                if (!$factsChanged && !$scopeChanged) {
                     $res = $r->multi(Redis::PIPELINE)
                         ->expire($key, $ttl)
                         ->expire($userKey, $ttl)
@@ -67,15 +91,30 @@ final class SessionToken
                 if (!(bool) $r->expire($key, $ttl)) {
                     return false;
                 }
-                $res = $r->multi(Redis::PIPELINE)
-                    ->hMSet($key, $facts)
-                    ->expire($key, $ttl)
-                    ->expire($userKey, $ttl)
-                    ->exec();
-                return is_array($res) && ($res[0] ?? false) !== false ? true : null;
+                if ($factsChanged) {
+                    $res = $r->multi(Redis::PIPELINE)
+                        ->hMSet($key, $facts)
+                        ->expire($key, $ttl)
+                        ->expire($userKey, $ttl)
+                        ->exec();
+                    if (!is_array($res) || ($res[0] ?? false) === false) {
+                        return null;
+                    }
+                } else {
+                    $r->expire($userKey, $ttl);
+                }
+                if ($scopeChanged && !self::revokeScopeGrants($r, $hash, $uid)) {
+                    return null;
+                }
+                return true;
             }, null);
-            if ($alive === true && $factsChanged) {
-                $_SESSION[self::SESSION_KEY]['facts'] = $facts;
+            if ($alive === true) {
+                if ($factsChanged) {
+                    $_SESSION[self::SESSION_KEY]['facts'] = $facts;
+                }
+                if ($scopeChanged || !array_key_exists('scope', $state)) {
+                    $_SESSION[self::SESSION_KEY]['scope'] = $scope;
+                }
             }
             if ($alive !== false) {
                 return; // alive, or Valkey down (fail open: keep the current cookie)
@@ -89,9 +128,9 @@ final class SessionToken
     }
 
     /**
-     * Re-syncs session facts (`groups`, `anon`, `anon_view`) onto an already-issued token
-     * without issuing a new cookie (safe to call after response headers have been sent,
-     * such as inside `post_item_form` after GLPI 12's `SessionVariables` middleware).
+     * Re-syncs session facts (`groups`, `anon`, `anon_view`) and authorization scope onto an
+     * already-issued token without issuing a new cookie (safe to call after response headers
+     * have been sent, such as inside `post_item_form` after GLPI 12's `SessionVariables` middleware).
      */
     public static function syncFacts(int $uid): void
     {
@@ -103,25 +142,45 @@ final class SessionToken
         if (!is_array($state) || ($state['uid'] ?? null) !== $uid || !isset($state['hash'])) {
             return;
         }
+        $hash = (string) $state['hash'];
         $facts = self::facts($uid);
-        if (($state['facts'] ?? null) === $facts) {
+        $scope = self::scope();
+        $factsChanged = ($state['facts'] ?? null) !== $facts;
+        $scopeChanged = array_key_exists('scope', $state) && $state['scope'] !== $scope;
+        if (!$factsChanged && !$scopeChanged) {
+            if (!array_key_exists('scope', $state)) {
+                $_SESSION[self::SESSION_KEY]['scope'] = $scope;
+            }
             return;
         }
         $ttl = Settings::sessionTtl();
-        $ok = Valkey::run(static function (Redis $r) use ($state, $uid, $facts, $ttl): bool {
-            $key = self::sessionKey((string) $state['hash']);
+        $ok = Valkey::run(static function (Redis $r) use ($hash, $uid, $facts, $factsChanged, $scopeChanged, $ttl): bool {
+            $key = self::sessionKey($hash);
             if (!(bool) $r->expire($key, $ttl)) {
                 return false;
             }
-            $res = $r->multi(Redis::PIPELINE)
-                ->hMSet($key, $facts)
-                ->expire($key, $ttl)
-                ->expire(Valkey::key('us:' . $uid), $ttl)
-                ->exec();
-            return is_array($res) && ($res[0] ?? false) !== false;
+            if ($factsChanged) {
+                $res = $r->multi(Redis::PIPELINE)
+                    ->hMSet($key, $facts)
+                    ->expire($key, $ttl)
+                    ->expire(Valkey::key('us:' . $uid), $ttl)
+                    ->exec();
+                if (!is_array($res) || ($res[0] ?? false) === false) {
+                    return false;
+                }
+            }
+            if ($scopeChanged && !self::revokeScopeGrants($r, $hash, $uid)) {
+                return false;
+            }
+            return true;
         }, false);
         if ($ok) {
-            $_SESSION[self::SESSION_KEY]['facts'] = $facts;
+            if ($factsChanged) {
+                $_SESSION[self::SESSION_KEY]['facts'] = $facts;
+            }
+            if ($scopeChanged || !array_key_exists('scope', $state)) {
+                $_SESSION[self::SESSION_KEY]['scope'] = $scope;
+            }
         }
     }
 
@@ -153,7 +212,12 @@ final class SessionToken
             return;
         }
 
-        $_SESSION[self::SESSION_KEY] = ['uid' => $uid, 'hash' => $hash, 'facts' => $facts];
+        $_SESSION[self::SESSION_KEY] = [
+            'uid'   => $uid,
+            'hash'  => $hash,
+            'facts' => $facts,
+            'scope' => self::scope(),
+        ];
         $options = [
             'expires'  => 0,
             'path'     => Settings::get('ws_path'),
@@ -240,6 +304,82 @@ final class SessionToken
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /**
+     * Authorization scope of the current PHP session (interface, active profile, active entities).
+     * When this changes (profile switch or entity switch in GLPI), previously written room grants
+     * (`rt:g:{hash}:*`) may carry permissions the new scope no longer has.
+     */
+    private static function scope(): string
+    {
+        $profile = $_SESSION['glpiactiveprofile'] ?? [];
+        $profileId = is_array($profile) ? (int) ($profile['id'] ?? 0) : 0;
+        $entities = [];
+        $rawEntities = $_SESSION['glpiactiveentities'] ?? null;
+        if (is_array($rawEntities) && $rawEntities !== []) {
+            foreach ($rawEntities as $eid) {
+                if (is_numeric($eid)) {
+                    $entities[] = (int) $eid;
+                }
+            }
+        } elseif (isset($_SESSION['glpiactive_entity']) && is_numeric($_SESSION['glpiactive_entity'])) {
+            $entities[] = (int) $_SESSION['glpiactive_entity'];
+        }
+        sort($entities);
+        $entities = array_values(array_unique($entities));
+        return (string) Session::getCurrentInterface() . ':' . $profileId . ':' . implode(',', $entities);
+    }
+
+    /**
+     * Revokes every Valkey room grant held by `$hash` and notifies active WebSocket tabs of
+     * that session to re-evaluate their grants under the new profile/entity scope.
+     * Returns false when Valkey reports an error so the caller does not advance `scope`.
+     */
+    private static function revokeScopeGrants(Redis $r, string $hash, int $uid): bool
+    {
+        $mine = Valkey::key('gs:' . $hash);
+        $rooms = $r->sMembers($mine);
+        if (!is_array($rooms)) {
+            return false;
+        }
+        if ($rooms === []) {
+            return true;
+        }
+        $pipe = $r->multi(Redis::PIPELINE);
+        $validRooms = [];
+        foreach ($rooms as $room) {
+            if (!is_string($room) || $room === '') {
+                continue;
+            }
+            $validRooms[] = $room;
+            $pipe->del(Valkey::key('g:' . $hash . ':' . $room))
+                ->sRem(Valkey::key('gi:' . $room), $hash);
+        }
+        $res = $pipe->del($mine)->exec();
+        if (!is_array($res) || in_array(false, $res, true)) {
+            return false;
+        }
+        if ($validRooms === []) {
+            return true;
+        }
+        $by = [
+            'id'   => $uid,
+            'name' => (string) ($_SESSION['glpifriendlyname'] ?? $_SESSION['glpiname'] ?? ''),
+        ];
+        $channel = Valkey::key('ev');
+        $pipe = $r->multi(Redis::PIPELINE);
+        foreach ($validRooms as $room) {
+            $pipe->publish(
+                $channel,
+                json_encode(
+                    ['room' => $room, 'by' => $by, 'regrant' => true, 'sessions' => [$hash]],
+                    JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR
+                )
+            );
+        }
+        $pubRes = $pipe->exec();
+        return is_array($pubRes) && !in_array(false, $pubRes, true);
     }
 
     /** The user's GLPI groups as JSON (`[3,8]`): private tasks of "my groups". */

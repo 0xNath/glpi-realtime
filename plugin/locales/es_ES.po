@@ -90,7 +90,9 @@ msgstr ""
 #: front/config.php:146
 msgid ""
 "Advisory field lock while editing, plus server-side conflict protection."
-msgstr "Bloqueo orientativo de campos durante la edición y protección frente a conflictos en el servidor."
+msgstr ""
+"Bloqueo orientativo de campos durante la edición y protección frente a "
+"conflictos en el servidor."
 
 #: front/config.php:176
 msgid "Allowed groups"
@@ -223,7 +225,11 @@ msgid ""
 "Delete shared drafts untouched for this many minutes via the \"draftpurge\" "
 "automatic action (5 to 43200, default 1440 = 24 hours). Set to 0 to disable "
 "and rely only on the server's Valkey TTL."
-msgstr "Elimina los borradores compartidos sin cambios durante estos minutos mediante la acción automática «draftpurge» (de 5 a 43200, por defecto 1440 = 24 horas). Ponga 0 para desactivar y depender únicamente del TTL de Valkey del servidor."
+msgstr ""
+"Elimina los borradores compartidos sin cambios durante estos minutos "
+"mediante la acción automática «draftpurge» (de 5 a 43200, por defecto 1440 = "
+"24 horas). Ponga 0 para desactivar y depender únicamente del TTL de Valkey "
+"del servidor."
 
 #: src/Console/CheckCommand.php:36
 msgid "Do not request GLPI's URL (web server checks)"
@@ -237,7 +243,9 @@ msgstr "Expiración de borradores (minutos)"
 msgid ""
 "Draft expiration (minutes): 0 to disable, or a number from 5 to 43200 (30 "
 "days)."
-msgstr "Expiración de borradores (minutos): 0 para desactivar, o un número entre 5 y 43200 (30 días)."
+msgstr ""
+"Expiración de borradores (minutos): 0 para desactivar, o un número entre 5 y "
+"43200 (30 días)."
 
 #: src/EntityTab.php:46
 msgid "Each user's choice (their preference)"
@@ -261,7 +269,9 @@ msgstr ""
 msgid ""
 "Enable or disable individual modules for all users. Changes take effect on "
 "the next page load."
-msgstr "Activa o desactiva módulos individuales para todos los usuarios. Los cambios surten efecto al cargar la siguiente página."
+msgstr ""
+"Activa o desactiva módulos individuales para todos los usuarios. Los cambios "
+"surten efecto al cargar la siguiente página."
 
 #: src/HealthValkey.php:301
 msgid ""
@@ -312,7 +322,9 @@ msgstr "Filtrar tipos de elemento…"
 #: front/config.php:154
 msgid ""
 "Follow and take over answer drafts in progress (requires Live timeline)."
-msgstr "Seguir y tomar el relevo de borradores de respuesta en curso (requiere Línea de tiempo en vivo)."
+msgstr ""
+"Seguir y tomar el relevo de borradores de respuesta en curso (requiere Línea "
+"de tiempo en vivo)."
 
 #: src/HealthValkey.php:318
 msgid ""
@@ -411,7 +423,9 @@ msgstr ""
 msgid ""
 "In-app notification bell, inbox page, desktop alerts, and self-service "
 "toasts."
-msgstr "Campana de notificaciones en la aplicación, página de bandeja de entrada, alertas de escritorio y avisos de autoservicio."
+msgstr ""
+"Campana de notificaciones en la aplicación, página de bandeja de entrada, "
+"alertas de escritorio y avisos de autoservicio."
 
 #: front/config.php:53 src/Console/CheckCommand.php:67
 msgid "Info"
@@ -497,7 +511,9 @@ msgstr "Línea de tiempo en vivo y marcas de no leídos"
 #: front/config.php:150
 msgid ""
 "Live updates, typing indicators, one-solution guard, and unread markers."
-msgstr "Actualizaciones en vivo, indicadores de escritura, protección de solución única y marcas de no leídos."
+msgstr ""
+"Actualizaciones en vivo, indicadores de escritura, protección de solución "
+"única y marcas de no leídos."
 
 #: src/Health.php:382
 msgid ""
@@ -612,7 +628,11 @@ msgid ""
 "addition to the profile right). Leave all unchecked to allow every user "
 "whose profile has the Realtime right. Useful for progressive rollouts and "
 "pilots."
-msgstr "Opcional: restringe el complemento a los miembros de los grupos de GLPI seleccionados (además del permiso del perfil). Déjelos todos sin marcar para permitir el acceso a todos los usuarios cuyo perfil tenga el permiso Realtime. Útil para despliegues progresivos y pilotos."
+msgstr ""
+"Opcional: restringe el complemento a los miembros de los grupos de GLPI "
+"seleccionados (además del permiso del perfil). Déjelos todos sin marcar para "
+"permitir el acceso a todos los usuarios cuyo perfil tenga el permiso "
+"Realtime. Útil para despliegues progresivos y pilotos."
 
 #: src/Console/CheckCommand.php:35
 msgid "Output format: text or json"
@@ -656,7 +676,8 @@ msgstr ""
 
 #: src/DraftPurge.php:31
 msgid "Purge shared drafts older than the configured expiration"
-msgstr "Purgar los borradores compartidos más antiguos que la expiración configurada"
+msgstr ""
+"Purgar los borradores compartidos más antiguos que la expiración configurada"
 
 #: src/HealthProbe.php:103
 msgid "Rate-limited by the web server (HTTP 429): try again in a minute."
@@ -1148,7 +1169,7 @@ msgstr ""
 "Nombre de usuario o contraseña incorrectos: compruebe valkey_username y "
 "valkey_password en valkey.conf."
 
-#: ajax/assign.php:55
+#: ajax/assign.php:60
 msgid "You are already assigned to this item."
 msgstr "Ya está asignado a este elemento."
 

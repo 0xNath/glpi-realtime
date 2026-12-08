@@ -36,6 +36,15 @@ final class Session
         return (int) ($_SESSION['glpiactive_entity'] ?? 0);
     }
 
+    public static function haveAccessToEntity(int $entities_id, bool $is_recursive = false): bool
+    {
+        $active = $_SESSION['glpiactiveentities'] ?? null;
+        if (is_array($active)) {
+            return in_array($entities_id, array_map('intval', $active), true);
+        }
+        return $entities_id === self::getActiveEntity();
+    }
+
     public static function getLanguage(): ?string
     {
         return $_SESSION['glpilanguage'] ?? null;
@@ -223,6 +232,11 @@ abstract class CommonDBTM
     public function getID(): int
     {
         return (int) ($this->fields['id'] ?? 0);
+    }
+
+    public function getEntityID(): int
+    {
+        return (int) ($this->fields['entities_id'] ?? 0);
     }
 
     public function isNewItem(): bool

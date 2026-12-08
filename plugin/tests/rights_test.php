@@ -112,6 +112,9 @@ check(RightsWatch::pending()['revoke'] === [7], 'ProfileRight purge of plugin_re
 Events::flush();
 
 // Profile_User / Group_User update changing users_id affects oldvalues['users_id'] too.
+$dir = new FakeDirectory();
+$dir->access = [8, 9];
+GlpiPlugin\Realtime\Inbox::$directory = $dir;
 $pu = new Profile_User(['id' => 5, 'users_id' => 9, 'profiles_id' => 4], ['users_id']);
 $pu->oldvalues = ['users_id' => 8];
 Events::onUpdate($pu);
@@ -119,6 +122,17 @@ $pendingRegrant = RightsWatch::pending()['regrant'];
 sort($pendingRegrant);
 check($pendingRegrant === [8, 9], 'Profile_User users_id update regrants both old and new user');
 Events::flush();
+
+// Profile_User purge revokes sessions when user no longer holds any profile with plugin_realtime.
+$dir->access = [8]; // user 9 lost their last profile with plugin_realtime
+Events::onPurge(new Profile_User(['id' => 6, 'users_id' => 9, 'profiles_id' => 4]));
+check(RightsWatch::pending()['revoke'] === [9], 'Profile_User purge revokes sessions when user lost all plugin_realtime profiles');
+Events::flush();
+$dir->access = [8, 9];
+Events::onPurge(new Profile_User(['id' => 7, 'users_id' => 8, 'profiles_id' => 4]));
+check(RightsWatch::pending()['revoke'] === [] && RightsWatch::pending()['regrant'] === [8], 'Profile_User purge regrants (does not revoke) when user still holds another allowed profile');
+Events::flush();
+GlpiPlugin\Realtime\Inbox::$directory = null;
 
 // Group_User purge dropping user outside allowed_groups revokes their session.
 Config::$values = ['allowed_groups' => '[10]'];
