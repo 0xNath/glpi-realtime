@@ -550,24 +550,29 @@ export class LiveTimeline {
       existing.delete(String(u.id));
       if (!el) {
         el = h("div", { class: "timeline-item mb-3 glpi-rt-composing", "data-uid": String(u.id), "aria-live": "polite" });
+        el.append(
+          h("div", { class: "row" },
+            h("div", { class: "col-auto d-flex flex-column" }, h("span", { class: "glpi-rt-avatar", "aria-hidden": "true" })),
+            h("div", { class: "col-12 col-sm" },
+              h("div", { class: "mt-2 timeline-content card" },
+                h("div", { class: "card-body px-3 py-2 glpi-rt-muted" }, icon("pencil"), " ", h("span", { class: "glpi-rt-dots" })),
+              ),
+            ),
+          ),
+        );
         const [parent, before] = newItemsPlace(timeline);
         parent.insertBefore(el, before);
       }
       const l = look(u);
-      const avatar = h("span", { class: "glpi-rt-avatar", "aria-hidden": "true", text: l.text });
-      avatar.style.backgroundImage = l.picture ? `url("${l.picture}")` : "";
-      avatar.style.backgroundColor = l.picture ? "transparent" : l.bg;
-      avatar.style.color = l.fg;
-      el.replaceChildren(
-        h("div", { class: "row" },
-          h("div", { class: "col-auto d-flex flex-column" }, avatar),
-          h("div", { class: "col-12 col-sm" },
-            h("div", { class: "mt-2 timeline-content card" },
-              h("div", { class: "card-body px-3 py-2 glpi-rt-muted" }, icon("pencil"), " ", h("span", { class: "glpi-rt-dots", text })),
-            ),
-          ),
-        ),
-      );
+      const avatar = el.querySelector<HTMLElement>(".glpi-rt-avatar");
+      if (avatar) {
+        avatar.textContent = l.text;
+        avatar.style.backgroundImage = l.picture ? `url("${l.picture}")` : "";
+        avatar.style.backgroundColor = l.picture ? "transparent" : l.bg;
+        avatar.style.color = l.fg;
+      }
+      const dots = el.querySelector<HTMLElement>(".glpi-rt-dots");
+      if (dots) dots.textContent = text;
     }
     for (const el of existing.values()) el.remove();
 
@@ -576,10 +581,16 @@ export class LiveTimeline {
     const attached = new Set<string>();
     for (const u of writers) {
       const el = timeline.querySelector<HTMLElement>(`:scope > .glpi-rt-composing[data-uid="${u.id}"]`);
-      if (!el || !isDraftKind(u.composing)) continue;
-      const list = this.drafts.forUser(u.composing, u.id);
+      if (!el) continue;
+      const list = isDraftKind(u.composing) ? this.drafts.forUser(u.composing, u.id) : [];
       const match = list.find((d) => !d.away) ?? list[0];
-      if (!match) continue;
+      if (!match) {
+        const body = el.querySelector(SEL.cardBody) ?? el;
+        body.querySelector(".glpi-rt-draft-actions")?.remove();
+        body.querySelector(".glpi-rt-draft-view")?.remove();
+        body.querySelector(".glpi-rt-draft-own-meta")?.remove();
+        continue;
+      }
       attached.add(draftKey(match.kind, match.draftId));
       this.drafts.decorate(el, match);
     }
@@ -599,16 +610,18 @@ export class LiveTimeline {
           "data-kind": info.kind,
           "data-draft-id": info.draftId,
         });
+        el.append(
+          h("div", { class: "mt-2 timeline-content card" },
+            h("div", { class: "card-body px-3 py-2 glpi-rt-muted" }, icon("file-text"), " ", h("span", { class: "glpi-rt-draft-label" })),
+          ),
+        );
         const [parent, before] = newItemsPlace(timeline);
         parent.insertBefore(el, before);
       } else {
         el.classList.toggle("glpi-rt-draft-own", isOwn);
       }
-      el.replaceChildren(
-        h("div", { class: "mt-2 timeline-content card" },
-          h("div", { class: "card-body px-3 py-2 glpi-rt-muted" }, icon("file-text"), " ", this.drafts.cardLabel(info)),
-        ),
-      );
+      const label = el.querySelector<HTMLElement>(".glpi-rt-draft-label");
+      if (label) label.textContent = this.drafts.cardLabel(info);
       this.drafts.decorate(el, info);
     }
   }

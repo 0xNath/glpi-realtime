@@ -275,7 +275,7 @@ export class SharedHub {
   }
 
   private handleClientSend(p: PortState, text: string): void {
-    if (!this.ws) return;
+    if (!this.ws || !this.hello) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -435,6 +435,11 @@ export class SharedHub {
             this.sendUpstream(
               { t: "draft_take", room: wire.room, kind: wire.kind, draft_id: wire.draft_id ?? "default" },
               { portId: targetPortId, clientId: undefined, room: wire.room, kind: "draft_take", key, prevOwner: p.id },
+            );
+          } else {
+            this.sendMsgToPort(
+              p.id,
+              withClientId({ v: VERSION, t: "error", code: "bad_request", message: "handoff target is gone" }, clientId),
             );
           }
           return;
@@ -990,6 +995,7 @@ export class SharedHub {
             { t: "draft_handoff", room: info.room, kind: info.kind, draft_id: info.draft_id },
             { portId: "", clientId: undefined, room: info.room },
           );
+          if (!this.ws) break;
         }
       }
     }
@@ -1095,7 +1101,10 @@ export class SharedHub {
   }
 
   private sendUpstream(msg: ClientMsg, req: PendingWireReq): void {
-    if (!this.ws) return;
+    const ws = this.ws;
+    if (!ws || !this.hello) return;
+    const readyState = (ws as { readyState?: number }).readyState;
+    if (typeof readyState === "number" && readyState !== 1) return;
     const wireId = this.nextWireId++;
     if (req.portId) {
       // Bound pending map in case the server never replies to fire-and-forget messages.
@@ -1105,7 +1114,17 @@ export class SharedHub {
       }
       this.pendingWire.set(wireId, req);
     }
-    this.ws.send(JSON.stringify({ ...msg, v: VERSION, id: wireId }));
+    try {
+      ws.send(JSON.stringify({ ...msg, v: VERSION, id: wireId }));
+    } catch {
+      this.pendingWire.delete(wireId);
+      this.handleUpstreamClose(ws, 1006);
+      try {
+        ws.close(1000);
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   private sendMsgToPort(portId: string, msg: ServerMsg): void {

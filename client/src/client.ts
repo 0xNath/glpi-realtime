@@ -268,16 +268,23 @@ export class RealtimeClient {
   /** Sends a message on the open socket; returns its id (replies and errors echo it). */
   send(msg: ClientMsg): number {
     const id = this.nextId++;
-    if (this.ws) {
-      this.ws.send(JSON.stringify({ v: VERSION, id, ...msg }));
-      this.diagnostics.recordMessageOut();
-      if (msg.t === "ping") {
-        if (this.pendingPings.size >= 20) {
-          const oldest = this.pendingPings.keys().next().value;
-          if (oldest !== undefined) this.pendingPings.delete(oldest);
-        }
-        this.pendingPings.set(id, this.o.now());
+    const ws = this.ws;
+    if (this.state !== "open" || !ws) return id;
+    const readyState = (ws as { readyState?: number }).readyState;
+    if (typeof readyState === "number" && readyState !== 1) return id;
+    try {
+      ws.send(JSON.stringify({ v: VERSION, id, ...msg }));
+    } catch (e) {
+      this.o.debug?.("realtime: send failed", e);
+      return id;
+    }
+    this.diagnostics.recordMessageOut();
+    if (msg.t === "ping") {
+      if (this.pendingPings.size >= 20) {
+        const oldest = this.pendingPings.keys().next().value;
+        if (oldest !== undefined) this.pendingPings.delete(oldest);
       }
+      this.pendingPings.set(id, this.o.now());
     }
     return id;
   }

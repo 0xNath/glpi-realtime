@@ -772,3 +772,69 @@ test("SharedHub tears down silent half-open upstream socket across multiple tabs
   assert.equal(hub.portCount, 0, "all ports notified with close(1006) so they reconnect cleanly");
   assert.ok(p3.received.some((m) => m.type === "close" && m.code === 1006), "p3 received close 1006");
 });
+
+test("Pass 3: SharedHub guards pre-hello sends, catches upstream send throw, and replies bad_request on vanished handoff target", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((u) => new FakeUpstream(u));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  const ws = FakeUpstream.all[0]!;
+  // Before hello arrives, client sends must not be forwarded upstream.
+  p1.send({ id: 1, t: "sub", room: "Ticket:1" });
+  assert.equal(ws.sent.length, 0, "pre-hello messages must not be sent upstream");
+
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-p3", ping_interval: 30, lock_ttl: 30 });
+  p2.open();
+  p1.send({ id: 2, t: "sub", room: "Ticket:1" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:1" });
+  p2.send({ id: 3, t: "sub", room: "Ticket:1" });
+  p1.send({ id: 4, t: "draft", room: "Ticket:1", kind: "followup", draft_id: "d1", html: "<p>hi</p>", private: false });
+  // p2 closes just before p1 hands off to p2's virtual conn: p1 MUST receive error(bad_request) instead of silent drop.
+  const p2Conn = `srv-p3:${p2.id}`;
+  p2.close();
+  p1.send({ id: 5, t: "draft_handoff", room: "Ticket:1", kind: "followup", draft_id: "d1", to_conn: p2Conn });
+  const err = p1.messages.find((m) => m.t === "error" && m.id === 5);
+  assert.equal(err?.code, "bad_request", "vanished intra-browser handoff target must return error(bad_request)");
+
+  // Upstream ws.send throwing must not crash SharedHub and must close ports cleanly for reconnect.
+  ws.send = () => {
+    throw new Error("socket dead");
+  };
+  assert.doesNotThrow(() => p1.send({ id: 6, t: "ping" }));
+  assert.ok(p1.received.some((m) => m.type === "close" && m.code === 1006), "upstream send throw closes ports with 1006");
+});
+
+test("Pass 3: transport openDirect catches constructor throw on async fallback and fires onclose(1006)", async () => {
+  class ThrowingWs {
+    constructor() {
+      throw new Error("CSP blocked");
+    }
+  }
+  const fakeWin = {
+    WebSocket: ThrowingWs,
+    SharedWorker: class BrokenWorker {
+      onerror: ((ev: unknown) => void) | null = null;
+      readonly port = {
+        onmessage: null as ((ev: { data: unknown }) => void) | null,
+        start() {
+          queueMicrotask(() => this.onmessage?.({ data: { type: "close", code: 1006 } }));
+        },
+        postMessage() {},
+        close() {},
+      };
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  } as unknown as Window;
+
+  const Ws = createWebSocketFactory({ workerUrl: "/w.js", win: fakeWin, readyTimeoutMs: 5 });
+  const s = new Ws("wss://glpi.test/ws");
+  let closed = 0;
+  s.onclose = (ev: { code: number }) => {
+    closed = ev.code;
+  };
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(closed, 1006, "async fallback openDirect throw must emit onclose(1006) instead of unhandled exception");
+  assert.equal((s as unknown as { readyState: number }).readyState, 3, "closed MultiplexedWebSocket reports readyState 3");
+});

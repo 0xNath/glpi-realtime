@@ -68,6 +68,15 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
     private readonly onPageHideBound: (ev: Event) => void;
     private readonly onPageShowBound: (ev: Event) => void;
 
+    get readyState(): number {
+      if (this.closed) return 3;
+      if (this.direct) {
+        const rs = (this.direct as { readyState?: number }).readyState;
+        return typeof rs === "number" ? rs : 1;
+      }
+      return this.ready ? 1 : 0;
+    }
+
     constructor(url: string) {
       this.url = url;
       this.onPageShowBound = (ev: Event) => {
@@ -232,7 +241,19 @@ export function createWebSocketFactory(opts: TransportOptions): typeof WebSocket
 
     private openDirect(): void {
       opts.onTransport?.("direct");
-      const ws = new NativeWs(this.url);
+      let ws: WebSocket;
+      try {
+        ws = new NativeWs(this.url);
+      } catch {
+        if (!this.closed) {
+          this.closed = true;
+          this.clearReadyTimer();
+          win?.removeEventListener("pagehide", this.onPageHideBound);
+          win?.removeEventListener("pageshow", this.onPageShowBound);
+          queueMicrotask(() => this.onclose?.({ code: 1006 }));
+        }
+        return;
+      }
       this.direct = ws;
       ws.onmessage = (ev) => {
         if (this.fallbackCandidate) {
