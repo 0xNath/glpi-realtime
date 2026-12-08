@@ -14,6 +14,7 @@ require __DIR__ . '/bootstrap.php';
 
 use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\GlpiDirectory;
+use GlpiPlugin\Realtime\Grants;
 use GlpiPlugin\Realtime\Inbox;
 use GlpiPlugin\Realtime\InboxBuffer;
 use GlpiPlugin\Realtime\InboxCache;
@@ -97,6 +98,16 @@ final class FakeDB
     public function affectedRows(): int
     {
         return $this->affected;
+    }
+
+    public function fieldExists(string $table, string $field): bool
+    {
+        foreach ($this->tables[$table] ?? [] as $row) {
+            if (array_key_exists($field, $row)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @param array<string, mixed> $criteria */
@@ -472,5 +483,29 @@ $DB->selectLog = [];
 $team = $glpiDir->projectTaskMembers(55);
 check(count($DB->selectLog) === 3, 'GlpiDirectory::projectTaskMembers batches 2 groups into 3 SQL queries total (got ' . count($DB->selectLog) . ')');
 check($team === [10 => 'direct', 30 => 'group', 31 => 'group', 32 => 'group'], 'projectTaskMembers returns direct user + active members of all groups/subgroups');
+
+// Grants::existingIds() chunks >500 IDs, excludes deleted rows, and returns null when $DB is unset.
+$DB->tables['glpi_tickets'] = [
+    ['id' => 1, 'is_deleted' => 0],
+    ['id' => 2, 'is_deleted' => 1],
+    ['id' => 505, 'is_deleted' => 0],
+];
+$DB->tables['glpi_problems'] = [
+    ['id' => 9, 'is_deleted' => 0],
+];
+CommonDBTM::$canViewByClass['Problem'] = false;
+$DB->selectLog = [];
+$manyIds = range(1, 505);
+$alive = Grants::existingIds(['Ticket' => $manyIds, 'Problem' => [9], 'UnknownClass' => [1]]);
+CommonDBTM::$canViewByClass = [];
+check(count($DB->selectLog) === 2, 'Grants::existingIds chunks 505 IDs into 2 queries of <=500 and skips non-viewable types (got ' . count($DB->selectLog) . ')');
+check(
+    is_array($alive) && isset($alive['Ticket'][1], $alive['Ticket'][505]) && !isset($alive['Ticket'][2]) && !isset($alive['Problem']) && !isset($alive['UnknownClass']),
+    'Grants::existingIds returns non-deleted existing IDs and skips non-viewable or unknown types'
+);
+$savedDb = $DB;
+$DB = null;
+check(Grants::existingIds(['Ticket' => [1]]) === null, 'Grants::existingIds returns null when $DB is unset');
+$DB = $savedDb;
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);
