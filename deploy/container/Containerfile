@@ -11,7 +11,7 @@ FROM scratch
 ARG TARGETARCH=amd64
 COPY bin/${TARGETARCH}/glpi-realtime /usr/local/bin/glpi-realtime
 COPY config.toml /etc/glpi-realtime/config.toml
-COPY LICENSE /usr/share/doc/glpi-realtime/LICENSE
+COPY LICENSE /usr/share/licenses/glpi-realtime/LICENSE
 USER 65534:65534
 EXPOSE 8090
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["/usr/local/bin/glpi-realtime", "--healthcheck"]

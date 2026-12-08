@@ -50,7 +50,7 @@ check "packaging/postinstall.sh: treats RPM count >= 2 (e.g. 3) as upgrade and w
 check "packaging/preinstall.sh: handles pre-existing glpi-realtime group" \
     "$(grep -q 'getent group glpi-realtime' "$ROOT/packaging/preinstall.sh" && echo ok || echo no)" "ok"
 check "packaging/nfpm.yaml and Containerfile ship LICENSE" \
-    "$(grep -q '/usr/share/doc/glpi-realtime/LICENSE' "$ROOT/packaging/nfpm.yaml" && grep -q '/usr/share/doc/glpi-realtime/LICENSE' "$ROOT/deploy/container/Containerfile" && echo ok || echo no)" "ok"
+    "$(grep -q '/usr/share/licenses/glpi-realtime/LICENSE' "$ROOT/packaging/nfpm.yaml" && grep -q '/usr/share/licenses/glpi-realtime/LICENSE' "$ROOT/deploy/container/Containerfile" && echo ok || echo no)" "ok"
 
 # deploy/install.sh refuses to upgrade a version older than the one it starts from; its
 # check runs before the root check, so a refusal says why even without sudo.
