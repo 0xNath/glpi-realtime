@@ -4,6 +4,62 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+Configuration: optional security hardening for existing Valkey deployments — restrict
+`/etc/valkey/valkey.conf` to mode `0600` (owned by `valkey:root`) and tighten `user rt-server`
+in `valkey.conf` to read-only session/grant key selectors (`%R~rt:s:* %R~rt:g:* %RW~rt:p:*
+%RW~rt:l:* %RW~rt:d:* %RW~rt:dl:* %RW~rt:di:* %RW~rt:dil:* %RW~rt:srv:*`), matching
+`deploy/examples/valkey.conf.example`. Existing `~rt:*` ACLs continue to work unchanged.
+
+- **Security** — Browser client hardening:
+  - Pinned tab identity/profile (`<meta name="glpi-realtime-user">`) across 401 session
+    refreshes (permanently revoking stale tabs on cross-tab account/profile switches),
+    scoped `BroadcastChannel` payloads to the active user/profile/interface, restricted
+    sandboxed draft preview iframes to an explicit CSP (`default-src 'none'; img-src data:;
+    style-src 'unsafe-inline'`) with `<img src="data:image/...">` allowlisting only, and
+    redacted the authenticated user's name (`[redacted]`) from the `Copy diagnostics` JSON.
+- **Security** — Rust server & PHP plugin authorization hardening:
+  - Enforced server-side `can(READ)` on `ajax/inbox.php` `read` (and non-deleted items in
+    `InboxStore::canReadItem()`), bounded JSON body sizes (`Request::jsonBody`),
+    strict GLPI 12 `Document::SEEPRIVATE` and `TicketValidation`/`ChangeValidation`
+    visibility in live events and bell notifications, multi-entity helpdesk agent
+    anonymization (`User::getAnonymizedNameForUser()` per item entity), and `Health`
+    origin/port & `SettingsForm` validation hardening.
+  - Hardened Rust WebSocket cookie parsing (exact cookie-name matching), server-side
+    `draft_patch` / `draft_handoff` CAS & writer accounting, atomic `PUT_IMAGE` orphan
+    image purges, and `rt-server` least-privilege `%R~` Valkey ACL selectors.
+  - Hardened `.github/workflows/claude.yml` (`persist-credentials: false`, removed
+    `gh issue edit` from untrusted issue triage), `.github/workflows/ci.yml` (archive
+    checksum/attestation verification, `:latest` tag guard, pinned `cargo-fuzz@0.13.2`),
+    `deploy/install.sh` (private `0700` `mktemp -d` staging, `--no-dereference`, rollback on
+    `mv` failure, preflight `GLPI_USER`, configurable `GLPI_ADMIN`), and internal network
+    isolation in `deploy/examples/compose.yaml`.
+- **Performance & scalability**:
+  - Eliminated N+1 SQL queries in `InboxAlerts` (`Directory::notifiedBatch()` scoped &
+    chunked per `items_id`) and `GlpiDirectory::dueRecalls()`, paginated `dueTickets()`,
+    split `InboxStore::list(withRead: true)` onto `KEY user_unread` without filesort while
+    prioritizing unread/unassigned items, added `KEY date_creation` for `InboxStore::purge()`,
+    fixed `GlpiDirectory::others()` for `Change`/`Problem` (`CommonITILObject::READALL`),
+    and short-circuited `InboxRecorder::record()` and `Inbox::cronSlaalert()` when
+    `feature_bell=0`.
+  - Pipelined `SessionToken::ensure()` TTL refreshes, pruned dead hashes from `rt:us:{uid}`
+    in `RightsWatch::flush()`, decoupled Rust presence heartbeat from `Locks::refresh`,
+    gated stale regrants, and fixed `MutationObserver` DOM Level 0 `<form><input name="id">`
+    shadowing & `SharedHub` transport liveness/recovery in the browser client.
+- **Reliability & i18n**:
+  - Added per-user `_g` generation tokens in `InboxCache` (closing concurrent
+    `invalidateUsers()` write races) and immediate `SharedRead` cache invalidation; closed
+    dirty persistent `phpredis` sockets on `Valkey::fail()`; ordered session-key deletion
+    before grant cleanup on logout/revocation; fixed `SolutionGuard` shutdown registration
+    and exception unlock; added UTF-8-safe `VARCHAR(255)`-bounded `InboxBuffer::encodeDetail()`
+    and `JSON_INVALID_UTF8_SUBSTITUTE` on `Events`; cleaned up `ProjectTaskTeam` purge rows.
+  - Completed 100% of German (`de_DE`), Spanish (`es_ES`), Italian (`it_IT`), and Brazilian
+    Portuguese (`pt_BR`) plugin (`.po`/`.mo`) and browser (`client/*.json`) translations,
+    with permanent CI invariants for `.mo` catalog parity, `client-template.json` freshness,
+    placeholder parity, workflow hardening, version parity, and multi-tab / `draft_patch` /
+    `draft_handoff` E2E specs.
+
 ## 1.1.0 (2026-12-08)
 
 No configuration changes are required when upgrading from `1.0.1` (existing `config.toml`,

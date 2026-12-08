@@ -11,7 +11,7 @@ from `deploy/examples/`, and upgrades never touch them.
 
 To test glpi-realtime in a few minutes without touching an existing host, use the
 [container stack](#with-containers) (`deploy/examples/compose.yaml`, which runs GLPI 12,
-glpi-realtime, Valkey 9.0, MariaDB and Caddy):
+glpi-realtime, Valkey 9.1, MariaDB and Caddy):
 
 ```bash
 mkdir -p plugins && tar xjf glpi-plugin-realtime-<version>.tar.bz2 -C plugins
@@ -63,6 +63,7 @@ with the checks of step 6 (errors are expected on a first install, before steps 
 | `PREFIX` | `/usr/local` | the binary goes to `$PREFIX/bin` |
 | `CONFIG` | `/etc/glpi-realtime/config.toml` | only read: the new binary must accept it before it replaces the old one |
 | `GLPI_USER` | owner of `$GLPI_DIR/files` | user running GLPI's console |
+| `GLPI_ADMIN` | `glpi` | GLPI super-admin account for `plugin:install` |
 | `SERVICE` | `glpi-realtime` | systemd unit restarted (`""`: none) |
 | `SKIP_PLUGIN_UPGRADE` | `0` | `1`: copy the plugin files only, without GLPI's plugin install/upgrade (and without the checks) |
 | `SERVER` | `auto` | the server binary: installed unless a distribution package provides it ([packages](#with-packages-deb-rpm)); `1` always, `0` never |
@@ -97,7 +98,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now glpi-realtime
 Presence relies on hash field expiry (`HEXPIRE`), which requires **Valkey ≥ 9.0** or
 **Redis ≥ 7.4**. Stable distribution repositories often ship older versions (for instance
 Redis 7.0 on Debian 12 / Ubuntu 24.04, or Redis 6.2 on RHEL 9): if yours does, either
-install from upstream Valkey/Redis packages or run a dedicated `valkey:9.0` container
+install from upstream Valkey/Redis packages or run a dedicated `valkey:9.1` container
 bound to a local unix socket with
 [`deploy/examples/valkey-compose.yaml`](../deploy/examples/valkey-compose.yaml) (read-only
 root, no capabilities, `network_mode: none`, using `valkey.conf.example` as-is):
@@ -120,8 +121,10 @@ With the container or a native package, start from
 - `notify-keyspace-events Kgx`, for instant revocation at logout (without it, set
   `revocation.keyspace_events = false` in `config.toml`: sessions are checked every 15 s);
 - two ACL users, `rt-glpi` and `rt-server`, each allowed only the commands it sends, on
-  the `rt:*` keys and channels; clients without a user name are refused: whoever can
-  write to Valkey can forge sessions.
+  the `rt:*` keys and channels (`rt-server` has read-only access `%R~rt:s:* %R~rt:g:*` on
+  sessions and grants); clients without a user name are refused: whoever can write to
+  Valkey can forge sessions. Keep `valkey.conf` mode `0600` (owned by `valkey:root`) so
+  services in the socket group cannot read each other's ACL passwords.
 
 Replace the two passwords, then give `rt-server`'s to the server (`config.toml`: `[valkey]
 username`, `password`) and `rt-glpi`'s to GLPI: **Setup > Plugins > Realtime**,

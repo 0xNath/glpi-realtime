@@ -233,3 +233,65 @@ test("checking a task checkbox does not block saving a ticket field edit", async
   await expect(bob.page.locator("#itil-form input[name='externalid']")).toHaveValue(extId);
   await bob.context.close();
 });
+
+test("a live draft updates via incremental draft_patch and hands off cleanly to a requester", async ({ browser, ticket }) => {
+  const alice = await login(browser, "alice");
+  const bob = await login(browser, "bob");
+  await openTicketAsAllowed(alice, ticket);
+  await openTicketAsAllowed(bob, ticket);
+  await waitForFrame(alice, (f) => f.t === "subscribed" && f.room === ticket.room, "alice subscribed");
+  await waitForFrame(bob, (f) => f.t === "subscribed" && f.room === ticket.room, "bob subscribed");
+
+  // Start a draft long enough (>64 unchanged bytes) that a small edit uses incremental draft_patch.
+  await openAnswer(alice.page, "ITILFollowup");
+  const baseText = `Incremental draft patch test body with enough unchanged prefix bytes for UTF-8 diffing - ${Date.now()}`;
+  await typeAnswer(alice.page, "ITILFollowup", baseText);
+
+  const placeholder = bob.page.locator(".itil-timeline > .glpi-rt-composing:not(.glpi-rt-draft-left)");
+  await expect(placeholder).toContainText(/alice/i);
+  await placeholder.getByRole("button", { name: /rejoindre|join/i }).click();
+  const frame = placeholder.locator("iframe[sandbox]");
+  await expect.poll(() => frame.getAttribute("srcdoc")).toContain(baseText);
+  await waitForFrame(
+    alice,
+    (f) => f.t === "draft_info" && f.room === ticket.room && f.kind === "followup" && typeof f.rev === "number" && f.rev >= 1,
+    "alice draft_info rev",
+  );
+
+  // Append a short suffix so SharedDrafts emits an incremental `draft_patch` frame.
+  const suffix = " +patched";
+  const updatedText = `${baseText}${suffix}`;
+  await typeAnswer(alice.page, "ITILFollowup", updatedText);
+  await expect
+    .poll(() => alice.sent.some((f) => f.t === "draft_patch" && f.room === ticket.room && f.kind === "followup" && String(f.insert).includes("+patched")), {
+      message: "alice sent incremental draft_patch",
+    })
+    .toBe(true);
+  await expect(frame).toHaveAttribute("srcdoc", /\+patched/);
+
+  // Bob requests ownership; Alice accepts the handoff; Bob's editor receives the patched draft text.
+  // GLPI 12 loads answer blocks asynchronously: ensure Bob's followup block is attached before handoff.
+  await expect(bob.page.locator("#new-ITILFollowup-block")).toBeAttached({ timeout: 15_000 });
+  await placeholder.getByRole("button", { name: /request hand|demander la main/i }).click();
+  const requestBanner = alice.page.locator("#new-ITILFollowup-block .glpi-rt-draft-request");
+  await expect(requestBanner).toBeVisible();
+  await requestBanner.getByRole("button", { name: /^(accept|céder)$/i }).click();
+
+  await expect
+    .poll(() =>
+      bob.page.evaluate(() => {
+        const area = document.querySelector<HTMLTextAreaElement>("#new-ITILFollowup-block textarea[name='content']");
+        try {
+          return area ? ((window as any).tinymce?.get(area.id)?.getContent() ?? "") : "";
+        } catch {
+          return "";
+        }
+      }),
+      { message: "bob received handed-off draft text" },
+    )
+    .toContain(updatedText);
+
+  await closeAnswer(bob.page, "ITILFollowup");
+  await alice.context.close();
+  await bob.context.close();
+});

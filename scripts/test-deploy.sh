@@ -56,4 +56,16 @@ if [[ $EUID -ne 0 ]]; then
     check "install.sh: versions compare as versions (0.10)" "$(installed 0.10.0)" "!! run as root (sudo)"
     check "install.sh: first install" "$(installed '')" "!! run as root (sudo)"
 fi
+
+# Static guards on deploy/install.sh safety invariants
+check "install.sh: stages plugin in private mktemp -d with cp -a --no-dereference" \
+    "$(grep -q 'mktemp -d .*\.realtime\.new\.' "$ROOT/deploy/install.sh" && grep -q 'cp -a --no-dereference' "$ROOT/deploy/install.sh" && echo ok || echo no)" "ok"
+check "install.sh: supports configurable GLPI_ADMIN instead of hardcoded --username=glpi" \
+    "$(grep -q -- '--username="\$GLPI_ADMIN"' "$ROOT/deploy/install.sh" && ! grep -q -- '--username=glpi\b' "$ROOT/deploy/install.sh" && echo ok || echo no)" "ok"
+check "install.sh: checks GLPI_USER before replacing the server binary" \
+    "$(awk '/GLPI_USER=/ && !u {u=NR} /# --- Server binary/ && !s {s=NR} END {print (u>0 && s>0 && u<s) ? "ok" : "no"}' "$ROOT/deploy/install.sh")" "ok"
+check "install.sh: restores old plugin directory if mv fails" \
+    "$(grep -q 'if ! mv -T "\$NEW" "\$GLPI_DIR/plugins/realtime"; then' "$ROOT/deploy/install.sh" && echo ok || echo no)" "ok"
+check "install.sh: EXIT trap returns 0 when NEW is empty under set -euo pipefail" \
+    "$(bash -c 'set -euo pipefail; eval "$(sed -n "/^cleanup_staging()/,/^}/p" "$1")"; NEW=""; trap cleanup_staging EXIT' _ "$ROOT/deploy/install.sh" && echo ok || echo fail)" "ok"
 exit $fail

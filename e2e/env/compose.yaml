@@ -12,7 +12,7 @@ services:
     tmpfs: [/var/lib/mysql]
 
   valkey:
-    image: docker.io/valkey/valkey:9.0
+    image: docker.io/valkey/valkey:9.1
     # A unix socket, as in production, shared with GLPI (the plugin's default path).
     command: ["valkey-server", "--save", "", "--appendonly", "no", "--notify-keyspace-events", "Kgx",
               "--port", "0", "--unixsocket", "/data/valkey.sock", "--unixsocketperm", "777"]

@@ -1,4 +1,4 @@
-# Dedicated Valkey 9.0 container for a host installation whose distribution ships an older
+# Dedicated Valkey 9.1 container for a host installation whose distribution ships an older
 # Redis/Valkey (Debian 12 / Ubuntu 24.04: Redis 7.0, RHEL 9: Redis 6.2). Uses
 # deploy/examples/valkey.conf.example as-is, bound to a local unix socket and with no
 # network interface.
@@ -19,7 +19,7 @@
 name: glpi-valkey
 services:
   valkey:
-    image: docker.io/valkey/valkey:9.0
+    image: docker.io/valkey/valkey:9.1
     command: ["valkey-server", "/etc/valkey/valkey.conf", "--dir", "/data"]
     user: "999:${VALKEY_GID:-999}"
     network_mode: none
