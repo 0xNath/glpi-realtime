@@ -11,9 +11,10 @@ use super::outbox::{End, Flow};
 use super::{Connection, Joined};
 use crate::drafts;
 use crate::events::{self, Batch, Delivery};
-use crate::locks::Scope;
+use crate::locks::{self, Scope};
 use crate::presence;
 use crate::protocol::{ByeReason, ErrorCode, Room, ServerMsg};
+use crate::store::Grant;
 
 impl Connection {
     /// `sub`: join a room GLPI granted `read` on; then the client is told who is there,
@@ -140,13 +141,19 @@ impl Connection {
             Ok(Some(g)) => {
                 let mut was_stale = false;
                 let mut presence_update = None;
+                let mut downgrade = None;
                 if let Some(j) = self.rooms.get_mut(&r) {
                     was_stale = j.stale_until.take().is_some();
-                    j.grant = g.clone();
+                    let old_grant = std::mem::replace(&mut j.grant, g.clone());
+                    downgrade = Some((old_grant, j.has_locked));
                     presence_update = Some((j.since, j.composing.clone()));
                 }
                 self.app.hub.update_grant(&r, self.reg.id, g.clone());
                 self.app.drafts.refresh_grant(&r, self.reg.id, &g);
+                if let Some((old_grant, has_locked)) = downgrade {
+                    self.enforce_grant_downgrade(&r, &old_grant, &g, has_locked)
+                        .await;
+                }
                 self.out.send(&ServerMsg::Subscribed { room }, id)?;
                 if let Some((since, composing)) = presence_update {
                     let entry = self.entry(since, composing, Some(drafts::allowed_kinds_mask(&g)));
@@ -300,7 +307,7 @@ impl Connection {
                     .get(&room)
                     .is_some_and(|j| j.stale_until.is_none())
                 {
-                    self.out.text((*text).clone())
+                    self.out.text(text)
                 } else {
                     Ok(())
                 }
@@ -311,15 +318,11 @@ impl Connection {
                     .rooms
                     .get(&room)
                     .is_some_and(|j| j.stale_until.is_none() && kind.allows(&j.grant));
-                if ok {
-                    self.out.text((*text).clone())
-                } else {
-                    Ok(())
-                }
+                if ok { self.out.text(text) } else { Ok(()) }
             }
             Delivery::WatchChanged(room, text) => {
                 if self.watched.contains(&room) {
-                    self.out.text((*text).clone())
+                    self.out.text(text)
                 } else {
                     Ok(())
                 }
@@ -428,15 +431,21 @@ impl Connection {
                 Ok(Some(g)) => {
                     let new_mask = drafts::allowed_kinds_mask(&g);
                     let mut presence_update = None;
+                    let mut downgrade = None;
                     if let Some(j) = self.rooms.get_mut(&room) {
                         let old_mask = drafts::allowed_kinds_mask(&j.grant);
-                        j.grant = g.clone();
+                        let old_grant = std::mem::replace(&mut j.grant, g.clone());
+                        downgrade = Some((old_grant, j.has_locked));
                         if new_mask != old_mask {
                             presence_update = Some((j.since, j.composing.clone()));
                         }
                     }
                     self.app.hub.update_grant(&room, self.reg.id, g.clone());
                     self.app.drafts.refresh_grant(&room, self.reg.id, &g);
+                    if let Some((old_grant, has_locked)) = downgrade {
+                        self.enforce_grant_downgrade(&room, &old_grant, &g, has_locked)
+                            .await;
+                    }
                     if let Some((since, composing)) = presence_update {
                         let entry = self.entry(since, composing, Some(new_mask));
                         self.app.presence.update(&room, self.reg.id, entry).await;
@@ -467,6 +476,46 @@ impl Connection {
             self.resync_retry = None;
         }
         Ok(())
+    }
+
+    /// Releases any held lock whose right was revoked and opens handoff on any active draft
+    /// whose kind is no longer permitted after a partial grant downgrade.
+    async fn enforce_grant_downgrade(
+        &self,
+        room: &Room,
+        old: &Grant,
+        new: &Grant,
+        has_locked: bool,
+    ) {
+        if has_locked {
+            let lost_fields = (locks::can_hold_lock(old, Scope::Fields, None)
+                && !locks::can_hold_lock(new, Scope::Fields, None))
+                || (locks::can_hold_lock(old, Scope::Fields, Some("solution"))
+                    && !locks::can_hold_lock(new, Scope::Fields, Some("solution")))
+                || (locks::can_hold_lock(old, Scope::Fields, Some("pending"))
+                    && !locks::can_hold_lock(new, Scope::Fields, Some("pending")));
+            if lost_fields {
+                self.app
+                    .locks
+                    .release_if_unauthorized(room, Scope::Fields, &self.conn, new)
+                    .await;
+            }
+            if locks::can_hold_lock(old, Scope::Solution, None)
+                && !locks::can_hold_lock(new, Scope::Solution, None)
+            {
+                self.app
+                    .locks
+                    .release_if_unauthorized(room, Scope::Solution, &self.conn, new)
+                    .await;
+            }
+        }
+        let lost_draft_kinds = drafts::allowed_kinds_mask(old) & !drafts::allowed_kinds_mask(new);
+        if lost_draft_kinds != 0 {
+            self.app
+                .drafts
+                .release_unauthorized_writer(room, &self.conn, new)
+                .await;
+        }
     }
 
     fn schedule_resync_retry(&mut self) {

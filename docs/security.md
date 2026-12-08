@@ -49,7 +49,7 @@ already prevents the cookie from being sent from another site).
 - Rights changes on an item (actor removed or demoted, entity moved) delete every grant on
   it. Members receive no further event, draft frame or watch notification until GLPI
   grants them again (`regrant`), and are removed from the item after 30 s otherwise. On `sub`, `watch`, and `resync`, the server also re-reads `rt:s:{hash}` so updated groups
-  and helpdesk anonymization take effect immediately without reconnecting. `ajax/grant.php` deletes the
+  and helpdesk anonymization take effect immediately without reconnecting; if a member keeps `read` but loses editing, solution, or draft rights, any unauthorized locks they hold are released and any unauthorized active drafts are immediately opened for handoff. `ajax/grant.php` deletes the
   grant when GLPI refuses `READ`.
 - Notifications are addressed by user id, chosen by the plugin among the item's actors
   (and technicians of its entity for unassigned items). The WebSocket frame carries the

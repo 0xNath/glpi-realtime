@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use axum::extract::ws::Utf8Bytes;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
@@ -224,16 +225,16 @@ impl Batch {
 pub enum Delivery {
     /// Item batch: the connection filters it with its own grant.
     Room(Room, Arc<Batch>),
-    /// Encoded `notification` frame, already targeted.
-    Text(String),
+    /// Encoded `notification` frame, already targeted (refcounted `Utf8Bytes` shared across recipients).
+    Text(Utf8Bytes),
     /// Encoded room-scoped frame (e.g. `lock`): delivered only while the member is still
     /// subscribed to `Room` and not waiting on a `regrant`.
-    RoomText(Room, Arc<String>),
+    RoomText(Room, Utf8Bytes),
     /// Encoded draft frame (`draft`, `draft_info`, `draft_request`): the connection checks in
     /// FIFO order that it still holds a live, non-stale grant allowing `Kind`.
-    DraftFrame(Room, Arc<String>, Kind),
+    DraftFrame(Room, Utf8Bytes, Kind),
     /// Encoded `changed` frame for a watched list room: gated on `self.watched.contains(&room)`.
-    WatchChanged(Room, Arc<String>),
+    WatchChanged(Room, Utf8Bytes),
     /// Messages from GLPI may have been lost: tell the browser, re-read the grants.
     Resync,
     /// Rights on a watched room may have changed (`regrant`): revalidate `read` grant and evict if lost.
@@ -478,13 +479,16 @@ impl Hub {
         if targets.is_empty() {
             return;
         }
-        let mut plain: Option<Arc<String>> = None;
-        let mut anon: Option<Arc<String>> = None;
+        let mut plain: Option<Utf8Bytes> = None;
+        let mut anon: Option<Utf8Bytes> = None;
         for (id, tx, is_anon) in targets {
             let text = if is_anon {
-                Arc::clone(anon.get_or_insert_with(|| Arc::new(encode(true))))
+                anon.get_or_insert_with(|| Utf8Bytes::from(encode(true)))
+                    .clone()
             } else {
-                Arc::clone(plain.get_or_insert_with(|| Arc::new(encode(false))))
+                plain
+                    .get_or_insert_with(|| Utf8Bytes::from(encode(false)))
+                    .clone()
             };
             self.deliver(id, &tx, Delivery::RoomText(room.clone(), text));
         }
@@ -512,13 +516,16 @@ impl Hub {
         if targets.is_empty() {
             return;
         }
-        let mut plain: Option<Arc<String>> = None;
-        let mut anon: Option<Arc<String>> = None;
+        let mut plain: Option<Utf8Bytes> = None;
+        let mut anon: Option<Utf8Bytes> = None;
         for (id, tx, is_anon) in targets {
             let text = if is_anon {
-                Arc::clone(anon.get_or_insert_with(|| Arc::new(encode(true))))
+                anon.get_or_insert_with(|| Utf8Bytes::from(encode(true)))
+                    .clone()
             } else {
-                Arc::clone(plain.get_or_insert_with(|| Arc::new(encode(false))))
+                plain
+                    .get_or_insert_with(|| Utf8Bytes::from(encode(false)))
+                    .clone()
             };
             self.deliver(id, &tx, Delivery::DraftFrame(room.clone(), text, kind));
         }
@@ -582,18 +589,14 @@ impl Hub {
         if watchers.is_empty() {
             return;
         }
-        let text = Arc::new(protocol::encode(
+        let text = Utf8Bytes::from(protocol::encode(
             &ServerMsg::Changed {
                 room: room.to_string(),
             },
             None,
         ));
         for (id, tx) in watchers {
-            self.deliver(
-                id,
-                &tx,
-                Delivery::WatchChanged(room.clone(), Arc::clone(&text)),
-            );
+            self.deliver(id, &tx, Delivery::WatchChanged(room.clone(), text.clone()));
         }
     }
 
@@ -637,22 +640,24 @@ impl Hub {
                 None,
             )
         };
-        let mut loud_plain: Option<String> = None;
-        let mut loud_anon: Option<String> = None;
-        let mut quiet_plain: Option<String> = None;
-        let mut quiet_anon: Option<String> = None;
+        let mut loud_plain: Option<Utf8Bytes> = None;
+        let mut loud_anon: Option<Utf8Bytes> = None;
+        let mut quiet_plain: Option<Utf8Bytes> = None;
+        let mut quiet_anon: Option<Utf8Bytes> = None;
         for (id, tx, alert, is_anon) in targets {
             metrics::counter!("rt_notifications_total", "alert" => if alert { "yes" } else { "no" }).increment(1);
             let text = match (alert, is_anon) {
                 (true, false) => loud_plain
-                    .get_or_insert_with(|| encode(true, false))
+                    .get_or_insert_with(|| Utf8Bytes::from(encode(true, false)))
                     .clone(),
-                (true, true) => loud_anon.get_or_insert_with(|| encode(true, true)).clone(),
+                (true, true) => loud_anon
+                    .get_or_insert_with(|| Utf8Bytes::from(encode(true, true)))
+                    .clone(),
                 (false, false) => quiet_plain
-                    .get_or_insert_with(|| encode(false, false))
+                    .get_or_insert_with(|| Utf8Bytes::from(encode(false, false)))
                     .clone(),
                 (false, true) => quiet_anon
-                    .get_or_insert_with(|| encode(false, true))
+                    .get_or_insert_with(|| Utf8Bytes::from(encode(false, true)))
                     .clone(),
             };
             self.deliver(id, &tx, Delivery::Text(text));

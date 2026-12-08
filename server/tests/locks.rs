@@ -592,3 +592,126 @@ async fn state_seeding_does_not_suppress_refresh_broadcast() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn partial_right_downgrade_releases_unauthorized_locks() {
+    use fred::prelude::*;
+
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 79, "Alice").await;
+    let bob = session(&vk, 80, "Bob").await;
+    grant(
+        &vk,
+        &alice,
+        "Ticket:92",
+        &[("read", "1"), ("update", "1"), ("solve", "1")],
+    )
+    .await;
+    grant(
+        &vk,
+        &bob,
+        "Ticket:92",
+        &[("read", "1"), ("update", "1"), ("solve", "1")],
+    )
+    .await;
+
+    let (mut a, _) = editor(addr, &alice, "Ticket:92").await;
+    let (mut b, _) = editor(addr, &bob, "Ticket:92").await;
+
+    // Alice holds both fields and solution locks while active.
+    send(
+        &mut a,
+        json!({"v":1,"id":1,"t":"lock","room":"Ticket:92","scope":"fields"}),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 1)
+            .await
+            .unwrap()["holder"]["id"],
+        79
+    );
+    send(
+        &mut a,
+        json!({"v":1,"id":2,"t":"lock","room":"Ticket:92","scope":"solution"}),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 2)
+            .await
+            .unwrap()["holder"]["id"],
+        79
+    );
+    // Drain Bob's initial lock notifications.
+    recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "lock" && m["scope"] == "solution" && m["holder"]["id"] == 79
+    })
+    .await
+    .unwrap();
+
+    // Admin downgrades Alice to read-only (keeping `read`, dropping `update` and `solve`).
+    let hash = glpi_realtime::auth::token_hash(&alice);
+    let _: i64 = vk
+        .client
+        .del(format!("rt:g:{hash}:Ticket:92"))
+        .await
+        .unwrap();
+    grant(&vk, &alice, "Ticket:92", &[("read", "1")]).await;
+    let _: i64 = vk
+        .client
+        .publish(
+            "rt:ev",
+            json!({"room":"Ticket:92","by":{"id":1,"name":"Admin"},"regrant":true,"sessions":[hash],"events":[]}).to_string(),
+        )
+        .await
+        .unwrap();
+    recv_matching(&mut a, Duration::from_secs(3), |m| m["t"] == "regrant")
+        .await
+        .unwrap();
+
+    // Alice re-subscribes while staying active.
+    send(&mut a, json!({"v":1,"id":3,"t":"sub","room":"Ticket:92"})).await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 3)
+            .await
+            .unwrap()["t"],
+        "subscribed"
+    );
+
+    // Both fields and solution locks must be released immediately.
+    let mut fields_released = false;
+    let mut solution_released = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while (!fields_released || !solution_released) && tokio::time::Instant::now() < deadline {
+        let Some(m) = recv_matching(&mut b, Duration::from_secs(1), |m| {
+            m["t"] == "lock" && m["room"] == "Ticket:92" && m["holder"].is_null()
+        })
+        .await
+        else {
+            break;
+        };
+        if m["scope"] == "fields" {
+            fields_released = true;
+        } else if m["scope"] == "solution" {
+            solution_released = true;
+        }
+    }
+    assert!(
+        fields_released && solution_released,
+        "downgraded user's unauthorized locks must be released (fields={fields_released}, solution={solution_released})"
+    );
+
+    // Bob can now acquire the fields lock immediately without force.
+    send(
+        &mut b,
+        json!({"v":1,"id":4,"t":"lock","room":"Ticket:92","scope":"fields","force":false}),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 4)
+            .await
+            .unwrap()["holder"]["id"],
+        80
+    );
+    srv.stop().await.unwrap();
+}
