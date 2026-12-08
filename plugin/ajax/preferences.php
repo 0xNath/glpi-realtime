@@ -9,6 +9,7 @@
 
 use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\InboxPreferences;
+use GlpiPlugin\Realtime\Request;
 
 Session::checkLoginUser();
 Access::check();
@@ -17,8 +18,13 @@ header('Cache-Control: no-store');
 
 $uid = (int) Session::getLoginUserID();
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $in = json_decode((string) file_get_contents('php://input'), true);
-    $prefs = InboxPreferences::save($uid, is_array($in) ? $in : []);
+    $parsed = Request::jsonBody(8192);
+    if (!$parsed['ok']) {
+        http_response_code($parsed['status']);
+        echo json_encode(['error' => $parsed['status'] === 413 ? 'payload too large' : 'invalid json']);
+        return;
+    }
+    $prefs = InboxPreferences::save($uid, $parsed['data']);
 } else {
     $prefs = InboxPreferences::get($uid);
 }

@@ -11,10 +11,12 @@
 
 use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\Grants;
+use GlpiPlugin\Realtime\SessionToken;
 use GlpiPlugin\Realtime\Settings;
 
 Session::checkLoginUser();
 Access::check();
+SessionToken::ensure((int) Session::getLoginUserID());
 header('Content-Type: application/json; charset=UTF-8');
 header('Cache-Control: no-store');
 

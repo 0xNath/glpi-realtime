@@ -162,6 +162,8 @@ final class InboxStore
         $myGroups = array_values(array_map('intval', (array) ($_SESSION['glpigroups'] ?? [])));
         $items = [];
         $actors = [];
+        /** @var array<int, list<int>> $userEntities */
+        $userEntities = [];
         foreach ($rows as $r) {
             $key = $r['itemtype'] . ':' . $r['items_id'];
             if (!isset($objects[$key])) {
@@ -172,11 +174,19 @@ final class InboxStore
             if (!InboxView::visible($queue, $prefs)) {
                 continue;
             }
+            $itemEntity = isset($objects[$key]['_entity']) ? (int) $objects[$key]['_entity'] : (int) Session::getActiveEntity();
             $actor = (int) $r['actor_users_id'];
             $actors[$actor] = true;
+            if ($actor > 0) {
+                $userEntities[$actor][] = $itemEntity;
+            }
             $detail = $r['detail'] !== '' ? json_decode((string) $r['detail'], true) : null;
             foreach ((array) ($detail['actors'] ?? []) as $a) {
-                $actors[(int) $a] = true; // folded notifications: every author is named
+                $aid = (int) $a;
+                $actors[$aid] = true; // folded notifications: every author is named
+                if ($aid > 0) {
+                    $userEntities[$aid][] = $itemEntity;
+                }
             }
             $items[] = [
                 'id'      => (int) $r['id'],
@@ -196,14 +206,19 @@ final class InboxStore
         $requesterIds = [];
         if ($full) {
             foreach ($objects as $o) {
+                $itemEntity = isset($o['_entity']) ? (int) $o['_entity'] : (int) Session::getActiveEntity();
                 if (isset($o['requester_users']) && is_array($o['requester_users'])) {
                     foreach ($o['requester_users'] as $rid) {
-                        $requesterIds[(int) $rid] = true;
+                        $rid = (int) $rid;
+                        $requesterIds[$rid] = true;
+                        if ($rid > 0) {
+                            $userEntities[$rid][] = $itemEntity;
+                        }
                     }
                 }
             }
         }
-        $allNames = self::names(array_keys($actors + $requesterIds));
+        $allNames = self::names(array_keys($actors + $requesterIds), $userEntities);
         $users = [];
         foreach (array_keys($actors) as $aid) {
             $users[$aid] = $allNames[$aid] ?? '';
@@ -217,6 +232,7 @@ final class InboxStore
                 $o['requesters'] = $reqNames;
             }
             unset(
+                $o['_entity'],
                 $o['assigned_users'],
                 $o['assigned_groups'],
                 $o['observer_users'],
@@ -284,11 +300,12 @@ final class InboxStore
         }
         $f = $item->fields;
         $o = [
-            'type'   => $type,
-            'id'     => $id,
-            'title'  => (string) ($f['name'] ?? '') !== '' ? (string) $f['name'] : '#' . $id,
-            'url'    => $item->getLinkURL(),
-            'status' => (int) ($f['status'] ?? $f['projectstates_id'] ?? 0),
+            'type'    => $type,
+            'id'      => $id,
+            'title'   => (string) ($f['name'] ?? '') !== '' ? (string) $f['name'] : '#' . $id,
+            'url'     => $item->getLinkURL(),
+            'status'  => (int) ($f['status'] ?? $f['projectstates_id'] ?? 0),
+            '_entity' => (int) ($f['entities_id'] ?? Session::getActiveEntity()),
         ];
         if ($item instanceof CommonITILObject) {
             $o['status_label'] = $item::getStatus($o['status']);
@@ -408,8 +425,12 @@ final class InboxStore
         return $out;
     }
 
-    /** @param list<int> $uids @return array<int, string> */
-    public static function names(array $uids): array
+    /**
+     * @param list<int> $uids
+     * @param array<int, list<int>> $userEntities Optional per-user item entity IDs for multi-entity helpdesk anonymization.
+     * @return array<int, string>
+     */
+    public static function names(array $uids, array $userEntities = []): array
     {
         global $DB;
         $out = [];
@@ -424,11 +445,31 @@ final class InboxStore
         if ($positive === []) {
             return $out;
         }
-        // In self-service (helpdesk), delegate to GLPI's getUserName() so entity
-        // `anonymize_support_agents` settings are strictly respected (never leak real agent names).
+        // In self-service (helpdesk), evaluate per-item entity `anonymize_support_agents`
+        // settings via User::getAnonymizedNameForUser() so an agent from an anonymizing
+        // sub-entity never leaks their real name when the viewer's active entity disables it.
         if (Session::getCurrentInterface() === 'helpdesk') {
+            $selfUid = (int) Session::getLoginUserID();
+            $activeEntity = (int) Session::getActiveEntity();
             foreach ($positive as $u) {
-                $out[$u] = getUserName($u);
+                if ($u === $selfUid) {
+                    $out[$u] = getUserName($u);
+                    continue;
+                }
+                $entities = array_values(array_unique(($userEntities[$u] ?? []) ?: [$activeEntity]));
+                $anon = null;
+                foreach ($entities as $eid) {
+                    try {
+                        $candidate = \User::getAnonymizedNameForUser($u, $eid);
+                    } catch (\Throwable) {
+                        $candidate = null;
+                    }
+                    if ($candidate !== null) {
+                        $anon = $candidate !== '' ? $candidate : __('Helpdesk user');
+                        break;
+                    }
+                }
+                $out[$u] = $anon ?? getUserName($u);
             }
             return $out;
         }
@@ -463,9 +504,9 @@ final class InboxStore
         $changed = $res && Compat::affectedRows($DB) > 0;
         InboxCache::invalidateUsers([$uid]);
         InboxBuffer::sync($uid);
-        // Shared only when it was unread: reading again (another tab, a retry) shares nothing.
+        // Shared only when it was unread and the caller still holds READ access on the item.
         $row = $read && $changed ? $DB->request(['SELECT' => ['itemtype', 'items_id', 'event'], 'FROM' => Inbox::TABLE, 'WHERE' => ['id' => $id, 'users_id' => $uid]])->current() : null;
-        if ($row) {
+        if ($row && self::canReadItem((string) $row['itemtype'], (int) $row['items_id'])) {
             self::share($uid, (string) $row['itemtype'], (int) $row['items_id'], [(string) $row['event']]);
         }
     }
@@ -533,7 +574,7 @@ final class InboxStore
             return false;
         }
         $item = new $type();
-        return $item->can($id, READ);
+        return $item->can($id, READ) && empty($item->fields['is_deleted']);
     }
 
     /** Whether the ticket is currently in the user's New queue (unassigned, unseen). */

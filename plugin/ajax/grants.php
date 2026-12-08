@@ -15,13 +15,28 @@
 
 use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\Grants;
+use GlpiPlugin\Realtime\Request;
+use GlpiPlugin\Realtime\SessionToken;
 
 Session::checkLoginUser();
 Access::check();
+SessionToken::ensure((int) Session::getLoginUserID());
 header('Content-Type: application/json; charset=UTF-8');
 header('Cache-Control: no-store');
 
-$in = json_decode((string) file_get_contents('php://input'), true);
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    http_response_code(405);
+    echo json_encode(['rooms' => []]);
+    return;
+}
+
+$parsed = Request::jsonBody(65536);
+if (!$parsed['ok']) {
+    http_response_code($parsed['status']);
+    echo json_encode(['rooms' => []]);
+    return;
+}
+$in = $parsed['data'];
 $items = is_array($in['items'] ?? null) ? array_values($in['items']) : [];
 
 echo json_encode(['rooms' => Grants::grantRooms($items)]);

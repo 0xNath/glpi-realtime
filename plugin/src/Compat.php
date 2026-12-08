@@ -29,4 +29,23 @@ final class Compat
         }
         return is_numeric($n) ? (int) $n : 0;
     }
+
+    /**
+     * Bitmask for viewing private documents on ITIL items (`Document_Item::SEEPRIVATE`,
+     * introduced in GLPI 12). Returns null on GLPI 11 where private documents do not exist.
+     */
+    public static function documentSeePrivateRight(): ?int
+    {
+        return self::intClassConstant(\Document_Item::class, 'SEEPRIVATE');
+    }
+
+    private static function intClassConstant(string $class, string $constant): ?int
+    {
+        $name = $class . '::' . $constant;
+        if (!defined($name)) {
+            return null;
+        }
+        $val = constant($name);
+        return is_int($val) ? $val : null;
+    }
 }

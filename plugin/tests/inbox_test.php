@@ -137,8 +137,11 @@ $dir->groups[9] = [70, 71, 7];
 check(summary($rows) === ['70:validation_asked:group', '71:validation_asked:group'], 'approval asked to a group');
 [$rows] = request(fn() => Events::onAdd(new TicketValidation(['id' => 5, 'tickets_id' => 5, 'itemtype_target' => 'User', 'items_id_target' => 72])));
 check(summary($rows) === ['72:validation_asked:direct'], 'approval asked to a user');
-[$rows] = request(fn() => Events::onUpdate(new TicketValidation(['id' => 4, 'tickets_id' => 5, 'status' => CommonITILValidation::ACCEPTED], ['status'])));
-check(count($rows) === 3 && $rows[0]['detail'] === '{"status":3}', 'approval answered: direct actors (GLPI 12 statuses)');
+[$rows] = request(fn() => Events::onUpdate(new TicketValidation(['id' => 4, 'tickets_id' => 5, 'users_id' => 14, 'status' => CommonITILValidation::ACCEPTED], ['status'])));
+check(
+    summary($rows) === ['13:validation_done:direct', '14:validation_done:direct'] && $rows[0]['detail'] === '{"status":3}',
+    'approval answered: assigned technicians and validation requester only (never self-service requester/observer)'
+);
 [$rows] = request(fn() => Events::onUpdate(new TicketValidation(['id' => 4, 'tickets_id' => 5, 'status' => CommonITILValidation::WAITING], ['comment_validation'])));
 check($rows === [], 'other approval edits: nothing');
 
@@ -209,6 +212,7 @@ check(summary($rows) === ['93:assigned:direct'], 'user added to a project task t
 check($rows === [], 'removed from the team: nothing announced');
 
 // --- Documents -----------------------------------------------------------------------------------------------
+$dir->privateViewers['document:0'] = [13];
 [$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 1, 'itemtype' => 'Ticket', 'items_id' => 5])));
 check(count($rows) === 4 && $rows[0]['event'] === 'document_added', 'document on the ticket: direct actors and others');
 [$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 2, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1])));
@@ -445,6 +449,56 @@ check(InboxView::wanted($row, ['notify_mentions' => false, 'notify_ticket_direct
     'content' => '<p>' . $mention(11, 'Req') . ' ' . $mention(12, 'Obs') . ' ' . $mention(13, 'Tech') . '</p>'])));
 $privMentioned = array_values(array_filter(summary($rows), fn($r) => str_contains($r, 'mentioned')));
 check($privMentioned === ['13:mentioned:direct'], 'private followup mention notifies technician/assignee only, never requester or observer');
+
+// Validation @mentions must NOT notify plain requester (11) or observer (12); only validation requester, target, assignees, or validation viewers.
+$dir->privateViewers['validation:Ticket:0'] = [45];
+[$rows] = request(fn() => Events::onAdd(new TicketValidation([
+    'id' => 19, 'tickets_id' => 5, 'users_id' => 14, 'itemtype_target' => 'User', 'items_id_target' => 72,
+    'comment_submission' => '<p>' . $mention(11, 'Req') . ' ' . $mention(12, 'Obs') . ' ' . $mention(13, 'Tech') . ' ' . $mention(45, 'ValViewer') . '</p>',
+])));
+$valMentioned = array_values(array_filter(summary($rows), fn($r) => str_contains($r, 'mentioned')));
+check(
+    $valMentioned === ['13:mentioned:direct', '45:mentioned:direct'],
+    'validation mention notifies only authorized users, never requester/observer'
+);
+
+// Private document bell notification respects document::SEEPRIVATE (assigned tech 14 without SEEPRIVATE is excluded).
+$dir->actors['Ticket:5'][14] = ['channel' => 'direct', 'types' => [A]];
+$dir->privateViewers['document:0'] = [13];
+[$rows] = request(fn() => Events::onAdd(new Document_Item(['documents_id' => 20, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 1])));
+check(
+    summary($rows) === ['13:document_added:direct'],
+    'private document bell notification excludes assigned tech without document::SEEPRIVATE'
+);
+unset($dir->actors['Ticket:5'][14]);
+
+// InboxStore::names() in helpdesk uses item entity anonymization even when active entity disables anonymization.
+Session::$interface = 'helpdesk';
+$_SESSION['glpiactive_entity'] = 0;
+Entity::$anonymize = Entity::ANONYMIZE_DISABLED;
+Entity::$anonymizeByEntity = [0 => Entity::ANONYMIZE_DISABLED, 2 => Entity::ANONYMIZE_USE_GENERIC];
+User::$db = [13 => ['name' => 'Secret Tech', 'picture' => null], 7 => ['name' => 'Self User', 'picture' => null]];
+$helpdeskNames = GlpiPlugin\Realtime\InboxStore::names([13, 7], [13 => [2], 7 => [2]]);
+check(
+    ($helpdeskNames[13] ?? '') === 'Helpdesk user' && ($helpdeskNames[7] ?? '') === 'Self User',
+    'helpdesk InboxStore::names anonymizes agent per item entity without anonymizing self'
+);
+Session::$interface = 'central';
+Entity::$anonymizeByEntity = [];
+
+// InboxStore::canReadItem rejects trashed item even if can(READ) returns true.
+final class TrashedStub extends CommonDBTM
+{
+    public function can($id, $right): bool
+    {
+        $this->fields = ['id' => $id, 'is_deleted' => 1];
+        return true;
+    }
+}
+check(
+    GlpiPlugin\Realtime\InboxStore::canReadItem(TrashedStub::class, 5) === false,
+    'InboxStore::canReadItem rejects trashed item'
+);
 
 // InboxPreferences::getMany() batches preference loads cleanly.
 InboxPreferences::reset();

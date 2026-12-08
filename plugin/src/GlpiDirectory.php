@@ -175,10 +175,14 @@ final class GlpiDirectory implements Directory
 
     public function privateViewers(string $where, int $entities_id): array
     {
+        $docPrivate = Compat::documentSeePrivateRight();
         return match ($where) {
-            'followup' => $this->centralUsers($entities_id, \ITILFollowup::$rightname, \ITILFollowup::SEEPRIVATE),
-            'task'     => $this->centralUsers($entities_id, \CommonITILTask::$rightname, \CommonITILTask::SEEPRIVATE),
-            default    => [],
+            'followup'          => $this->centralUsers($entities_id, \ITILFollowup::$rightname, \ITILFollowup::SEEPRIVATE),
+            'task'              => $this->centralUsers($entities_id, \CommonITILTask::$rightname, \CommonITILTask::SEEPRIVATE),
+            'document'          => $docPrivate !== null ? $this->centralUsers($entities_id, 'document', $docPrivate) : [],
+            'validation:Ticket' => $this->centralUsers($entities_id, \TicketValidation::$rightname, 0),
+            'validation:Change' => $this->centralUsers($entities_id, \ChangeValidation::$rightname, 0),
+            default             => [],
         };
     }
 
@@ -193,7 +197,12 @@ final class GlpiDirectory implements Directory
         return array_values(array_filter($candidates, static fn(int $uid) => (bool) ($prefs[$uid]['notify_others'] ?? false)));
     }
 
-    /** @return list<int> */
+    /**
+     * When `$right` is set and `$bit > 0`, requires `(pr.rights & $bit) = $bit`.
+     * When `$right` is set and `$bit === 0`, requires any non-zero right bit (`pr.rights > 0`).
+     *
+     * @return list<int>
+     */
     private function centralUsers(int $entities_id, ?string $right = null, int $bit = 0): array
     {
         global $DB;
@@ -208,7 +217,11 @@ final class GlpiDirectory implements Directory
         if ($right !== null) {
             $join['glpi_profilerights AS pr'] = ['ON' => ['pr' => 'profiles_id', 'p' => 'id']];
             $where['pr.name'] = $right;
-            $where[] = new \Glpi\DBAL\QueryExpression('(' . $DB::quoteName('pr.rights') . ' & ' . (int) $bit . ') = ' . (int) $bit);
+            if ($bit > 0) {
+                $where[] = new \Glpi\DBAL\QueryExpression('(' . $DB::quoteName('pr.rights') . ' & ' . (int) $bit . ') = ' . (int) $bit);
+            } else {
+                $where['pr.rights'] = ['>', 0];
+            }
         }
         $out = [];
         foreach ($DB->request([

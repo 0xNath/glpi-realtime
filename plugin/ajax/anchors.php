@@ -10,6 +10,7 @@
 
 use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\Anchors;
+use GlpiPlugin\Realtime\Request;
 
 Session::checkLoginUser();
 Access::check();
@@ -21,7 +22,12 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     echo json_encode(['ok' => false]);
     return;
 }
-$body = (string) file_get_contents('php://input', length: 4096);
-$ok = Anchors::record(json_decode($body, true));
+$parsed = Request::jsonBody(4096);
+if (!$parsed['ok']) {
+    http_response_code($parsed['status']);
+    echo json_encode(['ok' => false]);
+    return;
+}
+$ok = Anchors::record($parsed['data']);
 http_response_code($ok ? 200 : 400);
 echo json_encode(['ok' => $ok]);

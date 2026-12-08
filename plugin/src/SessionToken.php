@@ -75,8 +75,50 @@ final class SessionToken
         self::issue($uid, $ttl);
     }
 
+    /**
+     * Re-syncs session facts (`groups`, `anon`, `anon_view`) onto an already-issued token
+     * without issuing a new cookie (safe to call after response headers have been sent,
+     * such as inside `post_item_form` after GLPI 12's `SessionVariables` middleware).
+     */
+    public static function syncFacts(int $uid): void
+    {
+        if (!Access::allowed()) {
+            self::revoke();
+            return;
+        }
+        $state = $_SESSION[self::SESSION_KEY] ?? null;
+        if (!is_array($state) || ($state['uid'] ?? null) !== $uid || !isset($state['hash'])) {
+            return;
+        }
+        $facts = self::facts($uid);
+        if (($state['facts'] ?? null) === $facts) {
+            return;
+        }
+        $ttl = Settings::sessionTtl();
+        $ok = Valkey::run(static function (Redis $r) use ($state, $uid, $facts, $ttl): bool {
+            $key = self::sessionKey((string) $state['hash']);
+            if (!(bool) $r->expire($key, $ttl)) {
+                return false;
+            }
+            $r->multi(Redis::PIPELINE)
+                ->hMSet($key, $facts)
+                ->expire($key, $ttl)
+                ->expire(Valkey::key('us:' . $uid), $ttl)
+                ->exec();
+            return true;
+        }, false);
+        if ($ok) {
+            $_SESSION[self::SESSION_KEY]['facts'] = $facts;
+        }
+    }
+
     private static function issue(int $uid, int $ttl): void
     {
+        // Never write a new token into Valkey/$_SESSION if the browser cannot receive its cookie:
+        // otherwise subsequent ajax/session.php calls would see the un-delivered hash alive and skip re-issuing.
+        if (PHP_SAPI !== 'cli' && self::$cookieSink === null && headers_sent()) {
+            return;
+        }
         $token = bin2hex(random_bytes(32));
         $hash = hash('sha256', $token);
         $name = (string) ($_SESSION['glpifriendlyname'] ?? $_SESSION['glpiname'] ?? '');
@@ -132,12 +174,25 @@ final class SessionToken
         ];
     }
 
-    /** Self-service session in an entity that anonymizes support agents. */
+    /** Self-service session in any active entity that anonymizes support agents. */
     public static function anonView(): bool
     {
         try {
-            return Session::getCurrentInterface() === 'helpdesk'
-                && \Entity::getAnonymizeConfig() !== \Entity::ANONYMIZE_DISABLED;
+            if (Session::getCurrentInterface() !== 'helpdesk') {
+                return false;
+            }
+            if (\Entity::getAnonymizeConfig() !== \Entity::ANONYMIZE_DISABLED) {
+                return true;
+            }
+            $entities = $_SESSION['glpiactiveentities'] ?? [];
+            if (is_array($entities)) {
+                foreach ($entities as $eid) {
+                    if (is_numeric($eid) && \Entity::getAnonymizeConfig((int) $eid) !== \Entity::ANONYMIZE_DISABLED) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         } catch (\Throwable) {
             return false;
         }
@@ -146,22 +201,23 @@ final class SessionToken
     /**
      * How a support agent appears to self-service users when their entity anonymizes
      * agents (GLPI's generic name or nickname; initials on a neutral color, no picture).
-     * Null for self-service users and when anonymization is disabled.
+     * Always emits a safe generic fallback for central sessions even when the agent's own
+     * active entity disables anonymization, because the agent may view/edit items in a
+     * child/sibling entity where self-service viewers have `anon_view = true` (the Rust
+     * server strips `anon` whenever `anon_view == false`). Null for self-service sessions
+     * and on GLPI lookup failures.
      *
      * @return array{name: string, avatar: array{picture: string, initials: string, color: string, fg: string}}|null
      */
-    public static function anonymous(int $uid): ?array
+    public static function anonymous(int $uid, ?int $entity = null): ?array
     {
         try {
             if (Session::getCurrentInterface() !== 'central') {
                 return null;
             }
-            $entity = (int) Session::getActiveEntity();
+            $entity ??= (int) Session::getActiveEntity();
             $name = \User::getAnonymizedNameForUser($uid, $entity);
-            if ($name === null) {
-                return null;
-            }
-            $name = $name !== '' ? $name : __('Helpdesk user');
+            $name = ($name !== null && $name !== '') ? $name : __('Helpdesk user');
             return ['name' => $name, 'avatar' => [
                 'picture'  => '',
                 'initials' => mb_strtoupper(mb_substr($name, 0, 2)),

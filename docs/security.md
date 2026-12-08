@@ -36,7 +36,7 @@ already prevents the cookie from being sent from another site).
 - Grants belong to one token: they cannot be reused by another session.
 - Grants expire with the session token. Flags (`see_public_followup`,
   `see_private_followup`, `see_public_task`, `see_private_task`, `see_private_task_groups`,
-  `see_validation`) filter item events, live draft deliveries and list-watch changes with
+  `see_private_document`, `see_validation`) filter item events, live draft deliveries and list-watch changes with
   the rules of GLPI's `canViewItem()` / `canView()`: a session never learns that a private
   followup, task, approval or GLPI 12 private document exists unless GLPI would show it.
   Mentions (`@name`) inside private followups or tasks notify only users whose profile

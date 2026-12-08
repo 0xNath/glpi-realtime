@@ -17,6 +17,7 @@ use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\InboxCache;
 use GlpiPlugin\Realtime\InboxStore;
 use GlpiPlugin\Realtime\InboxView;
+use GlpiPlugin\Realtime\Request;
 
 Session::checkLoginUser();
 Access::check();
@@ -26,8 +27,13 @@ header('Cache-Control: no-store');
 $uid = (int) Session::getLoginUserID();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $in = json_decode((string) file_get_contents('php://input'), true);
-    $in = is_array($in) ? $in : [];
+    $parsed = Request::jsonBody(4096);
+    if (!$parsed['ok']) {
+        http_response_code($parsed['status']);
+        echo json_encode(['error' => $parsed['status'] === 413 ? 'payload too large' : 'invalid json']);
+        return;
+    }
+    $in = $parsed['data'];
     $action = (string) ($in['action'] ?? '');
     switch ($action) {
         case 'read':

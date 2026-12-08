@@ -77,4 +77,61 @@ Events::onPurge(new User(['id' => 7]));
 check(RightsWatch::pending()['revoke'] === [7], 'user deleted: sessions revoked');
 Events::flush();
 
+// User trashed via item_update(is_deleted=1): sessions revoked.
+Events::onUpdate(new User(['id' => 7, 'is_deleted' => 1], ['is_deleted']));
+check(RightsWatch::pending()['revoke'] === [7], 'user trashed via is_deleted update: sessions revoked');
+Events::flush();
+
+// ProfileRight removing plugin_realtime right revokes sessions immediately (not just regrant).
+RightsWatch::$usersOfProfile = static fn(int $p) => $p === 4 ? [7] : [];
+Events::onUpdate(new ProfileRight(['id' => 10, 'profiles_id' => 4, 'name' => GlpiPlugin\Realtime\Access::RIGHT, 'rights' => 0], ['rights']));
+check(RightsWatch::pending()['revoke'] === [7], 'ProfileRight removing plugin_realtime USE revokes user sessions');
+Events::flush();
+Events::onPurge(new ProfileRight(['id' => 10, 'profiles_id' => 4, 'name' => GlpiPlugin\Realtime\Access::RIGHT, 'rights' => 1]));
+check(RightsWatch::pending()['revoke'] === [7], 'ProfileRight purge of plugin_realtime revokes user sessions');
+Events::flush();
+
+// Profile_User / Group_User update changing users_id affects oldvalues['users_id'] too.
+$pu = new Profile_User(['id' => 5, 'users_id' => 9, 'profiles_id' => 4], ['users_id']);
+$pu->oldvalues = ['users_id' => 8];
+Events::onUpdate($pu);
+$pendingRegrant = RightsWatch::pending()['regrant'];
+sort($pendingRegrant);
+check($pendingRegrant === [8, 9], 'Profile_User users_id update regrants both old and new user');
+Events::flush();
+
+// Group_User purge dropping user outside allowed_groups revokes their session.
+Config::$values = ['allowed_groups' => '[10]'];
+GlpiPlugin\Realtime\Settings::reset();
+GlpiPlugin\Realtime\Access::$userGroupsLookup = static fn(int $u): array => $u === 7 ? [99] : [10];
+Events::onPurge(new Group_User(['id' => 3, 'users_id' => 7, 'groups_id' => 10]));
+check(RightsWatch::pending()['revoke'] === [7], 'Group_User purge dropping user outside allowed_groups revokes session');
+Events::flush();
+
+// Config tightening allowed_groups revokes active sessions of excluded users while keeping members.
+Config::$values = ['allowed_groups' => '[]'];
+GlpiPlugin\Realtime\Settings::reset();
+GlpiPlugin\Realtime\Access::$lookup = static fn(): int => GlpiPlugin\Realtime\Access::USE;
+GlpiPlugin\Realtime\Access::reset();
+Session::$uid = 7;
+SessionToken::ensure(7);
+$h7 = SessionToken::currentHash();
+unset($_SESSION['plugin_realtime']);
+Session::$uid = 8;
+SessionToken::ensure(8);
+$h8 = SessionToken::currentHash();
+Config::$values = ['allowed_groups' => '[10]'];
+GlpiPlugin\Realtime\Settings::reset();
+GlpiPlugin\Realtime\Access::reset();
+RightsWatch::revokeExcludedByGroups([10]);
+check(
+    $r->exists(SessionToken::sessionKey((string) $h7)) === 0
+        && $r->exists(SessionToken::sessionKey((string) $h8)) === 1,
+    'revokeExcludedByGroups revokes sessions of excluded users and keeps allowed-group members'
+);
+Config::$values = [];
+GlpiPlugin\Realtime\Settings::reset();
+GlpiPlugin\Realtime\Access::$userGroupsLookup = null;
+GlpiPlugin\Realtime\Access::reset();
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

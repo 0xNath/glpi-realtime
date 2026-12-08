@@ -33,6 +33,7 @@ function results(): array
 
 check(Health::origin('https://GLPI.example.org/glpi/') === 'https://glpi.example.org', 'origin of GLPI\'s URL');
 check(Health::origin('https://glpi.example.org:8443') === 'https://glpi.example.org:8443', 'origin keeps a port');
+check(Health::origin('file:///etc/passwd') === '' && Health::origin('gopher://127.0.0.1:6379/') === '' && Health::origin('javascript://alert(1)') === '', 'origin rejects non-http(s) schemes');
 check(Health::versionOk(['valkey_version' => '9.2.0'])[2] === true && Health::versionOk(['valkey_version' => '8.1.1'])[2] === false, 'Valkey 9.0 needed');
 check(Health::versionOk(['redis_version' => '7.4.2'])[2] === true && Health::versionOk(['redis_version' => '7.2.0'])[2] === false, 'or Redis 7.4');
 

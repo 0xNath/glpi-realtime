@@ -63,6 +63,12 @@ final class Grants
         if (Settings::featureEnabled('locks')) {
             echo ConcurrencyGuard::field($item);
         }
+        // Re-sync session facts after GLPI 12's SessionVariables middleware has populated
+        // $_SESSION['glpigroups'] / active entity / interface (InitializePlugins runs earlier).
+        // Uses syncFacts() (never issues a new cookie after HTML headers were already sent).
+        if (is_numeric($uid) && (int) $uid > 0) {
+            SessionToken::syncFacts((int) $uid);
+        }
         if (self::write($item)) {
             // Rooms the client should join on this page.
             echo sprintf(
@@ -88,8 +94,8 @@ final class Grants
         $room = self::room($item);
         $key = Valkey::key('g:' . $hash . ':' . $room);
         $index = Valkey::key('gi:' . $room);
-        if (!$item->can($item->getID(), READ)) {
-            // Rights lost (e.g. after a `regrant`): make sure no stale grant survives.
+        if (!$item->can($item->getID(), READ) || !empty($item->fields['is_deleted'])) {
+            // Rights lost or item trashed: make sure no stale grant survives.
             Valkey::run(fn(Redis $r) => $r->multi(Redis::PIPELINE)->del($key)->sRem($index, $hash)->exec());
             return false;
         }
@@ -336,6 +342,7 @@ final class Grants
             // Other items: presence, and the single editor of their form.
             return $flags + ['update' => $item->can($item->getID(), UPDATE)];
         }
+        $docPrivateRight = Compat::documentSeePrivateRight();
         $flags += [
             'update'                  => $item->canUpdateItem(),
             'see_public_followup'     => self::haveRight(ITILFollowup::$rightname, ITILFollowup::SEEPUBLIC),
@@ -347,6 +354,7 @@ final class Grants
             'see_private_followup_groups' => self::haveRight(ITILFollowup::$rightname, ITILFollowup::SEEPRIVATEGROUPS),
             'see_private_task'        => self::haveRight(CommonITILTask::$rightname, CommonITILTask::SEEPRIVATE),
             'see_private_task_groups' => self::haveRight(CommonITILTask::$rightname, CommonITILTask::SEEPRIVATEGROUPS),
+            'see_private_document'    => $docPrivateRight !== null && self::haveRight('document', $docPrivateRight),
             'see_validation'          => match ($item::class) {
                 Ticket::class => TicketValidation::canView(),
                 Change::class => ChangeValidation::canView(),

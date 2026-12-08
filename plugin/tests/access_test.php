@@ -150,4 +150,21 @@ Access::reset();
 check(Access::allowed() === true, 'allowed_groups empty: falls back to profile right alone');
 Access::$userGroupsLookup = null;
 
+// --- Fail closed when active profile ID is missing (<= 0) or DB throws -----------------
+Access::$lookup = null;
+Access::reset();
+Session::$uid = 7;
+$_SESSION['glpiactiveprofile'] = ['id' => 0];
+check(Access::allowed() === false, 'missing/zero active profile id fails closed');
+$_SESSION['glpiactiveprofile'] = ['id' => 4];
+$GLOBALS['DB'] = new class {
+    public function request(array $criteria): never
+    {
+        throw new RuntimeException('db unavailable');
+    }
+};
+Access::reset();
+check(Access::allowed() === false, 'database error in profileRights fails closed');
+unset($GLOBALS['DB']);
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);
