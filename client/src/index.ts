@@ -73,7 +73,8 @@ function startInbox(
   const report = anchors;
   const api = new InboxApi(rootDoc, undefined, (outcome) => diagnostics.recordInboxCache(outcome));
   const t = labelsFor(document.documentElement.lang || navigator.language || "en");
-  void api.list().then((first) => {
+  const pageRoot = document.getElementById("glpi-rt-inbox-page");
+  void api.list(pageRoot ? { read: true, full: true } : {}).then((first) => {
     if (!first) {
       // The bell could not load (plugin tables not created yet?): toasts at least.
       const toasts = new Toasts(document, rootDoc);
@@ -83,7 +84,6 @@ function startInbox(
       return;
     }
     onInterface?.(first.interface === "helpdesk" ? "helpdesk" : "central");
-    const pageRoot = document.getElementById("glpi-rt-inbox-page");
     const ctl = new InboxController(api, !!pageRoot, {
       tabs,
       onBroadcastReceived: () => diagnostics.recordInboxBroadcast(),
@@ -118,15 +118,21 @@ function startInbox(
     client.on("notification", (msg) => {
       if (msg.t === "notification") ctl.refresh(msg.alert);
     });
-    // Reconnected, or the server may have missed some: notifications may have been missed.
-    // Spread with jitter so thousands of recovering tabs do not hit ajax/inbox.php at once.
-    client.on("hello", () => ctl.refresh(false, true));
+    // Skip redundant refresh on the initial startup `hello` right after seeding `first`;
+    // refresh with jitter on subsequent reconnections and `resync`.
+    let sawInitialHello = client.state === "open";
+    client.on("hello", () => {
+      if (!sawInitialHello) {
+        sawInitialHello = true;
+        return;
+      }
+      ctl.refresh(false, true);
+    });
     client.on("resync", () => ctl.refresh(false, true));
     setInterval(() => {
       if (client.state !== "open" && client.state !== "revoked" && client.state !== "stopped") ctl.refresh();
     }, 60_000);
-    if (pageRoot) void ctl.load();
-    else ctl.seed(first);
+    ctl.seed(first);
   });
 }
 
@@ -203,15 +209,33 @@ function boot(): void {
     expectedUserId: userIdFromScope(initialScope),
     ...(debug ? { debug } : {}),
     // Rights on the item may have changed: GLPI recomputes our grant (or removes it).
-    regrant: (room) => {
+    regrant: async (room) => {
       const q = new URLSearchParams(roomParts(room));
-      return fetch(`${rootDoc}/plugins/realtime/ajax/grant.php?${q}`, {
+      const resp = await fetch(`${rootDoc}/plugins/realtime/ajax/grant.php?${q}`, {
         credentials: "same-origin",
         headers: { "X-Requested-With": "XMLHttpRequest" },
+        redirect: "manual",
       });
+      if (resp.status >= 500) return false;
+      return resp.ok || resp.status === 401 || resp.status === 403 || resp.type === "opaqueredirect";
     },
     // Our token is unknown (Valkey lost it): this GLPI request issues a new one.
-    refreshSession: async () => {
+    refreshSession: async (startedAt) => {
+      // Only reuse a cross-tab refresh lease when this page has an explicit user/profile scope
+      // AND another same-scope tab completed `ajax/session.php` AFTER this tab disconnected
+      // (so a pre-disconnect lease can never mask a profile switch or logout).
+      const leaseKey = initialScope !== null ? `glpi-rt-session-refreshed:${initialScope}` : null;
+      if (leaseKey !== null && typeof startedAt === "number") {
+        try {
+          const last = Number(window.localStorage?.getItem?.(leaseKey) ?? "0");
+          const age = Date.now() - last;
+          if (Number.isFinite(last) && last >= startedAt && Number.isFinite(age) && age >= 0 && age < 5_000) {
+            return true;
+          }
+        } catch {
+          /* storage unavailable */
+        }
+      }
       const resp = await fetch(`${rootDoc}/plugins/realtime/ajax/session.php`, {
         credentials: "same-origin",
         headers: { "X-Requested-With": "XMLHttpRequest" },
@@ -224,6 +248,13 @@ function boot(): void {
       // (even on 2x 401 refresh) instead of reconnecting under a different identity/profile.
       if (initialScope !== null && typeof data.scope === "string" && data.scope !== initialScope) {
         return "revoked";
+      }
+      if (leaseKey !== null) {
+        try {
+          window.localStorage?.setItem?.(leaseKey, String(Date.now()));
+        } catch {
+          /* ignore */
+        }
       }
       return true;
     },
@@ -374,21 +405,78 @@ function boot(): void {
   // Connection lost: the bars say so (the state changes) and show nobody until the server
   // sends the lists again.
 
-  // GLPI loads tabs and forms dynamically: follow the DOM.
+  // GLPI loads tabs and forms dynamically: follow the DOM, ignoring our own .glpi-rt-* widgets
+  // and coalescing bursts via microtask so rendering presence/bell/drafts never causes DOM thrashing.
+  // Modifier classes applied onto GLPI-owned elements (body, search rows, timeline items) must not
+  // classify those GLPI containers as plugin widgets.
+  const GLPI_MODIFIER_CLASSES = new Set([
+    "glpi-rt-fields-locked",
+    "glpi-rt-row-changed",
+    "glpi-rt-row-unread",
+    "glpi-rt-new",
+    "glpi-rt-unread",
+  ]);
+  const isPluginEl = (el: Element | null): boolean => {
+    for (let cur: Element | null = el; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
+      if (cur.id.startsWith("glpi-rt-")) return true;
+      for (const c of cur.classList) {
+        if (c.startsWith("glpi-rt-") && !GLPI_MODIFIER_CLASSES.has(c)) return true;
+      }
+    }
+    return false;
+  };
+  const touchesList = (el: Element): boolean =>
+    el.matches?.(SEL.results) ||
+    el.matches?.(SEL.resultRows) ||
+    !!el.closest?.(SEL.results) ||
+    !!el.querySelector?.(SEL.results);
+
+  let domQueued = false;
+  let domListDirty = false;
+  const flushDom = () => {
+    domQueued = false;
+    const listChanged = domListDirty;
+    domListDirty = false;
+    followForm();
+    if (listChanged) {
+      followList();
+      if (inbox) markRows(document, inbox); // search results drawn after the bell loaded
+    }
+    if (features.has("timeline")) markTimeline(document); // a form loaded after the page (GLPI's tabs)
+    showStatus(); // the title bar may have just appeared
+  };
+
   new MutationObserver((mutations) => {
+    let external = false;
     for (const m of mutations) {
-      m.addedNodes.forEach((n) => {
-        if (!(n instanceof Element)) return;
+      if (m.target instanceof Element && isPluginEl(m.target)) continue;
+      let recordExternal = false;
+      for (const n of m.addedNodes) {
+        if (!(n instanceof Element) || isPluginEl(n)) continue;
+        recordExternal = true;
         const own = n.getAttribute(ROOM_ATTR);
         if (own) client.subscribe(own);
         for (const room of roomsIn(n)) client.subscribe(room);
-      });
+        if (!domListDirty && touchesList(n)) domListDirty = true;
+      }
+      if (!recordExternal || !domListDirty) {
+        for (const n of m.removedNodes) {
+          if (n instanceof Element && !isPluginEl(n)) {
+            recordExternal = true;
+            if (!domListDirty && touchesList(n)) domListDirty = true;
+            if (recordExternal && domListDirty) break;
+          }
+        }
+      }
+      if (recordExternal) {
+        external = true;
+        if (!domListDirty && m.target instanceof Element && touchesList(m.target)) domListDirty = true;
+      }
     }
-    followForm();
-    followList();
-    if (features.has("timeline")) markTimeline(document); // a form loaded after the page (GLPI's tabs)
-    if (inbox) markRows(document, inbox); // search results drawn after the bell loaded
-    showStatus(); // the title bar may have just appeared
+    if (external && !domQueued) {
+      domQueued = true;
+      queueMicrotask(flushDom);
+    }
   }).observe(document.body, { childList: true, subtree: true });
 
   client.start();

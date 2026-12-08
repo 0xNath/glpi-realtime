@@ -387,3 +387,105 @@ test("refreshSession returning 'revoked' revokes immediately even on 2x401 (refr
   assert.equal(c.state, "revoked", "scope/profile mismatch revokes even on 2x401 path");
   assert.equal(timers.length, 1, "no further reconnect scheduled after revoked");
 });
+
+test("regrant retries on transient GLPI error without doomed sub and clears regranted on reconnect", async () => {
+  FakeWs.all = [];
+  const timers: { fn: () => void; ms: number }[] = [];
+  let regrantCalls = 0;
+  const c = new RealtimeClient({
+    url: "wss://glpi/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    regrantJitterMs: 0,
+    regrant: async () => {
+      regrantCalls++;
+      if (regrantCalls === 1) throw new Error("HTTP 503");
+    },
+    setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length),
+    clearTimeout: () => {},
+    random: () => 0.5,
+  });
+  const unsubs: string[] = [];
+  c.on("unsubscribed", (m) => unsubs.push(m.room));
+  c.subscribe("Ticket:7");
+  c.start();
+  const ws = FakeWs.all[0]!;
+  ws.serverSays(hello);
+  ws.serverSays({ id: ws.sent[0]!.id, t: "subscribed", room: "Ticket:7" });
+  const subsBefore = ws.sent.filter((m) => m.t === "sub").length;
+
+  // Server asks for regrant; first GLPI HTTP call transiently fails (503).
+  // Must schedule a backed-off regrant retry WITHOUT sending a doomed `sub`!
+  ws.serverSays({ t: "regrant", room: "Ticket:7" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ws.sent.filter((m) => m.t === "sub").length, subsBefore, "no doomed sub after transient regrant error");
+  assert.equal(unsubs.length, 0, "transient regrant error must not permanently lose room");
+  assert.ok(timers.length > 0, "regrant retry scheduled");
+  // Fire backoff retry -> second GLPI call succeeds -> sub -> subscribed!
+  timers.shift()!.fn();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(regrantCalls, 2);
+  const sub2 = ws.sent.at(-1)!;
+  assert.equal(sub2.t, "sub");
+  ws.serverSays({ id: sub2.id, t: "subscribed", room: "Ticket:7" });
+  assert.equal(c.isJoined("Ticket:7"), true, "room recovered after transient regrant failure");
+
+  // Reconnect after a Valkey restart: regranted must have been cleared on close/hello
+  // so a forbidden reply on the new socket triggers a fresh regrant instead of losing the room.
+  ws.serverCloses(1006);
+  timers.shift()!.fn();
+  const ws2 = FakeWs.all[1]!;
+  ws2.serverSays(hello);
+  const reconnSub = ws2.sent.find((m) => m.t === "sub" && m.room === "Ticket:7")!;
+  ws2.serverSays({ id: reconnSub.id, t: "error", code: "forbidden", message: "no grant" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(regrantCalls, 3, "regranted cleared on reconnect -> triggers fresh regrant");
+});
+
+test("heartbeat missed-pong watchdog closes with valid WHATWG code and prunes older dropped pings", () => {
+  FakeWs.all = [];
+  const timers = new Map<number, { fn: () => void; ms: number }>();
+  let nextTimer = 1;
+  let closedCode: number | undefined;
+  class StrictWs extends FakeWs {
+    override close(code?: number) {
+      if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+        throw new RangeError(`Invalid WHATWG close code: ${code}`);
+      }
+      closedCode = code;
+      super.close();
+    }
+  }
+  const c = new RealtimeClient({
+    url: "wss://glpi/ws",
+    WebSocket: StrictWs as unknown as typeof WebSocket,
+    heartbeat: true,
+    setTimeout: (fn, ms) => {
+      const id = nextTimer++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id as number),
+    random: () => 0.5,
+  });
+  c.start();
+  const ws1 = FakeWs.all[0]!;
+  ws1.serverSays({ t: "hello", conn: "c1", user: { id: 1, name: "Alice" }, ping_interval: 10, lock_ttl: 30 });
+  assert.equal(c.state, "open");
+  // Tick 1: sends ping #1 (dropped, never answered)
+  [...timers.values()][0]!.fn();
+  // Tick 2: ping #1 unanswered (missed=1), sends ping #2 -> server answers ping #2
+  [...timers.values()][0]!.fn();
+  const ping2 = ws1.sent.filter((m) => m.t === "ping").at(-1)!;
+  ws1.serverSays({ t: "pong", id: ping2.id });
+  // Tick 3: ping #1 was pruned by ping #2's pong, so pendingPings is empty (missed stays 0)
+  [...timers.values()][0]!.fn();
+  assert.equal(c.state, "open", "older dropped ping pruned by newer pong");
+  // Tick 4: ping #3 unanswered (missed=1), sends ping #4
+  [...timers.values()][0]!.fn();
+  assert.equal(c.state, "open", "single missed pong does not close socket");
+  // Tick 5: ping #4 unanswered (missed=2) -> watchdog closes with valid WHATWG code 4008
+  [...timers.values()][0]!.fn();
+  assert.equal(c.state, "waiting", "watchdog closed silent socket and scheduled reconnect");
+  assert.equal(ws1.closed, true);
+  assert.equal(closedCode, 4008, "used valid WHATWG private close code");
+});

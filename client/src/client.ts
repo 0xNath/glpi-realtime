@@ -26,8 +26,9 @@ export interface ClientOptions {
    * without persistence). Resolves `true` when the GLPI session is alive for this tab's
    * identity/profile, `false` when transiently unavailable/logged out, or `"revoked"` when
    * the session permanently switched identity/profile (must never retry).
+   * `startedAt` is the client clock timestamp captured before any jitter delay.
    */
-  refreshSession?: () => Promise<boolean | "revoked">;
+  refreshSession?: (startedAt?: number) => Promise<boolean | "revoked">;
   /** Upper bound (ms) of the random delay before calling `regrant` (default 3 000). */
   regrantJitterMs?: number;
   /** Upper bound (ms) of the random delay before calling `refreshSession` (default 3 000). */
@@ -52,6 +53,8 @@ const REFRESH_INTERVAL_MS = 30_000;
 export const REGRANT_JITTER_MS = 3_000;
 /** Default spread (ms) before `ajax/session.php` on session refresh. */
 export const REFRESH_JITTER_MS = 3_000;
+/** Valid WHATWG private close code sent when the missed-pong watchdog closes a dead socket. */
+export const CLOSE_HEARTBEAT_TIMEOUT = 4008;
 
 /**
  * One WebSocket per tab, shared by every feature. Rooms are remembered and
@@ -107,6 +110,8 @@ export class RealtimeClient {
   private readonly timers = new Set<unknown>();
   private pingTimer: unknown = null;
   private pingIntervalMs = 0;
+  /** Consecutive unanswered heartbeat pings before declaring the socket dead. */
+  private missedPings = 0;
   /** In-flight `ping` message timestamps: id → sentAt (ms). */
   private readonly pendingPings = new Map<number, number>();
   private nextId = 1;
@@ -124,8 +129,10 @@ export class RealtimeClient {
   private readonly pendingSubs = new Map<number, string>();
   /** Subscriptions refused as temporarily unavailable (Valkey down) in a row, per room. */
   private readonly subFailures = new Map<string, number>();
-  /** Rooms refused once since their grant was asked again (a second refusal: lost). */
+  /** Rooms whose grant was successfully recomputed by GLPI (a second refusal: lost). */
   private readonly regranted = new Set<string>();
+  /** Transient `regrant()` failures in a row, per room (backed off before declaring lost). */
+  private readonly regrantRetries = new Map<string, number>();
   /** Sockets closed in a row before their `hello` (refused handshakes). */
   private refused = 0;
   /** A connection was greeted before: the next one follows a loss. */
@@ -167,7 +174,10 @@ export class RealtimeClient {
     if (this.timer !== null) this.o.clearTimeout(this.timer);
     this.timer = null;
     this.clearPingTimer();
+    this.missedPings = 0;
     this.pendingPings.clear();
+    this.regranted.clear();
+    this.regrantRetries.clear();
     for (const h of this.timers) this.o.clearTimeout(h);
     this.timers.clear();
     this.ws?.close(1000);
@@ -197,6 +207,8 @@ export class RealtimeClient {
     if (!this.rooms.delete(room)) return;
     this.joined.delete(room);
     this.accepted.delete(room);
+    this.regranted.delete(room);
+    this.regrantRetries.delete(room);
     this.diagnostics.leaveRoom(room);
     if (this.state === "open") this.send({ t: "unsub", room });
   }
@@ -283,7 +295,21 @@ export class RealtimeClient {
     const ws = this.ws;
     this.pingTimer = this.o.setTimeout(() => {
       this.pingTimer = null;
-      if (ws !== this.ws || this.state !== "open") return;
+      if (!ws || ws !== this.ws || this.state !== "open") return;
+      if (this.pendingPings.size > 0) {
+        this.missedPings++;
+        if (this.missedPings >= 2) {
+          // Notify onClose FIRST so a synchronous native/worker onclose callback cannot
+          // feed 1000 instead of 1006, then close with a WHATWG-valid private code (4008).
+          this.onClose(ws, 1006);
+          try {
+            ws.close(CLOSE_HEARTBEAT_TIMEOUT);
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+      }
       this.ping();
       this.schedulePing();
     }, this.pingIntervalMs);
@@ -323,7 +349,7 @@ export class RealtimeClient {
 
   /** The server withholds events until GLPI rewrote our grant and we subscribe again. */
   private async regrant(room: string, ws: WebSocket): Promise<void> {
-    this.regranted.add(room); // refused once more after this: the rights are gone
+    let ok = true;
     if (this.o.regrant) {
       const wait = jitter(this.o.regrantJitterMs, this.o.random);
       if (wait > 0) {
@@ -331,13 +357,36 @@ export class RealtimeClient {
         if (ws !== this.ws || this.state !== "open" || !this.rooms.has(room)) return;
       }
       try {
-        await this.o.regrant(room);
+        const res = await this.o.regrant(room);
+        if (res === false) ok = false;
       } catch (e) {
+        ok = false;
         this.o.debug?.("realtime: regrant failed", e);
       }
     }
-    // The server decides: subscribed again, or forbidden.
-    if (ws === this.ws && this.state === "open" && this.rooms.has(room)) this.sub(room);
+    if (ws !== this.ws || this.state !== "open" || !this.rooms.has(room)) return;
+    if (ok) {
+      this.regranted.add(room); // refused once more after GLPI answered: the rights are gone
+      this.regrantRetries.delete(room);
+      this.sub(room);
+      return;
+    }
+    // Transient GLPI failure (5xx / network): retry ajax/grant.php with backoff instead of
+    // sending a doomed `sub` that would evict the room (and sibling tabs under SharedHub).
+    const retries = (this.regrantRetries.get(room) ?? 0) + 1;
+    this.regrantRetries.set(room, retries);
+    if (retries <= 2) {
+      void this.delay(backoff(retries - 1, this.o.random)).then(() => {
+        if (ws === this.ws && this.state === "open" && this.rooms.has(room)) {
+          void this.regrant(room, ws);
+        }
+      });
+      return;
+    }
+    // Retries exhausted: let the server decide (subscribed if grant survived, else forbidden).
+    this.regranted.add(room);
+    this.regrantRetries.delete(room);
+    this.sub(room);
   }
 
   private lost(room: string): void {
@@ -345,6 +394,8 @@ export class RealtimeClient {
     this.rooms.delete(room);
     this.joined.delete(room);
     this.accepted.delete(room);
+    this.regranted.delete(room);
+    this.regrantRetries.delete(room);
     this.diagnostics.leaveRoom(room);
     if (known) this.emit({ v: VERSION, t: "unsubscribed", room, reason: "forbidden" });
     this.resyncIfRejoined();
@@ -409,6 +460,9 @@ export class RealtimeClient {
         this.joined.clear();
         this.pendingSubs.clear();
         this.subFailures.clear();
+        this.regranted.clear();
+        this.regrantRetries.clear();
+        this.missedPings = 0;
         this.pendingPings.clear();
         this.diagnostics.clearRooms();
         this.diagnostics.setState("open");
@@ -424,10 +478,14 @@ export class RealtimeClient {
         if (this.watched.length) this.send({ t: "watch", rooms: this.watched });
         break;
       case "pong": {
+        this.missedPings = 0;
         let sentAt: number | undefined;
         if (msg.id !== undefined && this.pendingPings.has(msg.id)) {
           sentAt = this.pendingPings.get(msg.id);
-          this.pendingPings.delete(msg.id);
+          // Prune this ping and any older dropped pings so one lost ping never halves the watchdog threshold.
+          for (const id of Array.from(this.pendingPings.keys())) {
+            if (id <= msg.id) this.pendingPings.delete(id);
+          }
         } else if (this.pendingPings.size > 0) {
           const first = this.pendingPings.entries().next().value;
           if (first) {
@@ -447,6 +505,7 @@ export class RealtimeClient {
       case "subscribed":
         if (msg.id !== undefined) this.pendingSubs.delete(msg.id);
         this.regranted.delete(msg.room);
+        this.regrantRetries.delete(msg.room);
         this.subFailures.delete(msg.room);
         if (this.rooms.has(msg.room)) {
           this.joined.add(msg.room);
@@ -484,6 +543,7 @@ export class RealtimeClient {
         if (room !== undefined) {
           this.pendingSubs.delete(msg.id!);
           if (msg.code === "forbidden") {
+            this.joined.delete(room);
             // Accepted before: GLPI grants it again (lost with Valkey's data?), once.
             if (this.accepted.has(room) && !this.regranted.has(room) && this.o.regrant && this.ws) {
               void this.regrant(room, this.ws);
@@ -506,7 +566,10 @@ export class RealtimeClient {
     const greeted = this.state === "open";
     this.ws = null;
     this.clearPingTimer();
+    this.missedPings = 0;
     this.pendingPings.clear();
+    this.regranted.clear();
+    this.regrantRetries.clear();
     this.joined.clear();
     this.pendingSubs.clear();
     this.diagnostics.clearRooms();
@@ -525,10 +588,10 @@ export class RealtimeClient {
    * or asked too recently: revoked (after a revocation) or the usual backoff.
    */
   private async refresh(revoked: boolean): Promise<void> {
-    const now = this.o.now();
+    const startedAt = this.o.now();
     let result: boolean | "revoked" = false;
-    if (this.o.refreshSession && now - this.lastRefresh >= REFRESH_INTERVAL_MS) {
-      this.lastRefresh = now;
+    if (this.o.refreshSession && startedAt - this.lastRefresh >= REFRESH_INTERVAL_MS) {
+      this.lastRefresh = startedAt;
       this.state = "waiting";
       this.diagnostics.setState("reconnecting");
       const wait = jitter(this.o.refreshJitterMs, this.o.random);
@@ -537,7 +600,7 @@ export class RealtimeClient {
         if ((this.state as State) === "stopped") return;
       }
       try {
-        result = await this.o.refreshSession();
+        result = await this.o.refreshSession(startedAt);
       } catch (e) {
         this.o.debug?.("realtime: session refresh failed", e);
       }

@@ -610,3 +610,165 @@ test("SharedHub queues second-tab sub while regrantPort is refreshing grant", ()
   p1.close();
   p2.close();
 });
+
+test("SharedHub keeps regrantPending while regrant sub is in flight, fails over on internal error, and evicts unwatched presenceCache", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((u) => new FakeUpstream(u));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  p2.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-rg2", ping_interval: 30, lock_ttl: 30 });
+
+  // 1. Regrant sub in flight must NOT replay cached subscribed to a late joiner.
+  p1.send({ id: 1, t: "sub", room: "Ticket:61" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:61" });
+  ws.serverSays({ t: "regrant", room: "Ticket:61" });
+  p1.send({ id: 2, t: "sub", room: "Ticket:61" });
+  const subId = ws.sent.at(-1)!.id as number;
+  // While p1's regrant sub is still awaiting server reply, p2 opens the same ticket:
+  p2.send({ id: 3, t: "sub", room: "Ticket:61" });
+  assert.equal(
+    p2.messages.some((m) => m.t === "subscribed" && m.room === "Ticket:61"),
+    false,
+    "p2 must NOT get cached subscribed while regrant sub is still in flight",
+  );
+  // p1 closes before server responds, then server replies error(internal) -> p2 must get regrant failover!
+  p1.close();
+  ws.serverSays({ id: subId, t: "error", code: "internal", message: "temporarily unavailable" });
+  assert.ok(
+    p2.messages.some((m) => m.t === "regrant" && m.room === "Ticket:61"),
+    "surviving p2 receives regrant failover after detached p1's in-flight sub returned error(internal)",
+  );
+
+  // 2. Unwatched / server-rejected rooms must be evicted from presenceCache and not replayed.
+  p2.send({ id: 4, t: "watch", rooms: ["Ticket:70", "Ticket:71"] });
+  ws.serverSays({ t: "watching", rooms: ["Ticket:70"] });
+  ws.serverSays({ t: "presence", room: "Ticket:70", users: [{ id: 8, name: "Bob", since: 1, active: true }] });
+  // p2 navigates away from Ticket:70 (unwatches all)
+  p2.send({ id: 5, t: "watch", rooms: [] });
+  ws.serverSays({ t: "watching", rooms: [] });
+  // Later p3 watches Ticket:70 -> must NOT receive stale cached presence before server confirms watching!
+  const p3 = makePort(hub);
+  p3.open();
+  p3.send({ id: 6, t: "watch", rooms: ["Ticket:70"] });
+  assert.equal(
+    p3.messages.some((m) => m.t === "presence" && m.room === "Ticket:70"),
+    false,
+    "stale presenceCache from unwatched room must be evicted and not replayed",
+  );
+  p2.close();
+  p3.close();
+});
+
+test("createWebSocketFactory does not permanently latch direct fallback on transient upstream 1006 and handles post-ready worker.onerror", () => {
+  FakeUpstream.all = [];
+  const transports: TransportKind[] = [];
+  let workerAttempts = 0;
+  let workerShouldFail = true;
+  const errorHook: { fn: ((ev: unknown) => void) | null } = { fn: null };
+  const fakeWin = {
+    WebSocket: FakeUpstream,
+    SharedWorker: class TransientWorker {
+      set onerror(fn: ((ev: unknown) => void) | null) {
+        errorHook.fn = fn;
+      }
+      get onerror(): ((ev: unknown) => void) | null {
+        return errorHook.fn;
+      }
+      readonly port = {
+        onmessage: null as ((ev: { data: unknown }) => void) | null,
+        start() {
+          workerAttempts++;
+          this.onmessage?.({ data: { type: "ready" } });
+        },
+        postMessage(msg: { type?: string }) {
+          if (msg.type === "open") {
+            if (workerShouldFail) {
+              this.onmessage?.({ data: { type: "close", code: 1006 } });
+            } else {
+              this.onmessage?.({
+                data: { type: "message", text: JSON.stringify({ v: 1, t: "hello", conn: "c1", user: { id: 1, name: "A" }, ping_interval: 30 }) },
+              });
+            }
+          }
+        },
+        close() {},
+      };
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  } as unknown as Window;
+
+  const Ws = createWebSocketFactory({
+    workerUrl: "/plugins/realtime/realtime-worker.js",
+    win: fakeWin,
+    onTransport: (k) => transports.push(k),
+  });
+
+  // Attempt 1: server is briefly down -> worker gets 1006 -> tries direct -> direct ALSO gets 1006.
+  const s1 = new Ws("wss://glpi.test/ws");
+  assert.equal(workerAttempts, 1);
+  assert.equal(FakeUpstream.all.length, 1);
+  FakeUpstream.all[0]!.close(1006);
+
+  // Attempt 2: server is back up -> must STILL try SharedWorker (not permanently latched to direct)!
+  workerShouldFail = false;
+  const s2 = new Ws("wss://glpi.test/ws");
+  assert.equal(workerAttempts, 2, "transient upstream outage must not permanently disable SharedWorker");
+
+  // Post-ready worker.onerror must surface onclose(1006) instead of hanging silently forever.
+  let closeCode = 0;
+  s2.onclose = (ev: { code: number }) => {
+    closeCode = ev.code;
+  };
+  errorHook.fn?.(new Event("error"));
+  assert.equal(closeCode, 1006, "post-ready worker.onerror surfaces close 1006 so client reconnects");
+  // Late worker.onerror after fallbackToDirect must NOT kill or duplicate the healthy direct WS.
+  const WsLate = createWebSocketFactory({
+    workerUrl: "/plugins/realtime/realtime-worker.js",
+    win: fakeWin,
+  });
+  workerShouldFail = true;
+  const directCountBefore = FakeUpstream.all.length;
+  const s3 = new WsLate("wss://glpi.test/ws");
+  assert.equal(FakeUpstream.all.length, directCountBefore + 1, "fell back to direct WS");
+  let s3Closed = false;
+  s3.onclose = () => {
+    s3Closed = true;
+  };
+  errorHook.fn?.(new Event("error"));
+  assert.equal(s3Closed, false, "late worker.onerror after fallbackToDirect does not kill healthy direct WS");
+  assert.equal(FakeUpstream.all.length, directCountBefore + 1, "no duplicate direct WS opened");
+  s1.close();
+  s2.close();
+  s3.close();
+});
+
+test("SharedHub tears down silent half-open upstream socket across multiple tabs on port close(4008)", () => {
+  FakeUpstream.all = [];
+  let now = 1_000;
+  const hub = new SharedHub((u) => new FakeUpstream(u), () => now);
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  p2.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-wd", ping_interval: 10, lock_ttl: 30 });
+
+  // Upstream still active (< ping_interval ago): p1 reporting 4008 only detaches p1.
+  now += 2_000;
+  hub.fromPort(p1.id, { type: "close", code: 4008 });
+  assert.equal(ws.closed, false, "healthy upstream kept alive for p2");
+  assert.equal(hub.portCount, 1);
+
+  // Re-attach p3, then let upstream go silent for >= 10 s -> p2's watchdog 4008 tears down upstream for all tabs!
+  const p3 = makePort(hub);
+  p3.open();
+  now += 12_000;
+  hub.fromPort(p2.id, { type: "close", code: 4008 });
+  assert.equal(ws.closed, true, "silent upstream torn down even with multiple tabs open");
+  assert.equal(hub.portCount, 0, "all ports notified with close(1006) so they reconnect cleanly");
+  assert.ok(p3.received.some((m) => m.type === "close" && m.code === 1006), "p3 received close 1006");
+});

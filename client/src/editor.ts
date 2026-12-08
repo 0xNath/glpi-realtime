@@ -49,8 +49,15 @@ export class EditorState {
     return !!this.holder && this.holder.conn === this.conn;
   }
 
-  onLock(holder: Holder | null): void {
-    if (this.mine() && holder?.conn !== this.conn && holder !== null) this.lost = true;
+  onLock(holder: Holder | null, nextConn: string | null = this.conn): void {
+    const prevConn = this.conn;
+    const wasMine = this.mine();
+    this.conn = nextConn;
+    // Ignore our own previous connection ID replayed during a fast reconnect before the
+    // server reaps the old socket; a genuine takeover from another user/tab has a new conn.
+    if (wasMine && holder !== null && holder.conn !== this.conn && holder.conn !== prevConn) {
+      this.lost = true;
+    }
     this.holder = holder;
   }
 
@@ -228,6 +235,8 @@ export class FieldsEditor {
   private disabled: HTMLElement[] = [];
   /** The form the bar and disabled fields belong to (GLPI may reload it). */
   private formEl: HTMLFormElement | null = null;
+  /** Most recent non-null form attached, so two-step tab reloads (empty -> new form) still reset state. */
+  private lastFormEl: HTMLFormElement | null = null;
   private readonly target: FormTarget;
   /** Request IDs of our own `fields` lock calls so unrelated `forbidden` errors do not poison edits. */
   private readonly pendingLockIds = new Set<number>();
@@ -252,12 +261,11 @@ export class FieldsEditor {
     client.on("lock", (m) => {
       if (m.room !== this.room || (m.scope ?? "fields") !== "fields") return;
       if (m.id !== undefined) this.pendingLockIds.delete(m.id);
-      this.state.conn = this.client.conn;
       if (m.id !== undefined && m.holder && m.holder.conn !== this.client.conn) {
         // We asked and someone else has it: our edit started at the same time as theirs.
         this.flash();
       }
-      this.state.onLock(m.holder);
+      this.state.onLock(m.holder, this.client.conn);
       this.apply();
     });
     client.on("error", (m) => {
@@ -272,6 +280,10 @@ export class FieldsEditor {
       if (m.room !== this.room) return;
       this.state.selfId = this.client.user?.id;
       this.state.onEvent(m.kind, m.by, m.fields);
+      this.apply();
+    });
+    client.on("resync", () => {
+      this.state.stale = true;
       this.apply();
     });
     client.on("presence", (m) => {
@@ -351,8 +363,18 @@ export class FieldsEditor {
   attach(): void {
     const form = this.form();
     if (form === this.formEl && (!form || this.bar.isConnected)) return;
+    const replaced = form !== null && this.lastFormEl !== null && form !== this.lastFormEl;
     this.formEl = form;
+    if (form !== null) this.lastFormEl = form;
     this.disabled = []; // those were in the old form
+    if (replaced) {
+      // GLPI reloaded the form in place with fresh server values.
+      this.state.stale = false;
+      this.state.staleBy = "";
+      this.state.staleFields = [];
+      this.state.dirty = false;
+      this.state.lost = false;
+    }
     if (form) form.parentElement?.insertBefore(this.bar, form);
     this.apply();
   }

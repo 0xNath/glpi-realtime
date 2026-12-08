@@ -391,3 +391,67 @@ test("diagnostics: window.__glpiRealtimeDiagnostics exposes frozen, zero-secret 
   assert.equal(after.messagesIn, 2);
   assert.equal(after.messagesOut >= 1, true);
 });
+
+test("notifications page fetches inbox.php once on boot, initial hello skips redundant fetch, and own .glpi-rt-* mutations skip MutationObserver", async (t) => {
+  await t.test("notifications page fetches once and initial hello skips redundant fetch", async (st) => {
+    const PAGE = `<!doctype html><html><head></head><body><div id="glpi-rt-inbox-page"></div></body></html>`;
+    const { ws, fetched, flush } = await boot(st, PAGE, { "inbox.php": inboxList });
+    await flush();
+    const initialFetches = fetched.filter((f) => f.url.includes("inbox.php"));
+    assert.equal(initialFetches.length, 1, "notifications page fetches inbox.php once with read=1&full=1");
+    assert.equal(initialFetches[0]!.url, "/glpi/plugins/realtime/ajax/inbox.php?read=1&full=1");
+
+    // Initial hello right after boot must NOT fire a duplicate inbox.php fetch.
+    ws().says(hello);
+    st.mock.timers.tick(6_000);
+    await flush();
+    assert.equal(
+      fetched.filter((f) => f.url.includes("inbox.php")).length,
+      1,
+      "initial hello does not trigger duplicate inbox.php fetch",
+    );
+  });
+
+  await t.test("own .glpi-rt-* mutations do not trigger MutationObserver rescans", async (st) => {
+    const { document, flush } = await boot(st, TICKET, { "inbox.php": inboxList });
+    // Drain any linkedom MutationObserver callbacks queued during initial boot().
+    await new Promise((r) => setImmediate(r));
+    await flush();
+    let qsaCalls = 0;
+    const origQsa = document.querySelectorAll.bind(document);
+    document.querySelectorAll = ((sel: string) => {
+      qsaCalls++;
+      return origQsa(sel);
+    }) as typeof document.querySelectorAll;
+    const ownWidget = document.createElement("div");
+    ownWidget.className = "glpi-rt-toast";
+    document.body.append(ownWidget);
+    ownWidget.append(document.createElement("span"));
+    await new Promise((r) => setImmediate(r));
+    await flush();
+    assert.equal(qsaCalls, 0, "mutations solely inside/of .glpi-rt-* elements trigger zero rescans");
+  });
+
+  await t.test("pre-disconnect refreshSession lease never masks a profile-switch CLOSE_REVOKED", async (st) => {
+    const SCOPED = TICKET.replace(
+      "<head></head>",
+      `<head><meta name="glpi-realtime-user" content="u1:central:p4"></head>`,
+    );
+    const { window, ws, fetched, flush, store } = await boot(st, SCOPED, {
+      "inbox.php": inboxList,
+      "session.php": { ok: true, uid: 1, scope: "u1:helpdesk:p1" },
+    });
+    // Simulate another tab having refreshed 1 s BEFORE this tab was revoked by a profile switch.
+    store.set("glpi-rt-session-refreshed:u1:central:p4", String(Date.now() - 1_000));
+    ws().says(hello);
+    ws().onclose?.({ code: 4001 });
+    st.mock.timers.tick(3_000);
+    await flush();
+    assert.equal(
+      fetched.some((f) => f.url.includes("session.php")),
+      true,
+      "pre-disconnect lease ignored; session.php is queried",
+    );
+    assert.equal((window as any).glpiRealtime.state, "revoked", "switched profile revokes stale tab");
+  });
+});

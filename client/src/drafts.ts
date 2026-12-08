@@ -1076,6 +1076,9 @@ export async function inlineImages(html: string, cache: Map<string, Promise<stri
         }
       })();
       cache.set(src, p);
+      void p.then((val) => {
+        if (val === null && cache.get(src) === p) cache.delete(src);
+      });
     }
     const data = await p;
     if (data) {
@@ -1298,11 +1301,16 @@ export class SharedDrafts {
   private readonly images = new Map<string, Promise<string | null>>();
   /** Pasted images already uploaded for the current draft (`${kind}:${draftId}:${imageId}`). */
   private readonly uploadedImages = new Set<string>();
+  /** In-flight `draft_image_put` request IDs mapped to their `uploadedImages` key (evicted on error). */
+  private readonly pendingImagePuts = new Map<number, string>();
+  /** In-flight `draft_handoff` request IDs so server errors restore writer sharing instead of stranding the tab. */
+  private readonly pendingHandoffs = new Map<number, { key: string; block: Element }>();
   /** Cached pasted images fetched via `draft_image_get` (`${kind}:${draftId}:${imageId}`). */
   private readonly draftImages = new Map<string, Promise<{ mime: string; data: string } | null>>();
   /** In-flight `draft_image_get` requests keyed by correlation `id`. */
   private readonly imageRequests = new Map<number, (img: { mime: string; data: string } | null) => void>();
   private readonly boundBlocks = new WeakSet<Element>();
+  private readonly boundEditors = new WeakSet<Editor>();
   private readonly requested = new Set<string>();
   private readonly incomingRequests = new Map<string, DraftRequester>();
   /** True while local edits are waiting for the debounce timer to flush. */
@@ -1333,6 +1341,7 @@ export class SharedDrafts {
     doc.addEventListener(
       "submit",
       (e) => {
+        if (e.defaultPrevented) return;
         const w = this.writing;
         if (w && w.block.contains(e.target as Node)) {
           const uid = this.localUserId();
@@ -1340,7 +1349,7 @@ export class SharedDrafts {
           this.stopWriting();
         }
       },
-      true,
+      false,
     );
 
     client.on("draft_info", (m) => {
@@ -1360,12 +1369,23 @@ export class SharedDrafts {
       } else {
         this.infos.delete(key);
         this.requested.delete(key);
+        this.frameSeq.delete(key);
+        const imgPrefix = `${key}:`;
+        for (const k of Array.from(this.draftImages.keys())) {
+          if (k.startsWith(imgPrefix)) this.draftImages.delete(k);
+        }
         if (this.watching?.key === key) {
           this.frames.delete(key);
           this.watching = null;
         }
       }
       if (was?.writer?.conn !== m.writer?.conn) this.requested.delete(key);
+      if (m.away || !m.writer || m.writer.conn !== client.conn) {
+        // Clear completed/superseded handoff trackers for this draft so DOM block refs do not linger.
+        for (const [reqId, h] of Array.from(this.pendingHandoffs.entries())) {
+          if (h.key === key) this.pendingHandoffs.delete(reqId);
+        }
+      }
       // Someone took over the draft we were writing, OR our own write/patch rev was confirmed.
       const w = this.writing;
       if (w && w.kind === m.kind && w.draftId === m.draft_id && w.shared && m.writer) {
@@ -1440,6 +1460,11 @@ export class SharedDrafts {
       }
     });
 
+    client.on("draft_image_ok", (m) => {
+      if (m.room !== room || m.id === undefined) return;
+      this.pendingImagePuts.delete(m.id);
+    });
+
     client.on("draft_request", (m) => {
       if (m.room !== room || !isDraftKind(m.kind) || !isValidDraftId(m.draft_id)) return;
       const w = this.writing;
@@ -1457,6 +1482,27 @@ export class SharedDrafts {
         if (resolveImg) {
           this.imageRequests.delete(m.id);
           resolveImg(null);
+          return;
+        }
+        const putKey = this.pendingImagePuts.get(m.id);
+        if (putKey !== undefined) {
+          this.pendingImagePuts.delete(m.id);
+          this.uploadedImages.delete(putKey);
+          return;
+        }
+        const handoff = this.pendingHandoffs.get(m.id);
+        if (handoff) {
+          this.pendingHandoffs.delete(m.id);
+          const cur = this.writing;
+          // Only restore live sharing on transient/invalid-target errors; never override `locked`
+          // (someone else took over) or `forbidden` (rights revoked).
+          const recoverable = m.code === "internal" || m.code === "bad_request" || m.code === "rate_limited";
+          if (recoverable && cur && cur.block === handoff.block && draftKey(cur.kind, cur.draftId) === handoff.key) {
+            cur.shared = true;
+            cur.lastSent = null;
+            cur.block.querySelector(".glpi-rt-draft-note")?.remove();
+            this.renderWriterBar(cur.block);
+          }
           return;
         }
       }
@@ -1730,7 +1776,12 @@ export class SharedDrafts {
     const msg: ClientMsg = toConn
       ? { t: "draft_handoff", room: this.room, kind: w.kind, draft_id: w.draftId, to_conn: toConn }
       : { t: "draft_handoff", room: this.room, kind: w.kind, draft_id: w.draftId };
-    this.client.send(msg);
+    const reqId = this.client.send(msg);
+    if (this.pendingHandoffs.size >= 32) {
+      const oldest = this.pendingHandoffs.keys().next().value;
+      if (oldest !== undefined) this.pendingHandoffs.delete(oldest);
+    }
+    this.pendingHandoffs.set(reqId, { key: draftKey(w.kind, w.draftId), block: w.block });
     w.shared = false;
     w.lastSent = null;
     w.inFlight = 0;
@@ -1771,11 +1822,15 @@ export class SharedDrafts {
   }
 
   private bindEditor(block: Element, ed: Editor): void {
-    if (this.boundBlocks.has(block)) return;
-    this.boundBlocks.add(block);
     const schedule = () => this.scheduleSave();
-    ed.on("input change keyup undo redo SetContent", schedule);
-    block.addEventListener("change", schedule);
+    if (!this.boundEditors.has(ed)) {
+      this.boundEditors.add(ed);
+      ed.on("input change keyup undo redo SetContent", schedule);
+    }
+    if (!this.boundBlocks.has(block)) {
+      this.boundBlocks.add(block);
+      block.addEventListener("change", schedule);
+    }
   }
 
   private scheduleSave(markPending = true): void {
@@ -1840,6 +1895,9 @@ export class SharedDrafts {
         });
       });
       this.draftImages.set(cacheKey, p);
+      void p.then((val) => {
+        if (val === null && this.draftImages.get(cacheKey) === p) this.draftImages.delete(cacheKey);
+      });
     }
     return p;
   }
@@ -1882,7 +1940,7 @@ export class SharedDrafts {
         const imgKey = `${key}:${img.imageId}`;
         if (!this.uploadedImages.has(imgKey)) {
           this.uploadedImages.add(imgKey);
-          this.client.send({
+          const putId = this.client.send({
             t: "draft_image_put",
             room: this.room,
             kind: w.kind,
@@ -1891,6 +1949,11 @@ export class SharedDrafts {
             mime: img.mime,
             data: img.data,
           });
+          if (this.pendingImagePuts.size >= 64) {
+            const oldest = this.pendingImagePuts.keys().next().value;
+            if (oldest !== undefined) this.pendingImagePuts.delete(oldest);
+          }
+          this.pendingImagePuts.set(putId, imgKey);
         }
       }
       const metaKey = JSON.stringify(meta);
@@ -1957,6 +2020,8 @@ export class SharedDrafts {
     if (w.shared) this.client.send({ t: "draft_end", room: this.room, kind: w.kind, draft_id: w.draftId });
     this.incomingRequests.clear();
     this.uploadedImages.clear();
+    this.pendingImagePuts.clear();
+    this.pendingHandoffs.clear();
     this.pending.clear();
     this.pendingPatches.clear();
     this.clearWriterUi(w.block);
@@ -1966,6 +2031,8 @@ export class SharedDrafts {
   /** Removes window-level listeners registered by this instance. */
   destroy(): void {
     this.pendingSync = false;
+    this.pendingImagePuts.clear();
+    this.pendingHandoffs.clear();
     this.doc.defaultView?.removeEventListener("beforeunload", this.onBeforeUnload);
   }
 
