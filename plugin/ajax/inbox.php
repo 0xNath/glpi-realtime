@@ -36,7 +36,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             break;
         case 'read_item':
             if (preg_match('/^([A-Za-z0-9_\\\\]+):([1-9][0-9]*)$/', (string) ($in['item'] ?? ''), $m)) {
-                InboxStore::markItemRead($uid, $m[1], (int) $m[2]);
+                InboxStore::markItemRead($uid, $m[1], (int) $m[2], allowShare: InboxStore::canReadItem($m[1], (int) $m[2]));
             }
             break;
         case 'read_tab':

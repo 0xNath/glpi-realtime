@@ -14,17 +14,17 @@ msgstr ""
 msgid "%d KiB, built %s."
 msgstr ""
 
-#: src/HealthValkey.php:96
+#: src/HealthValkey.php:103
 #, php-format
 msgid "%s %s does not expire hash fields (presence needs HEXPIRE)."
 msgstr ""
 
-#: src/HealthValkey.php:62
+#: src/HealthValkey.php:69
 #, php-format
 msgid "%s (as %s): %s"
 msgstr ""
 
-#: src/ConcurrencyGuard.php:191
+#: src/ConcurrencyGuard.php:201
 #, php-format
 msgid "%s changed this item while you were editing it: your changes were not saved. Refresh the page and try again."
 msgstr ""
@@ -39,7 +39,7 @@ msgstr ""
 msgid "%s reaches glpi-realtime (HTTP %d)."
 msgstr ""
 
-#: src/HealthValkey.php:64
+#: src/HealthValkey.php:71
 #, php-format
 msgid "%s, database %d."
 msgstr ""
@@ -52,7 +52,7 @@ msgstr ""
 msgid "A solution has already been proposed for this item. Refresh the page to see it."
 msgstr ""
 
-#: src/HealthProbe.php:92 src/HealthValkey.php:250
+#: src/HealthProbe.php:92 src/HealthValkey.php:262
 #, php-format
 msgid "Add \"%s\" to [security] allowed_origins in config.toml, then restart the server."
 msgstr ""
@@ -69,7 +69,7 @@ msgstr ""
 msgid "Allowed groups"
 msgstr ""
 
-#: src/HealthValkey.php:236
+#: src/HealthValkey.php:248
 msgid "Allowed origin"
 msgstr ""
 
@@ -85,7 +85,7 @@ msgstr ""
 msgid "Browsers found what they need in GLPI's pages."
 msgstr ""
 
-#: src/HealthValkey.php:249
+#: src/HealthValkey.php:261
 #, php-format
 msgid "Browsers open the WebSocket from %s, the server only accepts %s: every connection is refused (403)."
 msgstr ""
@@ -94,7 +94,7 @@ msgstr ""
 msgid "Build it (cd client && npm ci && npm run build) and run deploy/install.sh, or install a release archive."
 msgstr ""
 
-#: src/HealthValkey.php:314
+#: src/HealthValkey.php:326
 msgid "Cannot be verified: Valkey refuses CONFIG GET to the server (ACL). Make sure notify-keyspace-events contains K, g and x."
 msgstr ""
 
@@ -118,11 +118,11 @@ msgstr ""
 msgid "Check that Valkey runs and that its \"unixsocket\" (valkey.conf) is the plugin setting valkey_socket (bin/console config:set --context=plugin:realtime valkey_socket ...)."
 msgstr ""
 
-#: src/HealthValkey.php:60
+#: src/HealthValkey.php:67
 msgid "Check that Valkey runs, and the plugin settings valkey_socket and valkey_db."
 msgstr ""
 
-#: src/HealthValkey.php:49
+#: src/HealthValkey.php:51
 msgid "Check valkey_username and valkey_password (bin/console config:set --context=plugin:realtime valkey_password ...) against the ACL user of valkey.conf."
 msgstr ""
 
@@ -192,16 +192,16 @@ msgstr ""
 msgid "Enable or disable individual modules for all users. Changes take effect on the next page load."
 msgstr ""
 
-#: src/HealthValkey.php:289
+#: src/HealthValkey.php:301
 msgid "Enable them in the plugin's settings (Setup > Plugins > Realtime, \"Item types\")."
 msgstr ""
 
-#: src/HealthValkey.php:277
+#: src/HealthValkey.php:289
 #, php-format
 msgid "Enabled in GLPI but refused by the server: %s."
 msgstr ""
 
-#: src/HealthValkey.php:288
+#: src/HealthValkey.php:300
 #, php-format
 msgid "Enabled: %s. Also available (presence and a single editor of their form): %s."
 msgstr ""
@@ -235,7 +235,7 @@ msgstr ""
 msgid "Follow and take over answer drafts in progress (requires Live timeline)."
 msgstr ""
 
-#: src/HealthValkey.php:306
+#: src/HealthValkey.php:318
 msgid "For instant revocation: notify-keyspace-events Kgx in valkey.conf, and keyspace_events = true in config.toml."
 msgstr ""
 
@@ -301,20 +301,20 @@ msgstr ""
 msgid "Install the \"redis\" extension (phpredis) for this PHP (Debian/Ubuntu: php-redis, Arch: php-redis or php-legacy-redis, RHEL: php-pecl-redis), enable it, and restart PHP (PHP-FPM, uWSGI or Apache)."
 msgstr ""
 
-#: src/HealthValkey.php:205
+#: src/HealthValkey.php:217
 msgid "Install the same version of both: deploy/install.sh installs the binary and the plugin together."
 msgstr ""
 
-#: src/HealthValkey.php:179
+#: src/HealthValkey.php:191
 #, php-format
 msgid "Instances: %d, connections: %d."
 msgstr ""
 
-#: src/HealthValkey.php:303
+#: src/HealthValkey.php:315
 msgid "Instant logout"
 msgstr ""
 
-#: front/config.php:120 src/HealthValkey.php:262
+#: front/config.php:120 src/HealthValkey.php:274
 msgid "Item types"
 msgstr ""
 
@@ -326,7 +326,7 @@ msgstr ""
 msgid "Key prefix: 1 to 32 letters, digits or _ : . -"
 msgstr ""
 
-#: src/HealthValkey.php:309
+#: src/HealthValkey.php:321
 msgid "Keyspace notifications are on."
 msgstr ""
 
@@ -392,7 +392,7 @@ msgstr ""
 msgid "No answer within 5 s."
 msgstr ""
 
-#: src/HealthValkey.php:168
+#: src/HealthValkey.php:180
 msgid "No server instance reports to this Valkey database."
 msgstr ""
 
@@ -426,7 +426,7 @@ msgstr ""
 msgid "OK"
 msgstr ""
 
-#: src/HealthValkey.php:306
+#: src/HealthValkey.php:318
 msgid "Off ([revocation] keyspace_events = false): a closed GLPI session is noticed within 15 s."
 msgstr ""
 
@@ -454,7 +454,7 @@ msgstr ""
 msgid "Per user: everyone reads for themselves"
 msgstr ""
 
-#: src/HealthValkey.php:204
+#: src/HealthValkey.php:216
 #, php-format
 msgid "Plugin %s, server %s."
 msgstr ""
@@ -479,7 +479,7 @@ msgstr ""
 msgid "Rate-limited by the web server (HTTP 429): try again in a minute."
 msgstr ""
 
-#: src/HealthValkey.php:133
+#: src/HealthValkey.php:145
 msgid "Read, write, publish and delete allowed."
 msgstr ""
 
@@ -496,11 +496,11 @@ msgstr ""
 msgid "Reload PHP after every upgrade: deploy/install.sh with RELOAD_PHP (e.g. \"systemctl reload php-fpm\")."
 msgstr ""
 
-#: src/Health.php:359
+#: src/Health.php:364
 msgid "Reload the page: a new token is issued. If it keeps happening, check valkey_db and key_prefix."
 msgstr ""
 
-#: src/HealthValkey.php:278
+#: src/HealthValkey.php:290
 msgid "Remove allowed_itemtypes from [security] in config.toml (the server then follows GLPI's list), or add them to it; then restart the server."
 msgstr ""
 
@@ -528,11 +528,11 @@ msgstr ""
 msgid "Serve GLPI over HTTPS (and set its URL in Setup > General > General setup, \"URL of the application\")."
 msgstr ""
 
-#: src/HealthValkey.php:194
+#: src/HealthValkey.php:206
 msgid "Server version"
 msgstr ""
 
-#: front/config.php:203 src/HealthValkey.php:215
+#: front/config.php:203 src/HealthValkey.php:227
 msgid "Session cookie name"
 msgstr ""
 
@@ -541,7 +541,7 @@ msgstr ""
 msgid "Set \"%s\" in Setup > General > General setup (\"URL of the application\")."
 msgstr ""
 
-#: src/HealthValkey.php:312
+#: src/HealthValkey.php:324
 msgid "Set \"notify-keyspace-events Kgx\" in valkey.conf (or CONFIG SET notify-keyspace-events Kgx) and restart Valkey."
 msgstr ""
 
@@ -585,7 +585,7 @@ msgstr ""
 msgid "Single editor and concurrency guard"
 msgstr ""
 
-#: src/HealthValkey.php:170
+#: src/HealthValkey.php:182
 #, php-format
 msgid "Start it (systemctl start glpi-realtime; journalctl -u glpi-realtime shows why it stopped). Its config.toml must use the same Valkey as GLPI: [valkey] url, db = %d, key_prefix = \"%s\"."
 msgstr ""
@@ -603,7 +603,7 @@ msgstr ""
 msgid "The WebSocket was refused or closed before the server greeted it (close code %s)."
 msgstr ""
 
-#: src/HealthValkey.php:225
+#: src/HealthValkey.php:237
 #, php-format
 msgid "The plugin sets \"%s\", the server reads \"%s\": every connection is refused (401)."
 msgstr ""
@@ -655,7 +655,7 @@ msgstr ""
 msgid "The upgrade reaches the server, which accepts GLPI's origin (and asks for a session: expected here)."
 msgstr ""
 
-#: src/HealthValkey.php:57
+#: src/HealthValkey.php:64
 #, php-format
 msgid "The user running PHP (%s) cannot open Valkey's socket: add it to the socket's group (valkey or redis, see \"unixsocketperm\" in valkey.conf) and restart PHP."
 msgstr ""
@@ -719,7 +719,7 @@ msgstr ""
 msgid "Unknown item types: %s."
 msgstr ""
 
-#: src/HealthValkey.php:97
+#: src/HealthValkey.php:104
 #, php-format
 msgid "Upgrade to Valkey %s or later (or Redis %s or later)."
 msgstr ""
@@ -728,7 +728,7 @@ msgstr ""
 msgid "Use"
 msgstr ""
 
-#: src/HealthValkey.php:226
+#: src/HealthValkey.php:238
 msgid "Use the same name: [security] cookie_name in config.toml, plugin setting cookie_name."
 msgstr ""
 
@@ -760,15 +760,15 @@ msgstr ""
 msgid "Valkey password"
 msgstr ""
 
-#: src/HealthValkey.php:108
+#: src/HealthValkey.php:115
 msgid "Valkey permissions"
 msgstr ""
 
-#: src/HealthValkey.php:49
+#: src/HealthValkey.php:51
 msgid "Valkey refused the user name or password."
 msgstr ""
 
-#: src/HealthValkey.php:58
+#: src/HealthValkey.php:65
 msgid "Valkey requires a password: set valkey_username and valkey_password (bin/console config:set --context=plugin:realtime valkey_password ...)."
 msgstr ""
 
@@ -780,16 +780,16 @@ msgstr ""
 msgid "Valkey user: letters, digits and _ . @ - only."
 msgstr ""
 
-#: src/HealthValkey.php:83
+#: src/HealthValkey.php:90
 msgid "Valkey version"
 msgstr ""
 
-#: src/HealthValkey.php:130
+#: src/HealthValkey.php:142
 #, php-format
 msgid "Valkey's ACL must allow the plugin's user the keys and channels \"%s*\" (see deploy/examples/valkey.conf.example)."
 msgstr ""
 
-#: src/HealthValkey.php:312
+#: src/HealthValkey.php:324
 #, php-format
 msgid "Valkey's notify-keyspace-events is %s: logouts are only noticed within 15 s."
 msgstr ""
@@ -839,11 +839,11 @@ msgstr ""
 msgid "When upgrading, pass RELOAD_PHP to deploy/install.sh (otherwise it waits for opcache)."
 msgstr ""
 
-#: src/HealthValkey.php:59
+#: src/HealthValkey.php:66
 msgid "Wrong user name or password: check valkey_username and valkey_password against valkey.conf."
 msgstr ""
 
-#: ajax/assign.php:48
+#: ajax/assign.php:49
 msgid "You are already assigned to this item."
 msgstr ""
 
@@ -851,7 +851,7 @@ msgstr ""
 msgid "Your WebSocket session"
 msgstr ""
 
-#: src/Health.php:359
+#: src/Health.php:364
 msgid "Your token is not in Valkey any more (Valkey restarted, or another database/prefix)."
 msgstr ""
 
@@ -875,7 +875,7 @@ msgstr ""
 msgid "bell in the header"
 msgstr ""
 
-#: front/config.php:42 src/Console/CheckCommand.php:60 src/HealthValkey.php:157
+#: front/config.php:42 src/Console/CheckCommand.php:60 src/HealthValkey.php:169
 msgid "glpi-realtime server"
 msgstr ""
 

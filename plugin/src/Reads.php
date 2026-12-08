@@ -95,9 +95,8 @@ final class Reads
         $task = "{$type}Task";
         $add($task, $DB->request(['SELECT' => ['id'], 'FROM' => $task::getTable(), 'WHERE' => [$fk => $id, 'date_creation' => $after, 'users_id' => $others] + $private((bool) Session::haveRight('task', \CommonITILTask::SEEPRIVATE))] + $limit));
         $validation = "{$type}Validation";
-        // Approvals: technicians' business (the self-service timeline does not list them),
-        // and only for central users who actually have view right on validations.
-        if (class_exists($validation) && Session::getCurrentInterface() === 'central' && $validation::canView()) {
+        // Approvals: technicians' business (the self-service timeline does not list them).
+        if (class_exists($validation) && Session::getCurrentInterface() === 'central') {
             $table = $validation::getTable();
             $add($validation, $DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => [$fk => $id, 'submission_date' => $after, 'users_id' => $others]] + $limit), 'id', ':validation-request');
             $add($validation, $DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => [$fk => $id, 'validation_date' => $after, 'users_id_validate' => $others]] + $limit), 'id', ':validation-answer');

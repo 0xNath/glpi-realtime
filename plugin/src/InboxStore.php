@@ -488,7 +488,7 @@ final class InboxStore
      * Everything about one item read (opened, or clicked in the bell). An unassigned
      * ticket gets a "seen" row so that it leaves the New queue.
      */
-    public static function markItemRead(int $uid, string $type, int $id, bool $deferSync = false): void
+    public static function markItemRead(int $uid, string $type, int $id, bool $deferSync = false, bool $allowShare = true): void
     {
         global $DB;
         // What the user is reading now: shared with their team (SharedRead).
@@ -503,9 +503,7 @@ final class InboxStore
             ['users_id' => $uid, 'itemtype' => $type, 'items_id' => $id, 'is_read' => 0]
         );
         $changed = $res && Compat::affectedRows($DB) > 0;
-        $needsReadCheck = ($type === 'Ticket' && !$changed) || ($events !== [] && in_array($type, SharedRead::ITEMTYPES, true));
-        $canRead = $needsReadCheck && self::canReadItem($type, $id);
-        if ($type === 'Ticket' && !$changed && $canRead && self::isOffered($uid, $id)) {
+        if ($type === 'Ticket' && !$changed && $allowShare && self::isOffered($uid, $id)) {
             $now = date('Y-m-d H:i:s');
             $DB->insert(Inbox::TABLE, [
                 'users_id' => $uid, 'actor_users_id' => 0, 'itemtype' => 'Ticket', 'items_id' => $id,
@@ -518,12 +516,13 @@ final class InboxStore
             InboxCache::invalidateUsers([$uid]);
             InboxBuffer::sync($uid);
         }
-        if ($canRead) {
+        if ($allowShare) {
             self::share($uid, $type, $id, $events, $offered);
         }
     }
 
-    private static function canReadItem(string $type, int $id): bool
+    /** Whether the current session may READ this GLPI item (guards untrusted AJAX calls). */
+    public static function canReadItem(string $type, int $id): bool
     {
         if ($id <= 0 || !is_a($type, CommonDBTM::class, true)) {
             return false;
