@@ -953,6 +953,7 @@ function stripInlineEventAttrs(html: string): string {
 }
 
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
+const VALID_USER_ID = /^[1-9]\d{0,9}$/;
 
 function serializeSanitizedChildren(parent: Node): string {
   let out = "";
@@ -980,6 +981,10 @@ function serializeSanitizedChildren(parent: Node): string {
         if (tag !== "a" || !isSafeHref(val)) continue;
       } else if (name === "data-glpi-rt-img") {
         if (tag !== "img" || !VALID_IMAGE_ID.test(val)) continue;
+      } else if (name === "data-user-mention") {
+        if (tag !== "span" || val !== "true") continue;
+      } else if (name === "data-user-id") {
+        if (tag !== "span" || !VALID_USER_ID.test(val)) continue;
       } else if (name === "style") {
         val = sanitizeInlineStyle(val);
         if (!val) continue;
@@ -1542,7 +1547,9 @@ export class SharedDrafts {
       const kind = m.kind;
       const key = draftKey(kind, m.draft_id);
       if (m.draft?.writer?.conn && m.draft.writer.conn === client.conn) {
-        void this.continueWith(kind, m.draft_id, m.draft.html, !!m.draft.private, m.draft.meta);
+        if (!(this.writing?.shared && this.writing.kind === kind && this.writing.draftId === m.draft_id)) {
+          void this.continueWith(kind, m.draft_id, m.draft.html, !!m.draft.private, m.draft.meta);
+        }
         return;
       }
       const frame = this.frames.get(key);
@@ -2285,7 +2292,7 @@ export class SharedDrafts {
       ]);
       if (!ed || this.writing !== nextWriting) return;
       this.bindEditor(block, ed);
-      ed.setContent(sanitizeDraftHtml(resolvedHtml));
+      ed.setContent(sanitizeDraftHtml(resolvedHtml, this.doc.defaultView?.DOMParser));
       restoreMeta(block, meta);
       const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
       if (box && box.checked !== priv) box.click();
@@ -2436,7 +2443,7 @@ export class SharedDrafts {
             void this.editorIn(block, 0).then((ed) => {
               if (!ed) return;
               // Replace server-only pasted-image placeholders whose Valkey keys may have expired.
-              ed.setContent(sanitizeDraftHtml(local.html.replace(PLACEHOLDER_IMG_TAG, "[image]")));
+              ed.setContent(sanitizeDraftHtml(local.html.replace(PLACEHOLDER_IMG_TAG, "[image]"), this.doc.defaultView?.DOMParser));
               restoreMeta(block, local.meta);
               const box = block.querySelector<HTMLInputElement>(SEL.isPrivate);
               if (box && box.checked !== local.private) box.click();

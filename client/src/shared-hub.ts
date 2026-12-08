@@ -338,11 +338,28 @@ export class SharedHub {
         const scope = wire.scope ?? "fields";
         const key = lockKey(wire.room, scope);
         const currentOwner = this.localLockOwner.get(key);
-        if (currentOwner && currentOwner !== p.id && !wire.force) {
-          // Another tab in this browser already holds the lock: report its virtual holder.
+        if (currentOwner && currentOwner !== p.id && !wire.force && this.ports.has(currentOwner)) {
+          // Another tab in this browser already holds (or has an in-flight claim on) the lock:
+          // report its virtual holder without overwriting ownership or forwarding a competing lock.
           const cached = this.lockCache.get(key);
-          if (cached) {
+          if (cached?.holder && this.hello && cached.holder.conn === this.hello.conn) {
             this.sendMsgToPort(p.id, withClientId(this.virtualize(cached, p.id), clientId));
+            return;
+          }
+          if (this.hello) {
+            const synthetic: ServerMsgOf<"lock"> = {
+              v: VERSION,
+              t: "lock",
+              room: wire.room,
+              scope,
+              holder: {
+                conn: `${this.hello.conn}:${currentOwner}`,
+                id: this.hello.user.id,
+                name: this.hello.user.name,
+                since: Math.floor(this.now() / 1000),
+              },
+            };
+            this.sendMsgToPort(p.id, withClientId(synthetic, clientId));
             return;
           }
         }
@@ -382,6 +399,14 @@ export class SharedHub {
         this.pendingHandoffDelivery.delete(key);
         this.draftWatchers.get(key)?.delete(p.id);
         this.sendUpstream(wire, { portId: p.id, clientId, room: wire.room, kind: "draft_take", key, prevOwner });
+        // The server unwatches the taking connection on `draft_take`; re-register watching
+        // upstream if another sibling tab in this SharedWorker is still following the draft.
+        if ((this.draftWatchers.get(key)?.size ?? 0) > 0) {
+          this.sendUpstream(
+            { t: "draft_watch", room: wire.room, kind: wire.kind, draft_id: wire.draft_id ?? "default", on: true },
+            { portId: "", clientId: undefined, room: wire.room, kind: "draft_watch", key },
+          );
+        }
         return;
       }
       case "draft_end": {
@@ -436,6 +461,12 @@ export class SharedHub {
               { t: "draft_take", room: wire.room, kind: wire.kind, draft_id: wire.draft_id ?? "default" },
               { portId: targetPortId, clientId: undefined, room: wire.room, kind: "draft_take", key, prevOwner: p.id },
             );
+            if ((this.draftWatchers.get(key)?.size ?? 0) > 0) {
+              this.sendUpstream(
+                { t: "draft_watch", room: wire.room, kind: wire.kind, draft_id: wire.draft_id ?? "default", on: true },
+                { portId: "", clientId: undefined, room: wire.room, kind: "draft_watch", key },
+              );
+            }
           } else {
             this.sendMsgToPort(
               p.id,

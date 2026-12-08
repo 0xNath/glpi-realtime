@@ -670,3 +670,22 @@ test("Pass 3: drafts pre-check MAX_HTML, hide Hand off on blank form, preserve w
   await tick();
   assert.ok(!restoredHtml.includes("data-glpi-rt-img") && restoredHtml.includes("[image]"), `local restore must replace unresolved placeholders with [image]: ${restoredHtml}`);
 });
+
+test("sanitizeDraftHtml preserves valid GLPI @mention attributes on <span> and strips invalid or misused ones", async () => {
+  const { sanitizeDraftHtml } = await import("../src/drafts.ts");
+  const { window } = page("<!doctype html><html><body></body></html>");
+  const html =
+    `<p>Hi <span class="mention" data-user-mention="true" data-user-id="42">@Bob</span>` +
+    ` <span data-user-mention="false" data-user-id="0">@Zero</span>` +
+    ` <span data-user-mention="true" data-user-id="abc">@BadId</span>` +
+    ` <a href="https://example.com" data-user-mention="true" data-user-id="7">@WrongTag</a></p>`;
+  const clean = sanitizeDraftHtml(html, window.DOMParser);
+  assert.ok(
+    clean.includes('data-user-mention="true"') && clean.includes('data-user-id="42"'),
+    `valid GLPI @mention attributes on <span> must survive sanitization: ${clean}`,
+  );
+  assert.ok(!clean.includes('data-user-mention="false"'), `non-true data-user-mention must be stripped: ${clean}`);
+  assert.ok(!clean.includes('data-user-id="0"'), `zero data-user-id must be stripped: ${clean}`);
+  assert.ok(!clean.includes('data-user-id="abc"'), `non-numeric data-user-id must be stripped: ${clean}`);
+  assert.ok(!clean.includes('data-user-id="7"'), `mention attributes on non-<span> must be stripped: ${clean}`);
+});

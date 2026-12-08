@@ -937,3 +937,89 @@ test("reopening answer block with a new TinyMCE instance re-binds live edits, su
   );
   drafts.destroy();
 });
+
+test("duplicate own-conn ServerMsg::Draft does not clobber active writer editor and continueWith uses document DOMParser", async () => {
+  const { document, drafts, emit } = setup("en");
+  const { block, editor } = answerBlock(document);
+  const prevGlobalDP = globalThis.DOMParser;
+  // Simulate environments where DOMParser lives on document.defaultView (not globalThis).
+  delete (globalThis as { DOMParser?: unknown }).DOMParser;
+  try {
+    let setCalls = 0;
+    let current = "";
+    const origSet = editor.setContent.bind(editor);
+    editor.setContent = (h: string) => {
+      setCalls++;
+      current = h;
+      origSet(h);
+    };
+    editor.getContent = () => current;
+
+    // 1. Initial takeover delivers draft with a GLPI @mention.
+    emit("draft", {
+      room: ROOM,
+      kind: "followup",
+      draft_id: "d-dup",
+      draft: {
+        writer: ME,
+        html: '<p>Ping <span data-user-mention="true" data-user-id="12">@Bob</span></p>',
+        private: false,
+        updated: 100,
+        rev: 1,
+      },
+    });
+    await tick();
+    await tick();
+    assert.equal(setCalls, 1, "initial takeover populates editor once");
+    assert.ok(
+      current.includes('data-user-mention="true"') && current.includes('data-user-id="12"'),
+      `continueWith must use document DOMParser and keep @mention: ${current}`,
+    );
+
+    // User keeps typing locally.
+    current = '<p>Ping <span data-user-mention="true" data-user-id="12">@Bob</span> — added more text</p>';
+
+    // 2. Duplicate/echoed own-conn draft frame arrives for the same (kind, draft_id).
+    emit("draft", {
+      room: ROOM,
+      kind: "followup",
+      draft_id: "d-dup",
+      draft: {
+        writer: ME,
+        html: "<p>stale echo</p>",
+        private: false,
+        updated: 101,
+        rev: 2,
+      },
+    });
+    await tick();
+    assert.equal(setCalls, 1, "duplicate own-conn draft must NOT re-run continueWith/setContent");
+    assert.ok(current.includes("added more text"), "user's in-progress typing must not be overwritten");
+
+    // 3. After handing off (shared becomes false), receiving the same draft_id back MUST call continueWith!
+    emit("draft_info", { room: ROOM, kind: "followup", draft_id: "d-dup", writer: ME, private: false, updated: 102, away: false, rev: 2 });
+    const handoffBtn = block.querySelector<HTMLButtonElement>(".glpi-rt-draft-bar button");
+    assert.ok(handoffBtn, "Hand off button present");
+    handoffBtn.click();
+    emit("draft", {
+      room: ROOM,
+      kind: "followup",
+      draft_id: "d-dup",
+      draft: {
+        writer: ME,
+        html: "<p>Returned from Bob</p>",
+        private: false,
+        updated: 103,
+        rev: 3,
+      },
+    });
+    await tick();
+    await tick();
+    assert.equal(setCalls, 2, "reclaiming same draft_id after handoff must run continueWith");
+    assert.equal(current, "<p>Returned from Bob</p>");
+  } finally {
+    if (prevGlobalDP !== undefined) globalThis.DOMParser = prevGlobalDP;
+    block.remove();
+    drafts.destroy();
+  }
+});
