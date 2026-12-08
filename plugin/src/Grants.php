@@ -30,6 +30,8 @@ use TicketValidation;
  */
 final class Grants
 {
+    public const WORLD_ROOM = 'World:0';
+
     /** Hook post_item_form: ['item' => CommonDBTM, 'options' => array]. */
     public static function onPostItemForm(mixed $params): void
     {
@@ -124,6 +126,44 @@ final class Grants
                 ->exec();
             return is_array($res) && !in_array(false, $res, true);
         }, false);
+    }
+
+    /**
+     * Grants a central-interface session read access to the 3D World room (`World:0`).
+     * Registers `World:0` in `gs:{hash}` so logout, profile switch, and rights revocation
+     * immediately clear it. Fails open when Valkey is unavailable and uses only existing
+     * `rt-glpi` Valkey ACL commands (`TTL`/`HSET`/`EXPIRE`/`SADD`).
+     */
+    public static function writeWorld(?string $hash = null): void
+    {
+        if (Session::getCurrentInterface() !== 'central') {
+            return;
+        }
+        $explicit = $hash !== null;
+        $hash ??= SessionToken::currentHash();
+        if ($hash === null || $hash === '') {
+            return;
+        }
+        $room = self::WORLD_ROOM;
+        $key = Valkey::key('g:' . $hash . ':' . $room);
+        $mine = Valkey::key('gs:' . $hash);
+        $sessionKey = SessionToken::sessionKey($hash);
+
+        Valkey::run(static function (Redis $r) use ($key, $mine, $room, $sessionKey, $explicit): void {
+            $ttl = $r->ttl($sessionKey);
+            if (!is_int($ttl) || $ttl <= 0) {
+                if (!$explicit) {
+                    return; // no live session token: nothing to grant
+                }
+                $ttl = Settings::sessionTtl();
+            }
+            $r->multi(Redis::PIPELINE)
+                ->hSet($key, 'read', '1')
+                ->expire($key, $ttl)
+                ->sAdd($mine, $room)
+                ->expire($mine, $ttl)
+                ->exec();
+        });
     }
 
     /**
