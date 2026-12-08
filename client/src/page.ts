@@ -275,6 +275,7 @@ export class InboxPage {
       ["", t.allStatuses],
       ...[...statuses].sort((a, b) => a[0] - b[0]).map(([v, l]) => [String(v), l] as [string, string]),
     ];
+    if (this.status && !statusOptions.some(([v]) => v === this.status)) this.status = "";
     this.statusSelect.replaceChildren(
       ...statusOptions.map(([v, l]) => h("option", { value: v, selected: v === this.status, text: l })),
     );
@@ -282,6 +283,7 @@ export class InboxPage {
       ["", t.allPriorities],
       ...[...priorities].sort((a, b) => a[0] - b[0]).map(([v, l]) => [String(v), l] as [string, string]),
     ];
+    if (this.priority && !priorityOptions.some(([v]) => v === this.priority)) this.priority = "";
     this.prioritySelect.replaceChildren(
       ...priorityOptions.map(([v, l]) => h("option", { value: v, selected: v === this.priority, text: l })),
     );
@@ -289,6 +291,7 @@ export class InboxPage {
       ["", t.allEntities],
       ...[...entities].sort((a, b) => a.localeCompare(b)).map((e) => [e, e] as [string, string]),
     ];
+    if (this.entity && !entities.has(this.entity)) this.entity = "";
     this.entitySelect.replaceChildren(
       ...entityOptions.map(([v, l]) => h("option", { value: v, selected: v === this.entity, text: l })),
     );
@@ -336,12 +339,32 @@ export class InboxPage {
     const keys = [...this.selected];
     this.markSelectedBtn.disabled = true;
     try {
-      for (const item of keys) {
-        await this.api.act({ action: "read_item", item });
-      }
-      this.selected.clear();
-      this.syncBatch();
-      await this.ctl.load();
+      await this.ctl.batch(async () => {
+        let succeeded = 0;
+        let lastFull: InboxList | null = null;
+        let lastFullWithRead = false;
+        for (let i = 0; i < keys.length; i++) {
+          const item = keys[i]!;
+          const isLast = i === keys.length - 1;
+          const withRead = this.ctl.withRead;
+          const next = await this.api
+            .act({ action: "read_item", item }, isLast ? { read: withRead, full: true } : undefined)
+            .catch(() => null);
+          if (next) {
+            succeeded++;
+            this.selected.delete(item);
+            if (isLast) {
+              lastFull = next;
+              lastFullWithRead = withRead;
+            }
+          }
+        }
+        this.syncBatch();
+        if (lastFull && lastFullWithRead === this.ctl.withRead) {
+          return { list: lastFull, withRead: lastFullWithRead, full: true };
+        }
+        return { list: null, reload: succeeded > 0 };
+      });
     } finally {
       this.markSelectedBtn.disabled = false;
     }

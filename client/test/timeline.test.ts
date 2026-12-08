@@ -60,3 +60,17 @@ test("reloads are grouped and spread", () => {
   assert.equal(refreshDelay(0), 400);
   assert.ok(refreshDelay(0.999) <= 1500);
 });
+
+test("Pass 3: planSync matches base Type:ID changed keys against Type:ID:action validation keys", () => {
+  const ops = planSync(
+    ["Ticket:5", "TicketValidation:9:validation-request"],
+    ["Ticket:5", "TicketValidation:9:validation-request", "TicketValidation:9:validation-answer"],
+    new Set(["TicketValidation:9"]),
+    none,
+    new Set(["Ticket:5"]),
+  );
+  assert.deepEqual(ops, [
+    { op: "replace", key: "TicketValidation:9:validation-request" },
+    { op: "insert", key: "TicketValidation:9:validation-answer", after: "TicketValidation:9:validation-request" },
+  ]);
+});

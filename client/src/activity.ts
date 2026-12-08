@@ -47,7 +47,7 @@ export class ActivityTracker {
     for (const ev of INPUT_EVENTS) {
       this.o.win.addEventListener(ev, () => this.input(), { passive: true, capture: true });
     }
-    this.armIdle();
+    this.armIdle(this.o.idleMs);
   }
 
   compute(): boolean {
@@ -59,18 +59,24 @@ export class ActivityTracker {
   }
 
   private input(): void {
-    const wasIdle = this.o.now() - this.lastInput >= this.o.idleMs;
-    this.lastInput = this.o.now();
-    this.armIdle();
+    const now = this.o.now();
+    const wasIdle = now - this.lastInput >= this.o.idleMs;
+    this.lastInput = now;
+    if (this.idleTimer === null) this.armIdle(this.o.idleMs);
     if (wasIdle) this.schedule();
   }
 
-  private armIdle(): void {
+  private armIdle(delay: number): void {
     if (this.idleTimer !== null) this.o.clearTimeout(this.idleTimer);
     this.idleTimer = this.o.setTimeout(() => {
       this.idleTimer = null;
-      this.schedule();
-    }, this.o.idleMs);
+      const remaining = this.o.idleMs - (this.o.now() - this.lastInput);
+      if (remaining > 0) {
+        this.armIdle(remaining);
+      } else {
+        this.schedule();
+      }
+    }, delay);
   }
 
   /** Reports the state once it has been stable for settleMs. */

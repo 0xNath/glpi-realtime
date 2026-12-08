@@ -294,3 +294,109 @@ test("stale grant() response after page navigation does not overwrite watch() fo
   await firstDone;
   assert.deepEqual(watched, [["Ticket:2"]], "stale grant did not overwrite watch() with Ticket:1");
 });
+
+test("Pass 3: transient grant failure does not latch keys or wipe watches, reconnect/watching shortage re-grants, and pagination prunes users map", async () => {
+  const { document } = page(table([1, 2]));
+  const handlers = new Map<string, ((m: any) => void)[]>();
+  const watched: string[][] = [];
+  let grantMode: "fail" | "ok" = "fail";
+  let grantCalls = 0;
+  const client = {
+    user: { id: 1 },
+    watch: (r: string[]) => watched.push(r),
+    on: (type: string, h: (m: any) => void) => (handlers.set(type, [...(handlers.get(type) ?? []), h]), () => {}),
+  };
+  const emit = (type: string, m: any) => (handlers.get(type) ?? []).forEach((h) => h(m));
+  const list = new ListPresence(
+    document,
+    client,
+    async (items) => {
+      grantCalls++;
+      return grantMode === "fail" ? null : items;
+    },
+    "en",
+    () => {},
+    0,
+  );
+
+  // 1. Transient failure (null) must NOT latch keys or call watch([]).
+  await (list as unknown as { follow(): Promise<void> }).follow();
+  assert.equal(grantCalls, 1);
+  assert.deepEqual(watched, [], "transient failure must not call watch([])");
+
+  // Next scan on the same rows recovers!
+  grantMode = "ok";
+  await (list as unknown as { follow(): Promise<void> }).follow();
+  assert.equal(grantCalls, 2);
+  assert.deepEqual(watched, [["Ticket:1", "Ticket:2"]]);
+
+  // 2. First hello (initial connect) does not redundantly re-grant; second hello (reconnect) DOES re-grant.
+  emit("hello", { conn: "c1", user: { id: 1, name: "Me" }, ping_interval: 30 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(grantCalls, 2, "initial hello does not double-grant");
+  emit("hello", { conn: "c2", user: { id: 1, name: "Me" }, ping_interval: 30 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(grantCalls, 3, "reconnect hello re-grants watched rows");
+
+  // 3. Server reports empty `watching` after Valkey evicted grants -> re-grants once.
+  emit("watching", { rooms: [] });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(grantCalls, 4, "unexpected watching shortage triggers re-grant");
+
+  // 4. Users map prunes removed rows when navigating to a new page.
+  emit("presence", { room: "Ticket:1", users: [{ id: 2, name: "Bob", since: 1, active: true }] });
+  emit("presence", { room: "Ticket:999", users: [{ id: 3, name: "Eve", since: 1, active: true }] });
+  document.querySelector("tbody")!.innerHTML = `<tr><td><input type="checkbox" class="massive_action_checkbox" name="item[Ticket][3]"></td><td data-searchopt-content-id="1"><a href="/front/ticket.form.php?id=3">T3</a></td></tr>`;
+  await (list as unknown as { follow(): Promise<void> }).follow();
+  const usersMap = (list as unknown as { users: Map<string, unknown> }).users;
+  assert.equal(usersMap.has("Ticket:1"), false, "pruned old row Ticket:1 from users map");
+  assert.equal(usersMap.has("Ticket:999"), false, "ignored/pruned unfollowed Ticket:999 from users map");
+});
+
+test("Pass 3 review: scan() on unchanged rows preserves pending regrantTimer, and resync/late-mount hello recover after initial transient grant failure", async () => {
+  const { document } = page(table([1, 2]));
+  const handlers = new Map<string, ((m: any) => void)[]>();
+  const watched: string[][] = [];
+  let failOnce = true;
+  let grantCalls = 0;
+  const client = {
+    user: { id: 1 },
+    state: "open",
+    watch: (r: string[]) => watched.push(r),
+    on: (type: string, h: (m: any) => void) => (handlers.set(type, [...(handlers.get(type) ?? []), h]), () => {}),
+  };
+  const emit = (type: string, m: any) => (handlers.get(type) ?? []).forEach((h) => h(m));
+  // 1. Late-mounted ListPresence (client.state === "open"): initial grant fails transiently.
+  const list = new ListPresence(
+    document,
+    client,
+    async (items) => {
+      grantCalls++;
+      if (failOnce) {
+        failOnce = false;
+        return null;
+      }
+      return items;
+    },
+    "en",
+    () => {},
+    40,
+  );
+  await (list as unknown as { follow(): Promise<void> }).follow();
+  assert.equal(grantCalls, 1);
+  assert.deepEqual(watched, []);
+
+  // resync after initial transient failure MUST trigger regrantSoon() and recover!
+  emit("resync", {});
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(grantCalls, 2, "resync recovers from initial transient grant failure");
+  assert.deepEqual(watched, [["Ticket:1", "Ticket:2"]]);
+
+  // 2. First reconnect hello on late-mounted list (client.state was "open") schedules regrantTimer;
+  // an unrelated scan()/follow(false) on unchanged rows must NOT cancel that pending regrantTimer.
+  emit("hello", { conn: "c2", user: { id: 1, name: "Me" }, ping_interval: 30 });
+  list.scan();
+  await (list as unknown as { follow(): Promise<void> }).follow();
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(grantCalls, 3, "late-mounted reconnect hello re-grants even when scan/follow(false) runs on unchanged rows");
+});

@@ -76,7 +76,16 @@ export function langOf(raw: string): Lang {
 const ITEM_SEL = SEL.timelineItem;
 
 export function itemKey(el: Element): string {
-  return `${el.getAttribute("data-itemtype")}:${el.getAttribute("data-items-id")}`;
+  const base = `${el.getAttribute("data-itemtype")}:${el.getAttribute("data-items-id")}`;
+  const action = el.getAttribute("data-item-action");
+  return action ? `${base}:${action}` : base;
+}
+
+function baseItemKey(key: string): string {
+  const first = key.indexOf(":");
+  if (first < 0) return key;
+  const second = key.indexOf(":", first + 1);
+  return second < 0 ? key : key.slice(0, second);
 }
 
 /** Timeline entries (followups, tasks...), without the main description. */
@@ -139,7 +148,7 @@ export function planSync(local: string[], remote: string[], changed: Set<string>
   let prev: string | null = null;
   for (const k of remote) {
     if (mine.has(k)) {
-      if (changed.has(k) && !editing.has(k) && !fixed.has(k)) ops.push({ op: "replace", key: k });
+      if ((changed.has(k) || changed.has(baseItemKey(k))) && !editing.has(k) && !fixed.has(k)) ops.push({ op: "replace", key: k });
     } else {
       ops.push({ op: "insert", key: k, after: prev });
     }
@@ -228,9 +237,12 @@ export class LiveTimeline {
   private readonly tabs: TabCoordinator | null;
   private readonly onSharedTimeline: (() => void) | null;
   private composing: string | null = null;
+  private composingBlock: Element | null = null;
   private solutionHolder: Holder | null = null;
   /** Whether we held the solution lock on our previous/current connection (survives conn ID change on reconnect). */
   private solutionMine = false;
+  /** True between requesting the solution lock and receiving the server's reply (so initial renew works if a reply is delayed). */
+  private solutionPending = false;
   /** Connection ID under which we held the solution lock (prevents false self-takeover on fast reconnect). */
   private solutionConn: string | null = null;
   /** Who holds the item's fields (step 4 lock). */
@@ -242,6 +254,9 @@ export class LiveTimeline {
   private solutionDoneBy: string | null = null;
   /** Someone else took over our active solution lock: keep showing the warning in applySolution(). */
   private solutionLostBy: string | null = null;
+  /** Currently attached `.itil-timeline` element and last non-null element (for two-step tab reload detection). */
+  private timelineEl: Element | null = null;
+  private lastTimelineEl: Element | null = null;
   /** Edited item keys awaiting DOM replacement mapped to their latest event timestamp. */
   private pending = new Map<string, number>();
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -266,10 +281,12 @@ export class LiveTimeline {
     this.locksEnabled = options.locks !== false;
     this.tabs = options.tabs ?? null;
     this.onSharedTimeline = options.onSharedTimeline ?? null;
+    this.timelineEl = this.timeline();
+    this.lastTimelineEl = this.timelineEl;
     this.tabs?.onTimeline((msg) => {
       if (msg.room !== room) return;
       const timeline = this.timeline();
-      if (!timeline) return;
+      if (!timeline || !timeline.isConnected) return;
       // Only adopt sibling HTML when the URL matches our tab and it is at least as fresh as our latest event/apply.
       const myUrl = tabUrl(this.doc, timeline);
       if (myUrl !== msg.url) return;
@@ -294,10 +311,12 @@ export class LiveTimeline {
     if (options.drafts !== false) {
       this.drafts = new SharedDrafts(doc, client, room, lang);
       this.drafts.onChange = () => this.renderComposing();
-      this.drafts.onContinue = (kind) => {
+      this.drafts.onContinue = (kind, block) => {
         this.composing = kind;
+        this.composingBlock = block ?? null;
         this.client.compose(this.room, kind);
         if (this.locksEnabled && kind === "solution") {
+          this.solutionPending = true;
           this.heldFor = "solution";
         }
       };
@@ -344,9 +363,26 @@ export class LiveTimeline {
         this.solutionHolder = m.holder;
         this.solutionMine = !!m.holder && m.holder.conn === client.conn && !!client.conn;
         this.solutionConn = this.solutionMine ? client.conn : null;
-        if (wasMine && m.holder && !this.solutionMine && m.holder.conn !== prevSolutionConn) {
-          this.solutionLostBy = m.holder.name;
-        } else if (this.solutionMine || !m.holder) {
+        if (this.solutionMine) {
+          this.solutionPending = false;
+          this.solutionLostBy = null;
+        } else if (m.holder) {
+          const selfStaleReplay = prevSolutionConn !== null && m.holder.conn === prevSolutionConn;
+          if (selfStaleReplay) {
+            // Fast self-reconnect replayed our own old connection before the server reaped it:
+            // keep recognizing it and re-acquire once reaped.
+            this.solutionConn = prevSolutionConn;
+            this.solutionPending = true;
+          } else {
+            this.solutionPending = false;
+            if (wasMine || prevSolutionConn !== null) {
+              this.solutionLostBy = m.holder.name;
+            }
+          }
+        } else {
+          // Only clear solutionPending if we previously lost the lock (not when a reconnect `sub`
+          // snapshot `holder: null` arrives ahead of our re-lock reply).
+          if (this.solutionLostBy !== null) this.solutionPending = false;
           this.solutionLostBy = null;
         }
         this.applySolution();
@@ -366,18 +402,48 @@ export class LiveTimeline {
       // Reconnected: tell again what we are writing.
       if (m.room === room && this.composing) {
         client.compose(room, this.composing);
-        if (this.locksEnabled && this.composing === "solution") client.lock(room, false, "solution");
+        if (this.locksEnabled && this.composing === "solution" && (this.solutionMine || this.solutionPending)) {
+          this.solutionPending = true;
+          client.lock(room, false, "solution");
+        }
         if (this.locksEnabled && this.heldFor) client.lock(room, false, "fields", this.heldFor);
       }
     });
     if (this.locksEnabled) {
       const renew = () => {
-        if (this.composing === "solution") client.lock(room, false, "solution");
+        if (this.composing === "solution" && (this.solutionMine || this.solutionPending)) client.lock(room, false, "solution");
         if (this.heldFor) client.lock(room, false, "fields", this.heldFor);
         setTimeout(renew, Math.max(1, client.lockTtl / 3) * 1000);
       };
       setTimeout(renew, Math.max(1, client.lockTtl / 3) * 1000);
     }
+  }
+
+  /** Follows GLPI tab switches and reloads that replace `.itil-timeline` in place. */
+  attach(): void {
+    const tl = this.timeline();
+    if (tl === this.timelineEl && (!tl || tl.isConnected)) return;
+    const replaced = tl !== null && this.lastTimelineEl !== null && tl !== this.lastTimelineEl;
+    this.timelineEl = tl;
+    if (tl !== null) this.lastTimelineEl = tl;
+    this.drafts?.pruneDetached();
+    if (this.composing && (!this.composingBlock || !this.composingBlock.isConnected)) {
+      this.done();
+    }
+    if (this.jumpLive && !this.jumpLive.target.isConnected) {
+      this.jumpLive.handle.dismiss();
+      this.jumpLive = null;
+    }
+    if (!tl) return;
+    if (replaced) {
+      this.solutionDoneBy = null;
+      this.solutionLostBy = null;
+      this.pending.clear();
+      // Keep lastAppliedAt monotonic so delayed pre-reload sibling broadcasts cannot roll back the fresh DOM.
+      this.lastAppliedAt = Math.max(this.lastAppliedAt, Date.now());
+    }
+    this.renderComposing();
+    if (this.locksEnabled) this.applySolution();
   }
 
   private timeline(): Element | null {
@@ -394,9 +460,11 @@ export class LiveTimeline {
     if (!kind) return;
     if (shown) {
       this.composing = kind;
+      this.composingBlock = target;
       this.client.compose(this.room, kind);
       if (this.locksEnabled) {
-        if (kind === "solution") {
+        if (kind === "solution" && this.solutionFree()) {
+          this.solutionPending = true;
           this.client.lock(this.room, false, "solution");
           this.holdFields("solution");
         }
@@ -411,6 +479,9 @@ export class LiveTimeline {
   private done(): void {
     if (this.locksEnabled) {
       if (this.composing === "solution") {
+        this.solutionPending = false;
+        this.solutionMine = false;
+        this.solutionConn = null;
         this.client.unlock(this.room, "solution");
         if (this.solutionLostBy) {
           this.solutionLostBy = null;
@@ -420,6 +491,7 @@ export class LiveTimeline {
       this.releaseFields();
     }
     this.composing = null;
+    this.composingBlock = null;
     this.client.compose(this.room, null);
   }
 
@@ -652,6 +724,7 @@ export class LiveTimeline {
     if (!resp?.ok) return null;
     const html = await resp.text().catch(() => null);
     if (html === null || fetchedAt < this.lastAppliedAt) return null;
+    if (!timeline.isConnected || this.timeline() !== timeline || tabUrl(this.doc, timeline) !== url) return null;
     const res = this.applyHtml(timeline, html, changed);
     if (!res) return null;
     for (const [k, ts] of Array.from(this.pending.entries())) {

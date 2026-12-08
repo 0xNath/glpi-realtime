@@ -312,15 +312,20 @@ function boot(): void {
       document,
       client,
       async (items) => {
-        const resp = await fetch(`${rootDoc}/plugins/realtime/ajax/grants.php`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: glpiHeaders(document, true),
-          body: JSON.stringify({ items }),
-        });
-        const data: unknown = resp.ok ? await resp.json() : null;
-        const rooms = data && typeof data === "object" && "rooms" in data ? data.rooms : null;
-        return Array.isArray(rooms) ? rooms.filter((r): r is string => typeof r === "string") : [];
+        try {
+          const resp = await fetch(`${rootDoc}/plugins/realtime/ajax/grants.php`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: glpiHeaders(document, true),
+            body: JSON.stringify({ items }),
+          });
+          if (!resp.ok) return null;
+          const data: unknown = await resp.json();
+          const rooms = data && typeof data === "object" && "rooms" in data ? data.rooms : null;
+          return Array.isArray(rooms) ? rooms.filter((r): r is string => typeof r === "string") : null;
+        } catch {
+          return null;
+        }
       },
       document.documentElement.lang || navigator.language || "en",
     );
@@ -375,16 +380,20 @@ function boot(): void {
     // The timeline of the same tab: placeholders of who is writing, items added live. If
     // GLPI's markup is not what it follows, it stays off: the "refresh" banner instead.
     if (features.has("timeline")) {
-      const tl = timeline ? null : document.querySelector(SEL.timeline);
-      if (tl && timelineProblems(document, tl).length === 0) {
-        const room = roomsIn(document)[0];
-        if (room) {
-          timeline = new LiveTimeline(document, client, room, document.documentElement.lang || navigator.language || "en", {
-            drafts: features.has("drafts"),
-            locks: features.has("locks"),
-            tabs,
-            onSharedTimeline: () => diagnostics.recordTimelineBroadcast(),
-          });
+      if (timeline) {
+        timeline.attach();
+      } else {
+        const tl = document.querySelector(SEL.timeline);
+        if (tl && timelineProblems(document, tl).length === 0) {
+          const room = roomsIn(document)[0];
+          if (room) {
+            timeline = new LiveTimeline(document, client, room, document.documentElement.lang || navigator.language || "en", {
+              drafts: features.has("drafts"),
+              locks: features.has("locks"),
+              tabs,
+              onSharedTimeline: () => diagnostics.recordTimelineBroadcast(),
+            });
+          }
         }
       }
     }

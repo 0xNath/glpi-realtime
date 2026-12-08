@@ -95,6 +95,8 @@ export function link(room: string, rootDoc: string): string | null {
   return r ? `${rootDoc}/front/${r.itemtype.toLowerCase()}.form.php?id=${r.id}` : null;
 }
 
+const MAX_SEEN = 500;
+
 export class Toasts {
   private readonly seen = new Set<string>();
   private readonly doc: Document;
@@ -109,6 +111,10 @@ export class Toasts {
 
   show(n: Notification, selfId: number | undefined): void {
     if (this.seen.has(n.nid)) return;
+    if (this.seen.size >= MAX_SEEN) {
+      const oldest = this.seen.values().next().value;
+      if (oldest !== undefined) this.seen.delete(oldest);
+    }
     this.seen.add(n.nid);
     const l = lang(this.doc.documentElement.lang || this.doc.defaultView?.navigator.language || "en");
     const ui = UI[l];
@@ -149,8 +155,19 @@ export class Toasts {
     for (const old of Array.from(c.querySelectorAll<HTMLElement>(".glpi-rt-toast"))) if (old.dataset.room === n.room) old.remove();
     c.appendChild(toast);
     setTimeout(() => {
-      // Keep it while the user reads it.
-      if (!toast.matches(":hover")) toast.remove();
+      if (!toast.isConnected) return;
+      // Keep it while the user reads it, then remove as soon as the pointer leaves.
+      let hovered = false;
+      try {
+        hovered = toast.matches(":hover");
+      } catch {
+        hovered = false;
+      }
+      if (!hovered) {
+        toast.remove();
+      } else {
+        toast.addEventListener("mouseleave", () => toast.remove(), { once: true });
+      }
     }, this.delayMs);
   }
 

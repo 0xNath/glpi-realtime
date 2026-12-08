@@ -550,3 +550,161 @@ test("Pass 3: LiveTimeline preserves watched draft iframe across repeated presen
   const iframe2 = document.querySelector(".glpi-rt-composing iframe");
   assert.equal(iframe2, iframe1, "LiveTimeline presence refresh must not detach/reload watched draft iframe");
 });
+
+test("Pass 3: syncTimeline preserves distinct validation request and answer nodes, updates both, and removes both", () => {
+  const val = (id: number, action: string, text: string) =>
+    `<div class="timeline-item mb-3" data-itemtype="TicketValidation" data-items-id="${id}" data-item-action="${action}"><div class="timeline-content">${text}</div></div>`;
+  const { document } = page(`<!doctype html><html><body>
+    <div id="local">${item("Ticket", 5, "desc", " ITILContent")}${val(9, "validation-request", "Request v1")}</div>
+    <div id="remote">${item("Ticket", 5, "desc", " ITILContent")}${val(9, "validation-request", "Request v2")}${val(9, "validation-answer", "Approved")}</div>
+    <div id="empty">${item("Ticket", 5, "desc", " ITILContent")}</div>
+  </body></html>`);
+  const local = document.getElementById("local")!;
+  const remote = document.getElementById("remote")!;
+  const empty = document.getElementById("empty")!;
+  const insert = (html: string, where: { after?: Element; before?: Node | null; parent: Element }) => {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    const el = tpl.content.firstElementChild!;
+    if (where.after) where.after.after(el);
+    else where.parent.insertBefore(el, where.before ?? where.parent.firstChild);
+    return el;
+  };
+  const res1 = syncTimeline(local, remote, new Set(["TicketValidation:9"]), insert);
+  assert.deepEqual(res1.added, ["TicketValidation:9:validation-answer"]);
+  assert.deepEqual(res1.replaced, ["TicketValidation:9:validation-request"]);
+  assert.equal(local.querySelectorAll("[data-itemtype='TicketValidation']").length, 2, "both request and answer coexist");
+  assert.match(local.textContent ?? "", /Request v2.*Approved/);
+
+  // Deletion removes BOTH request and answer (no orphan request left behind).
+  const res2 = syncTimeline(local, empty, new Set(), insert);
+  assert.deepEqual(res2.removed, ["TicketValidation:9:validation-request", "TicketValidation:9:validation-answer"]);
+  assert.equal(local.querySelectorAll("[data-itemtype='TicketValidation']").length, 0);
+});
+
+test("Pass 3: LiveTimeline.refresh aborts if timeline is detached mid-fetch, lost solution lock is not stolen back on renew, attach() recovers tab reload, and jump pill dismisses on detached target", async (t) => {
+  const callbacks: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+  class FakeIO {
+    constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      callbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {}
+  }
+  const prevIO = (globalThis as any).IntersectionObserver;
+  (globalThis as any).IntersectionObserver = FakeIO;
+  t.after(() => {
+    if (prevIO === undefined) delete (globalThis as any).IntersectionObserver;
+    else (globalThis as any).IntersectionObserver = prevIO;
+  });
+
+  let resolveFetch!: (v: any) => void;
+  const { document, emit, sent, tl } = setup(t, []);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (() => new Promise((r) => { resolveFetch = r; })) as typeof fetch;
+  t.after(() => (globalThis.fetch = origFetch));
+
+  // 1. Detached timeline across await fetch() must NOT mutate the detached node.
+  const oldTimeline = document.querySelector(".itil-timeline")!;
+  const pendingRefresh = tl.refresh();
+  oldTimeline.remove();
+  resolveFetch({
+    ok: true,
+    text: async () => `<div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 99, "orphan")}</div>`,
+  });
+  const refreshRes = await pendingRefresh;
+  assert.equal(refreshRes, null, "aborts when timeline was removed during fetch");
+  assert.equal(oldTimeline.querySelector("[data-items-id='99']") === null, true, "detached timeline was not mutated");
+
+  // Re-insert fresh timeline (GLPI tab reload) and verify LiveTimeline.attach().
+  emit("presence", { room: ROOM, users: [{ id: BOB.id, name: BOB.name, active: true, composing: "followup" }] });
+  emit("event", { room: ROOM, kind: "solution.add", by: { id: BOB.id, name: BOB.name } });
+  const freshTab = document.getElementById("tab-main")!;
+  freshTab.innerHTML = `<div class="itil-timeline">
+    ${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}
+    <div id="new-ITILSolution-block"><div class="card-body"><form><button type="submit">Add</button></form></div></div>
+  </div>`;
+  emit("lock", { room: ROOM, scope: "solution", holder: { ...BOB, since: 1 } });
+  (tl as unknown as { attach(): void }).attach();
+  assert.equal(freshTab.querySelectorAll(".glpi-rt-composing").length, 1, "attach() restores composing placeholders");
+  assert.equal(
+    document.querySelector<HTMLButtonElement>("#new-ITILSolution-block button[type=submit]")!.disabled,
+    true,
+    "attach() re-applies active solution lock to fresh submit button",
+  );
+  assert.equal(
+    document.getElementById("solution-btn")!.getAttribute("title"),
+    "Bob is already writing a solution.",
+    "attach() cleared stale solutionDoneBy after tab reload while preserving active solution lock",
+  );
+
+  // 2. Lost solution lock must NOT be re-acquired by idle renew() even after winner cancels.
+  emit("lock", { room: ROOM, scope: "solution", holder: null });
+  const sol = document.getElementById("new-ITILSolution-block")!;
+  sol.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  emit("lock", { room: ROOM, scope: "solution", holder: { ...ME, since: 1 } });
+  // Bob takes over, then Bob cancels (holder -> null).
+  emit("lock", { room: ROOM, scope: "solution", holder: { ...BOB, since: 2 } });
+  emit("lock", { room: ROOM, scope: "solution", holder: null });
+  sent.length = 0;
+  t.mock.timers.tick(10_500);
+  assert.equal(sent.includes("lock solution"), false, "idle tab that lost solution lock must not steal it back on renew");
+
+  // 3. Jump pill dismisses when target is detached and IntersectionObserver reports non-intersecting.
+  globalThis.fetch = (async () => ({
+    ok: true,
+    text: async () => `<div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}${item("ITILFollowup", 42, "new")}</div>`,
+  })) as unknown as typeof fetch;
+  await tl.refresh();
+  const added = document.querySelector("[data-items-id='42']")!;
+  assert.ok(document.querySelector(".glpi-rt-jump-live"), "jump pill attached");
+  added.remove();
+  callbacks.at(-1)!([{ isIntersecting: false }]);
+  assert.equal(document.querySelector(".glpi-rt-jump-live") === null, true, "jump pill dismissed when target disconnected");
+});
+
+test("Pass 3 review: in-flight refresh does not roll back replaced timeline with same URL, and solution lock keeps renewing across fast/normal reconnect", async (t) => {
+  let resolveStale!: (v: any) => void;
+  const { document, client, emit, sent, tl } = setup(t, []);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (() => new Promise((r) => { resolveStale = r; })) as typeof fetch;
+  t.after(() => (globalThis.fetch = origFetch));
+
+  // 1. Pre-reload fetch starts against tl1, then GLPI reloads tab in place under the SAME URL with Followup:2.
+  const staleRefresh = tl.refresh();
+  const tab = document.getElementById("tab-main")!;
+  tab.innerHTML = `<div class="itil-timeline">
+    ${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}${item("ITILFollowup", 2, "fresh-server-item")}
+    <div id="new-ITILSolution-block"><div class="card-body"><form><button type="submit">Add</button></form></div></div>
+  </div>`;
+  tl.attach();
+
+  // Pre-reload fetch resolves with older HTML lacking Followup:2 -> MUST abort and preserve Followup:2!
+  resolveStale({
+    ok: true,
+    text: async () => `<div class="itil-timeline">${item("Ticket", 5, "description", " ITILContent")}${item("ITILFollowup", 1, "one")}</div>`,
+  });
+  assert.equal(await staleRefresh, null, "stale pre-reload fetch aborts against replacement timeline");
+  assert.ok(document.querySelector("[data-items-id='2']"), "newly rendered Followup:2 preserved");
+
+  // 2. Fast self-reconnect: writer holds lock on c-me, reconnects to c-me-2, server replays c-me then reaps it (null).
+  const sol = document.getElementById("new-ITILSolution-block")!;
+  sol.dispatchEvent(event("shown.bs.collapse", {}, { bubbles: true }));
+  emit("lock", { room: ROOM, scope: "solution", holder: { ...ME, since: 1 } });
+  client.conn = "c-me-2";
+  emit("subscribed", { room: ROOM });
+  emit("lock", { room: ROOM, scope: "solution", holder: { ...ME, conn: ME.conn, since: 1 } });
+  emit("lock", { room: ROOM, scope: "solution", holder: null });
+  sent.length = 0;
+  t.mock.timers.tick(10_500);
+  assert.equal(sent.includes("lock solution"), true, "writer keeps renewing solution lock after fast self-reconnect reap");
+
+  // 3. Normal reconnect: server sends sub snapshot holder=null ahead of re-lock reply.
+  emit("lock", { room: ROOM, scope: "solution", holder: { ...ME, conn: "c-me-2", since: 2 } });
+  client.conn = "c-me-3";
+  emit("subscribed", { room: ROOM });
+  emit("lock", { room: ROOM, scope: "solution", holder: null });
+  sent.length = 0;
+  t.mock.timers.tick(10_500);
+  assert.equal(sent.includes("lock solution"), true, "writer keeps renewing solution lock after reconnect snapshot null");
+});

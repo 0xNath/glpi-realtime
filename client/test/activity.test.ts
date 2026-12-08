@@ -125,3 +125,60 @@ test("by default, focus moving into the editor's iframe does not flicker", () =>
   advance(1_000);
   assert.deepEqual(changes, [], "still active, nothing sent");
 });
+
+test("Pass 3: pointermove/scroll bursts do not churn idle timers and still go idle at lastInput + idleMs", () => {
+  let t = 0;
+  let setCalls = 0;
+  let clearCalls = 0;
+  const timers: { at: number; fn: () => void; id: number }[] = [];
+  let nextId = 1;
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => true });
+  const win = new EventTarget();
+  const changes: boolean[] = [];
+  new ActivityTracker({
+    doc: doc as any,
+    win: win as any,
+    onChange: (a) => changes.push(a),
+    idleMs: 60_000,
+    settleMs: 1_000,
+    now: () => t,
+    setTimeout: (fn, ms) => {
+      setCalls++;
+      const id = nextId++;
+      timers.push({ at: t + ms, fn, id });
+      return id;
+    },
+    clearTimeout: (id) => {
+      clearCalls++;
+      const i = timers.findIndex((x) => x.id === id);
+      if (i >= 0) timers.splice(i, 1);
+    },
+  });
+  const advance = (ms: number) => {
+    const end = t + ms;
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at);
+      const next = timers[0];
+      if (!next || next.at > end) break;
+      timers.shift();
+      t = next.at;
+      next.fn();
+    }
+    t = end;
+  };
+
+  assert.equal(setCalls, 1, "one initial idle timer");
+  // Simulate 200 pointermove/scroll events over 30 s.
+  for (let i = 0; i < 200; i++) {
+    advance(150);
+    win.dispatchEvent(new Event(i % 2 === 0 ? "pointermove" : "scroll"));
+  }
+  assert.equal(setCalls, 1, "zero extra setTimeout calls during active input burst");
+  assert.equal(clearCalls, 0, "zero clearTimeout calls during active input burst");
+
+  // Last input was at t = 30_000; idle should trigger at 30_000 + 60_000 + 1_000 settle = 91_000.
+  advance(59_500); // t = 89_500
+  assert.deepEqual(changes, [], "still active before lastInput + idleMs");
+  advance(2_000); // t = 91_500
+  assert.deepEqual(changes, [false], "becomes idle at exact lastInput + idleMs + settleMs");
+});
