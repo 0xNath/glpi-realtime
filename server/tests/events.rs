@@ -453,3 +453,72 @@ async fn validations_are_filtered_with_see_validation_and_targets() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn resubscribe_refreshes_session_groups_and_anonymization() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let bob = session(&vk, 94, "Bob").await;
+    let bob_key = format!("rt:s:{}", token_hash(&bob));
+    let _: () = vk.client.hset(&bob_key, ("groups", "[10]")).await.unwrap();
+    grant(
+        &vk,
+        &bob,
+        "Ticket:31",
+        &[("read", "1"), ("see_private_task_groups", "1")],
+    )
+    .await;
+    let mut b = joined(addr, &bob, "Ticket:31").await;
+
+    // GLPI removes Bob from group 10 and turns on anon_view on rt:s:{hash}, then sends regrant.
+    let _: () = vk
+        .client
+        .hset(&bob_key, [("groups", "[]"), ("anon_view", "1")])
+        .await
+        .unwrap();
+    publish(
+        &vk,
+        json!({"room":"Ticket:31","regrant":true,"sessions":[token_hash(&bob)]}),
+    )
+    .await;
+    assert_eq!(next(&mut b).await.unwrap()["t"], "regrant");
+
+    send(&mut b, json!({"v":1,"id":2,"t":"sub","room":"Ticket:31"})).await;
+    assert_eq!(next(&mut b).await.unwrap()["t"], "subscribed");
+
+    // Private task targeted to old group 10 must no longer be delivered.
+    publish(
+        &vk,
+        json!({
+            "room": "Ticket:31",
+            "by": {"id": 1, "name": "Alice", "anon": {"name": "Support"}},
+            "events": [{
+                "kind": "task.add",
+                "item": {"type": "TicketTask", "id": 77},
+                "vis": {"right": "task", "private": true, "uids": [1], "groups": [10]}
+            }]
+        }),
+    )
+    .await;
+    assert!(
+        next(&mut b).await.is_none(),
+        "removed group 10 must not receive private task event"
+    );
+
+    // Public item update must now anonymize Alice's name because anon_view refreshed to 1.
+    publish(
+        &vk,
+        json!({
+            "room": "Ticket:31",
+            "by": {"id": 1, "name": "Alice", "anon": {"name": "Support"}},
+            "events": [{"kind": "item.update", "fields": ["status"]}]
+        }),
+    )
+    .await;
+    let ev = next(&mut b).await.unwrap();
+    assert_eq!(
+        ev["by"]["name"], "Support",
+        "anon_view applied after resubscribe"
+    );
+    srv.stop().await.unwrap();
+}

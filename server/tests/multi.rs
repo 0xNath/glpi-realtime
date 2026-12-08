@@ -268,3 +268,64 @@ async fn rolling_restart_handoff_and_notifications_cross_instances() {
 
     a_srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn cross_instance_handoff_refuses_unauthorized_target() {
+    let vk = valkey_or_skip!();
+    let (a_srv, a_addr) = start(config(&vk)).await;
+    let (b_srv, b_addr) = start(config(&vk)).await;
+
+    let alice = session(&vk, 20, "Alice").await;
+    let req = session(&vk, 21, "Requester").await;
+    let tech = [
+        ("read", "1"),
+        ("add_followup", "1"),
+        ("see_private_followup", "1"),
+    ];
+    grant(&vk, &alice, "Ticket:9", &tech).await;
+    grant(&vk, &req, "Ticket:9", &[("read", "1")]).await;
+
+    let mut a = on_item(a_addr, &alice, "Ticket:9").await;
+    // Connect Requester on instance B and capture their conn ID from hello.
+    let mut r = connect(b_addr, Some(ORIGIN), Some(&req)).await.unwrap();
+    let r_hello = recv(&mut r).await;
+    let req_conn = r_hello["conn"].as_str().unwrap().to_string();
+    send(
+        &mut r,
+        json!({"v": 1, "id": 1, "t": "sub", "room": "Ticket:9"}),
+    )
+    .await;
+    recv_matching(&mut r, Duration::from_secs(3), |m| m["t"] == "subscribed")
+        .await
+        .unwrap();
+
+    // Alice creates a private draft on instance A.
+    send(
+        &mut a,
+        json!({"v": 1, "id": 2, "t": "draft", "room": "Ticket:9", "kind": "followup", "draft_id": "priv1", "html": "<p>secret</p>", "private": true}),
+    )
+    .await;
+    recv_matching(&mut a, Duration::from_secs(3), |m| {
+        m["t"] == "draft_info" && m["draft_id"] == "priv1"
+    })
+    .await
+    .unwrap();
+
+    // Cross-instance handoff targeting read-only Requester on instance B must be refused as forbidden.
+    send(
+        &mut a,
+        json!({"v": 1, "id": 3, "t": "draft_handoff", "room": "Ticket:9", "kind": "followup", "draft_id": "priv1", "to_conn": req_conn}),
+    )
+    .await;
+    let err = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        err["t"], "error",
+        "unauthorized remote target refused: {err}"
+    );
+    assert_eq!(err["code"], "forbidden");
+
+    b_srv.stop().await.unwrap();
+    a_srv.stop().await.unwrap();
+}

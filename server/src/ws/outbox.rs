@@ -1,6 +1,8 @@
 //! What a connection sends: a bounded queue, drained to the socket by a writer task.
 
 use std::borrow::Cow;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::SinkExt;
@@ -34,7 +36,10 @@ impl End {
 /// What handling a message or an event leads to: go on, or end the connection.
 pub(super) type Flow = Result<(), End>;
 
-pub(super) struct Outbox(mpsc::Sender<Message>);
+pub(super) struct Outbox {
+    tx: mpsc::Sender<Message>,
+    anon_view: Arc<AtomicBool>,
+}
 
 /// The queue and its writer task. Text frames are anonymized for self-service sessions
 /// (`anon_view`): `anon` never leaves the server.
@@ -44,10 +49,13 @@ pub(super) fn spawn(
     anon_view: bool,
 ) -> (Outbox, JoinHandle<()>) {
     let (tx, mut rx) = mpsc::channel::<Message>(capacity);
+    let anon_flag = Arc::new(AtomicBool::new(anon_view));
+    let writer_anon = Arc::clone(&anon_flag);
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
+            let anon = writer_anon.load(Ordering::Relaxed);
             let m = match m {
-                Message::Text(t) => match crate::avatar::anonymize(t.as_str(), anon_view) {
+                Message::Text(t) => match crate::avatar::anonymize(t.as_str(), anon) {
                     Cow::Borrowed(_) => Message::Text(t),
                     Cow::Owned(o) => Message::Text(o.into()),
                 },
@@ -60,13 +68,24 @@ pub(super) fn spawn(
         }
         let _ = sink.close().await;
     });
-    (Outbox(tx), writer)
+    (
+        Outbox {
+            tx,
+            anon_view: anon_flag,
+        },
+        writer,
+    )
 }
 
 impl Outbox {
+    /// Updates whether outgoing frames must anonymize support agents (after session refresh).
+    pub(super) fn set_anon_view(&self, v: bool) {
+        self.anon_view.store(v, Ordering::Relaxed);
+    }
+
     /// Queues a frame without waiting: a full queue means the client does not keep up.
     pub(super) fn push(&self, m: Message) -> Flow {
-        self.0.try_send(m).map_err(|e| match e {
+        self.tx.try_send(m).map_err(|e| match e {
             TrySendError::Full(_) => End::Slow,
             TrySendError::Closed(_) => End::Gone,
         })?;
@@ -86,6 +105,6 @@ impl Outbox {
 
     /// For the presence tracker, which writes to this connection itself.
     pub(super) fn sender(&self) -> mpsc::Sender<Message> {
-        self.0.clone()
+        self.tx.clone()
     }
 }

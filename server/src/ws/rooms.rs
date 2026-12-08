@@ -7,12 +7,13 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use super::outbox::Flow;
+use super::outbox::{End, Flow};
 use super::{Connection, Joined};
+use crate::drafts;
 use crate::events::{self, Batch, Delivery};
 use crate::locks::Scope;
 use crate::presence;
-use crate::protocol::{ErrorCode, Room, ServerMsg};
+use crate::protocol::{ByeReason, ErrorCode, Room, ServerMsg};
 
 impl Connection {
     /// `sub`: join a room GLPI granted `read` on; then the client is told who is there,
@@ -27,6 +28,7 @@ impl Connection {
         if self.rooms.len() >= self.app.cfg.limits.max_rooms_per_connection {
             return self.error(ErrorCode::TooManyRooms, "too many rooms", id);
         }
+        let _ = self.refresh_session().await?;
         let grant = match self.read_grant(&r).await {
             Ok(Some(g)) => g,
             Ok(None) => {
@@ -55,7 +57,12 @@ impl Connection {
         self.out.send(&ServerMsg::Subscribed { room }, id)?;
         self.app
             .presence
-            .join(&r, self.reg.id, self.entry(since, None), self.out.sender())
+            .join(
+                &r,
+                self.reg.id,
+                self.entry(since, None, Some(drafts::allowed_kinds_mask(&grant))),
+                self.out.sender(),
+            )
             .await;
         // Who edits the fields, right away.
         for scope in Scope::ALL {
@@ -72,16 +79,62 @@ impl Connection {
         Ok(())
     }
 
-    /// `sub` on a room already joined: re-reads the grant (after `regrant`, or to pick
-    /// up new flags). Without a grant any more, the connection leaves the room.
+    /// Re-reads `rt:s:{hash}` so group membership, `anon_view`, and `anon` changes made by
+    /// GLPI take effect without requiring a disconnect; returns `End::Bye(Revoked)` if gone.
+    async fn refresh_session(&mut self) -> Result<bool, End> {
+        match self.app.store.session(&self.hash).await {
+            Ok(Some(fresh)) => {
+                if fresh.uid != self.session.uid {
+                    return Err(End::Bye(ByeReason::Revoked));
+                }
+                let anon_changed = fresh.anon != self.session.anon
+                    || fresh.name != self.session.name
+                    || fresh.avatar != self.session.avatar;
+                self.out.set_anon_view(fresh.anon_view);
+                self.session = fresh;
+                if anon_changed {
+                    let updates: Vec<(Room, u64, Option<String>, u8)> = self
+                        .rooms
+                        .iter()
+                        .map(|(r, j)| {
+                            let mask = if j.stale_until.is_some() {
+                                0
+                            } else {
+                                drafts::allowed_kinds_mask(&j.grant)
+                            };
+                            (r.clone(), j.since, j.composing.clone(), mask)
+                        })
+                        .collect();
+                    for (r, since, composing, mask) in updates {
+                        let entry = self.entry(since, composing, Some(mask));
+                        self.app.presence.update(&r, self.reg.id, entry).await;
+                    }
+                }
+                Ok(true)
+            }
+            Ok(None) => Err(End::Bye(ByeReason::Revoked)),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// `sub` on a room already joined: re-reads the session and grant (after `regrant`, or
+    /// to pick up new flags). Without a grant any more, the connection leaves the room.
     async fn resubscribe(&mut self, r: Room, room: String, id: Option<u32>) -> Flow {
+        let _ = self.refresh_session().await?;
         match self.read_grant(&r).await {
             Ok(Some(g)) => {
+                let mut presence_update = None;
                 if let Some(j) = self.rooms.get_mut(&r) {
                     j.grant = g.clone();
                     j.stale_until = None;
+                    presence_update = Some((j.since, j.composing.clone()));
                 }
-                self.app.hub.update_grant(&r, self.reg.id, g);
+                self.app.hub.update_grant(&r, self.reg.id, g.clone());
+                self.app.drafts.refresh_grant(&r, self.reg.id, &g);
+                if let Some((since, composing)) = presence_update {
+                    let entry = self.entry(since, composing, Some(drafts::allowed_kinds_mask(&g)));
+                    self.app.presence.update(&r, self.reg.id, entry).await;
+                }
                 self.out.send(&ServerMsg::Subscribed { room }, id)
             }
             Ok(None) => {
@@ -156,8 +209,12 @@ impl Connection {
         let mut list: Vec<String> = self.watched.iter().map(Room::to_string).collect();
         list.sort();
         self.out.send(&ServerMsg::Watching { rooms: list }, id)?;
+        // Register hub watchers before awaiting presence.watch so no regrant arriving during
+        // the presence loop can slip past without revalidating the newly added rooms.
+        for r in &added {
+            self.app.hub.watch(r, self.reg.id, self.ev_tx.clone());
+        }
         for r in added {
-            self.app.hub.watch(&r, self.reg.id, self.ev_tx.clone());
             self.app
                 .presence
                 .watch(&r, self.reg.id, self.out.sender())
@@ -175,22 +232,50 @@ impl Connection {
     /// a draft's writer, or a resync.
     pub(super) async fn deliver(&mut self, d: Delivery) -> Flow {
         match d {
-            Delivery::Room(room, batch) => self.deliver_batch(&room, &batch),
+            Delivery::Room(room, batch) => self.deliver_batch(&room, &batch).await,
             Delivery::Text(text) => self.out.text(text),
-            Delivery::DraftInfo(room, text, kind) => {
-                // Only to members who could follow it.
-                let ok = self.rooms.get(&room).is_some_and(|j| kind.allows(&j.grant));
+            Delivery::DraftFrame(room, text, kind) => {
+                // Only to members with a live, non-stale grant allowing that draft kind.
+                let ok = self
+                    .rooms
+                    .get(&room)
+                    .is_some_and(|j| j.stale_until.is_none() && kind.allows(&j.grant));
                 if ok {
                     self.out.text((*text).clone())
                 } else {
                     Ok(())
                 }
             }
+            Delivery::WatchChanged(room, text) => {
+                if self.watched.contains(&room) {
+                    self.out.text((*text).clone())
+                } else {
+                    Ok(())
+                }
+            }
             Delivery::Resync => self.resync().await,
+            Delivery::WatchRegrant(room, sessions) => {
+                if self.watched.contains(&room)
+                    && (sessions.is_empty() || sessions.contains(&self.hash))
+                {
+                    let still_readable = matches!(
+                        self.app
+                            .store
+                            .readable(&self.hash, std::slice::from_ref(&room))
+                            .await,
+                        Ok(v) if v.first().copied().unwrap_or(false)
+                    );
+                    if !still_readable {
+                        self.watched.remove(&room);
+                        self.unwatch(&room);
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
-    fn deliver_batch(&mut self, room: &Room, batch: &Batch) -> Flow {
+    async fn deliver_batch(&mut self, room: &Room, batch: &Batch) -> Flow {
         let Some(j) = self.rooms.get(room) else {
             return Ok(()); // left meanwhile
         };
@@ -199,7 +284,7 @@ impl Connection {
         }
         // A regrant for other sessions (their user's rights changed) does not concern us.
         if batch.regrant && (batch.sessions.is_empty() || batch.sessions.contains(&self.hash)) {
-            return self.regrant(room);
+            return self.regrant(room).await;
         }
         for msg in events::frames_for(
             room,
@@ -213,14 +298,20 @@ impl Connection {
         Ok(())
     }
 
-    /// No more events for `room` until GLPI rewrote our grant and the browser subscribes
-    /// again (or the deadline passes, see `expire_stale`).
-    fn regrant(&mut self, room: &Room) -> Flow {
+    /// No more events, drafts or handoffs for `room` until GLPI rewrote our grant and the
+    /// browser subscribes again (or the deadline passes, see `expire_stale`).
+    async fn regrant(&mut self, room: &Room) -> Flow {
         let timeout = Duration::from_secs(self.app.cfg.events.regrant_timeout_secs);
         let Some(j) = self.rooms.get_mut(room) else {
             return Ok(());
         };
         j.stale_until = Some(Instant::now() + timeout);
+        let since = j.since;
+        let composing = j.composing.clone();
+        self.app.drafts.unwatch_all(room, self.reg.id);
+        self.app.hub.clear_room_grant(room, self.reg.id);
+        let entry = self.entry(since, composing, Some(0));
+        self.app.presence.update(room, self.reg.id, entry).await;
         self.out.send(
             &ServerMsg::Regrant {
                 room: room.to_string(),
@@ -230,14 +321,12 @@ impl Connection {
     }
 
     /// Messages from GLPI may have been lost (Valkey pub/sub, see `events::Hub::resync`):
-    /// the browser re-reads what it shows, and our grants are read again, so that a
-    /// regrant published meanwhile is not missed (GLPI deleted the grant).
+    /// the browser re-reads what it shows, and our session and grants are read again, so that
+    /// a regrant or session update published meanwhile is not missed.
     async fn resync(&mut self) -> Flow {
+        let refreshed = self.refresh_session().await?;
         self.out.send(&ServerMsg::Resync {}, None)?;
-        // Valkey lost the session with its grants (a restart without persistence): the
-        // revocation closes the connection (4001) and GLPI issues a new token. A regrant
-        // with the old one would only get the room refused.
-        if !matches!(self.app.store.session(&self.hash).await, Ok(Some(_))) {
+        if !refreshed {
             return Ok(());
         }
         let rooms: Vec<Room> = self
@@ -249,14 +338,33 @@ impl Connection {
         for room in rooms {
             match self.read_grant(&room).await {
                 Ok(Some(g)) => {
+                    let mut presence_update = None;
                     if let Some(j) = self.rooms.get_mut(&room) {
                         j.grant = g.clone();
+                        presence_update = Some((j.since, j.composing.clone()));
                     }
-                    self.app.hub.update_grant(&room, self.reg.id, g);
+                    self.app.hub.update_grant(&room, self.reg.id, g.clone());
+                    self.app.drafts.refresh_grant(&room, self.reg.id, &g);
+                    if let Some((since, composing)) = presence_update {
+                        let entry =
+                            self.entry(since, composing, Some(drafts::allowed_kinds_mask(&g)));
+                        self.app.presence.update(&room, self.reg.id, entry).await;
+                    }
                 }
-                Ok(None) => self.regrant(&room)?,
+                Ok(None) => self.regrant(&room).await?,
                 // Valkey unavailable: the grant is kept; the next resync reads it again.
                 Err(_) => {}
+            }
+        }
+        if !self.watched.is_empty() {
+            let watched: Vec<Room> = self.watched.iter().cloned().collect();
+            if let Ok(readable) = self.app.store.readable(&self.hash, &watched).await {
+                for (r, ok) in watched.into_iter().zip(readable) {
+                    if !ok {
+                        self.watched.remove(&r);
+                        self.unwatch(&r);
+                    }
+                }
             }
         }
         Ok(())

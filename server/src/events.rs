@@ -211,11 +211,15 @@ pub enum Delivery {
     Room(Room, Arc<Batch>),
     /// Encoded `notification` frame, already targeted.
     Text(String),
-    /// Encoded `draft_info` (who writes, no content): the connection checks it may join
-    /// that kind of draft.
-    DraftInfo(Room, Arc<String>, Kind),
+    /// Encoded draft frame (`draft`, `draft_info`, `draft_request`): the connection checks in
+    /// FIFO order that it still holds a live, non-stale grant allowing `Kind`.
+    DraftFrame(Room, Arc<String>, Kind),
+    /// Encoded `changed` frame for a watched list room: gated on `self.watched.contains(&room)`.
+    WatchChanged(Room, Arc<String>),
     /// Messages from GLPI may have been lost: tell the browser, re-read the grants.
     Resync,
+    /// Rights on a watched room may have changed (`regrant`): revalidate `read` grant and evict if lost.
+    WatchRegrant(Room, Arc<Vec<String>>),
 }
 
 struct UserConn {
@@ -324,6 +328,21 @@ impl Hub {
             .insert((room.clone(), conn), grant);
     }
 
+    /// Clears a room member's cached grant while a `regrant` is pending (blocks draft handoffs).
+    pub fn clear_room_grant(&self, room: &Room, conn: Uuid) {
+        self.grants
+            .lock()
+            .expect("hub poisoned")
+            .remove(&(room.clone(), conn));
+    }
+
+    pub fn has_room_member(&self, room: &Room, conn: Uuid) -> bool {
+        self.rooms
+            .lock()
+            .get(room)
+            .is_some_and(|m| m.contains_key(&conn))
+    }
+
     pub fn leave(&self, room: &Room, conn: Uuid) {
         self.rooms.remove(room, conn);
         self.grants
@@ -386,7 +405,7 @@ impl Hub {
     pub fn broadcast_info(&self, room: &Room, msg: &ServerMsg, kind: Kind) {
         let text = Arc::new(protocol::encode(msg, None));
         for (id, tx) in self.rooms.targets(room) {
-            let d = Delivery::DraftInfo(room.clone(), Arc::clone(&text), kind);
+            let d = Delivery::DraftFrame(room.clone(), Arc::clone(&text), kind);
             self.deliver(id, &tx, d);
         }
     }
@@ -422,21 +441,40 @@ impl Hub {
     /// (not for followups, tasks or approvals, whose visibility needs more than `read`),
     /// and not on a regrant (rights on the item may be gone).
     fn tell_watchers(&self, room: &Room, batch: &Batch) {
-        if batch.regrant || batch.events.iter().all(|e| e.vis.right.is_some()) {
+        if batch.regrant {
+            let watchers = self.watchers.targets(room);
+            if watchers.is_empty() {
+                return;
+            }
+            let sessions = Arc::new(batch.sessions.clone());
+            for (id, tx) in watchers {
+                self.deliver(
+                    id,
+                    &tx,
+                    Delivery::WatchRegrant(room.clone(), Arc::clone(&sessions)),
+                );
+            }
+            return;
+        }
+        if batch.events.iter().all(|e| e.vis.right.is_some()) {
             return;
         }
         let watchers = self.watchers.targets(room);
         if watchers.is_empty() {
             return;
         }
-        let text = protocol::encode(
+        let text = Arc::new(protocol::encode(
             &ServerMsg::Changed {
                 room: room.to_string(),
             },
             None,
-        );
+        ));
         for (id, tx) in watchers {
-            self.deliver(id, &tx, Delivery::Text(text.clone()));
+            self.deliver(
+                id,
+                &tx,
+                Delivery::WatchChanged(room.clone(), Arc::clone(&text)),
+            );
         }
     }
 

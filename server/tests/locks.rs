@@ -399,3 +399,32 @@ async fn fields_held_for_a_solution_or_a_pending_answer() {
     assert_eq!(r["code"], "bad_request");
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn unlock_requires_room_subscription_and_does_not_disclose_holder() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 70, "Alice").await;
+    let outsider = session(&vk, 71, "Outsider").await;
+    grant(&vk, &alice, "Ticket:99", EDIT).await;
+    let (mut a, _) = editor(addr, &alice, "Ticket:99").await;
+    lock(&mut a, "Ticket:99", false).await;
+
+    // Outsider has no grant and is not subscribed to Ticket:99.
+    let mut o = connect(addr, Some(ORIGIN), Some(&outsider)).await.unwrap();
+    recv(&mut o).await;
+    send(
+        &mut o,
+        json!({"v":1,"id":55,"t":"unlock","room":"Ticket:99","scope":"fields"}),
+    )
+    .await;
+    let r = recv_matching(&mut o, Duration::from_secs(3), |m| m["id"] == 55)
+        .await
+        .unwrap();
+    assert_eq!(
+        r["t"], "error",
+        "outsider must not receive lock holder: {r}"
+    );
+    assert_eq!(r["code"], "forbidden");
+    srv.stop().await.unwrap();
+}

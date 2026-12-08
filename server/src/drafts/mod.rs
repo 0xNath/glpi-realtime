@@ -139,6 +139,29 @@ impl Kind {
     pub fn allows(self, grant: &Grant) -> bool {
         grant.has(self.right()) && self.private_right().is_none_or(|r| grant.has(r))
     }
+
+    pub fn bit(self) -> u8 {
+        match self {
+            Kind::Followup => 1 << 0,
+            Kind::Task => 1 << 1,
+            Kind::Solution => 1 << 2,
+        }
+    }
+
+    pub fn in_mask(self, mask: u8) -> bool {
+        (mask & self.bit()) != 0
+    }
+}
+
+/// Bitmask of draft kinds permitted by `grant` (stored in Valkey presence for cross-instance handoff checks).
+pub fn allowed_kinds_mask(grant: &Grant) -> u8 {
+    let mut mask = 0u8;
+    for k in Kind::ALL {
+        if k.allows(grant) {
+            mask |= k.bit();
+        }
+    }
+    mask
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -572,7 +595,7 @@ impl Drafts {
         if d.writer.conn == by.conn {
             return Ok(());
         }
-        let msg = protocol::encode(
+        let msg = Arc::new(protocol::encode(
             &ServerMsg::DraftRequest {
                 room: room.to_string(),
                 kind,
@@ -580,10 +603,14 @@ impl Drafts {
                 by: by.clone(),
             },
             None,
-        );
-        let delivered = Uuid::parse_str(&d.writer.conn)
-            .ok()
-            .is_some_and(|u| self.hub.send_to_room_conn(room, u, Delivery::Text(msg)));
+        ));
+        let delivered = Uuid::parse_str(&d.writer.conn).ok().is_some_and(|u| {
+            self.hub.send_to_room_conn(
+                room,
+                u,
+                Delivery::DraftFrame(room.clone(), Arc::clone(&msg), kind),
+            )
+        });
         if !delivered {
             self.publish(&BusMsg::Request {
                 room: room.to_string(),
@@ -634,10 +661,14 @@ impl Drafts {
                 if target_conn == caller_conn {
                     return Ok(());
                 }
-                if let Some(target_grant) = self.hub.room_member_grant(room, target_uuid)
-                    && !kind.allows(&target_grant)
-                {
-                    return Err(DraftError::Forbidden);
+                let local_member = self.hub.has_room_member(room, target_uuid);
+                if local_member {
+                    let Some(target_grant) = self.hub.room_member_grant(room, target_uuid) else {
+                        return Err(DraftError::Forbidden);
+                    };
+                    if !kind.allows(&target_grant) {
+                        return Err(DraftError::Forbidden);
+                    }
                 }
                 let entries = self
                     .store
@@ -648,6 +679,18 @@ impl Drafts {
                     .get(target_conn)
                     .and_then(|raw| serde_json::from_str(raw).ok())
                     .ok_or(DraftError::InvalidTarget)?;
+                if !local_member && !entry.draft_kinds.is_some_and(|m| kind.in_mask(m)) {
+                    return Err(DraftError::Forbidden);
+                }
+                // Re-verify local target grant after `presence_list().await` in case a regrant arrived.
+                if local_member
+                    && !self
+                        .hub
+                        .room_member_grant(room, target_uuid)
+                        .is_some_and(|g| kind.allows(&g))
+                {
+                    return Err(DraftError::Forbidden);
+                }
                 d.writer = Holder {
                     conn: target_conn.to_string(),
                     id: entry.uid,
@@ -664,10 +707,12 @@ impl Drafts {
                     .await?;
                 metrics::counter!("rt_drafts_total", "op" => "handoff").increment(1);
                 self.unwatch(room, kind, draft_id, target_uuid);
-                let msg = draft_msg(room, kind, draft_id, Some(&stored));
-                let delivered = self
-                    .hub
-                    .send_to_room_conn(room, target_uuid, Delivery::Text(msg));
+                let msg = Arc::new(draft_msg(room, kind, draft_id, Some(&stored)));
+                let delivered = self.hub.send_to_room_conn(
+                    room,
+                    target_uuid,
+                    Delivery::DraftFrame(room.clone(), msg, kind),
+                );
                 if !delivered {
                     self.publish(&BusMsg::DeliverDraft {
                         room: room.to_string(),
@@ -735,6 +780,26 @@ impl Drafts {
         });
     }
 
+    /// Updates the cached `Grant` of all local draft watchers for `(room, conn)` and prunes
+    /// any watcher whose downgraded grant no longer permits following that draft kind.
+    pub fn refresh_grant(&self, room: &Room, conn: Uuid, grant: &Grant) {
+        let mut w = self.watchers.lock().expect("drafts poisoned");
+        w.retain(|(r, kind, _), m| {
+            if r == room {
+                if kind.allows(grant) {
+                    if let Some(watcher) = m.get_mut(&conn) {
+                        watcher.grant = grant.clone();
+                    }
+                } else {
+                    m.remove(&conn);
+                }
+                !m.is_empty()
+            } else {
+                true
+            }
+        });
+    }
+
     async fn publish(&self, msg: &BusMsg) {
         let text = serde_json::to_string(msg).expect("serializes");
         if let Err(e) = self.store.publish(&self.channel(), text).await {
@@ -771,10 +836,14 @@ impl Drafts {
                     .collect()
             })
             .unwrap_or_default();
-        let content = draft_msg(room, kind, draft_id, draft.as_ref());
+        let content = Arc::new(draft_msg(room, kind, draft_id, draft.as_ref()));
         for (tx, ok) in watchers {
             if ok {
-                let _ = tx.try_send(Delivery::Text(content.clone()));
+                let _ = tx.try_send(Delivery::DraftFrame(
+                    room.clone(),
+                    Arc::clone(&content),
+                    kind,
+                ));
             }
         }
         let away = match &draft {
@@ -895,7 +964,7 @@ impl Drafts {
                             if !valid_draft_id(&draft_id) {
                                 continue;
                             }
-                            let frame = protocol::encode(
+                            let frame = Arc::new(protocol::encode(
                                 &ServerMsg::DraftRequest {
                                     room: room.to_string(),
                                     kind,
@@ -903,8 +972,12 @@ impl Drafts {
                                     by,
                                 },
                                 None,
+                            ));
+                            self.hub.send_to_room_conn(
+                                &room,
+                                target_uuid,
+                                Delivery::DraftFrame(room.clone(), frame, kind),
                             );
-                            self.hub.send_to_room_conn(&room, target_uuid, Delivery::Text(frame));
                         }
                         BusMsg::DeliverDraft { room, kind, draft_id, to_conn, from } => {
                             if from == self.instance {
@@ -920,8 +993,12 @@ impl Drafts {
                                 && let Ok(Some(d)) = self.get(&room, kind, &draft_id).await
                             {
                                 self.unwatch(&room, kind, &draft_id, target_uuid);
-                                let frame = draft_msg(&room, kind, &draft_id, Some(&d));
-                                self.hub.send_to_room_conn(&room, target_uuid, Delivery::Text(frame));
+                                let frame = Arc::new(draft_msg(&room, kind, &draft_id, Some(&d)));
+                                self.hub.send_to_room_conn(
+                                    &room,
+                                    target_uuid,
+                                    Delivery::DraftFrame(room.clone(), frame, kind),
+                                );
                             }
                         }
                     }

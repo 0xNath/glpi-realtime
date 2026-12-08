@@ -57,6 +57,9 @@ impl Connection {
         let Some(r) = self.parse_room(room) else {
             return self.error(ErrorCode::BadRequest, "unknown room", id);
         };
+        if !self.rooms.get(&r).is_some_and(|j| j.stale_until.is_none()) {
+            return self.not_subscribed(id);
+        }
         self.app.locks.release(&r, scope, &self.conn).await;
         self.send_lock_state(&r, scope, id).await
     }
@@ -90,7 +93,12 @@ impl Connection {
         if j.composing != kind {
             j.composing.clone_from(&kind);
             let since = j.since;
-            let entry = self.entry(since, kind);
+            let mask = if j.stale_until.is_some() {
+                0
+            } else {
+                drafts::allowed_kinds_mask(&j.grant)
+            };
+            let entry = self.entry(since, kind, Some(mask));
             self.app.presence.update(&r, self.reg.id, entry).await;
         }
         Ok(())

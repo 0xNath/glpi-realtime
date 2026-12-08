@@ -3,6 +3,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use fred::prelude::*;
 use serde_json::{Value, json};
 
 macro_rules! valkey_or_skip {
@@ -954,6 +955,93 @@ async fn draft_patch_applies_incrementally_and_rejects_stale_rev() {
         .unwrap();
     assert_eq!(locked["t"], "error");
     assert_eq!(locked["code"], "locked");
+
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn regrant_and_downgrade_stop_private_draft_leak() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 97, "Alice").await;
+    let bob = session(&vk, 98, "Bob").await;
+    grant(&vk, &alice, "Ticket:5", TECH).await;
+    grant(&vk, &bob, "Ticket:5", TECH).await;
+    let mut a = member(addr, &alice, "Ticket:5").await;
+    let mut b = member(addr, &bob, "Ticket:5").await;
+
+    // Alice writes a draft and Bob starts watching it.
+    send(
+        &mut a,
+        json!({"v":1,"id":1,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"sec1","html":"<p>initial</p>","private":true}),
+    )
+    .await;
+    next_t(&mut a, "draft_info").await.unwrap();
+    next_t(&mut b, "draft_info").await.unwrap();
+    send(
+        &mut b,
+        json!({"v":1,"id":2,"t":"draft_watch","room":"Ticket:5","kind":"followup","draft_id":"sec1","on":true}),
+    )
+    .await;
+    assert_eq!(
+        next_t(&mut b, "draft").await.unwrap()["draft"]["html"],
+        "<p>initial</p>"
+    );
+
+    // GLPI downgrades Bob's grant (removing see_private_followup) and emits a regrant for Bob.
+    let bob_hash = glpi_realtime::auth::token_hash(&bob);
+    let _: () = vk
+        .client
+        .del(format!("rt:g:{bob_hash}:Ticket:5"))
+        .await
+        .unwrap();
+    grant(&vk, &bob, "Ticket:5", REQUESTER).await;
+    let _: () = vk
+        .client
+        .publish(
+            "rt:ev",
+            json!({"room":"Ticket:5","regrant":true,"sessions":[bob_hash]}).to_string(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(next_t(&mut b, "regrant").await.unwrap()["room"], "Ticket:5");
+
+    // 1. During the regrant window, Alice edits the private draft: Bob must get NEITHER draft NOR draft_info.
+    send(
+        &mut a,
+        json!({"v":1,"id":3,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"sec1","html":"<p>secret during regrant</p>","private":true}),
+    )
+    .await;
+    next_t(&mut a, "draft_info").await.unwrap();
+    assert!(
+        recv_matching(&mut b, Duration::from_millis(400), |m| m["t"] == "draft"
+            || m["t"] == "draft_info")
+        .await
+        .is_none(),
+        "Bob must not receive private draft or draft_info while regrant is pending"
+    );
+
+    // 2. Bob resubscribes with downgraded grant (read+add_followup, no see_private_followup).
+    send(&mut b, json!({"v":1,"id":4,"t":"sub","room":"Ticket:5"})).await;
+    assert_eq!(
+        next_t(&mut b, "subscribed").await.unwrap()["room"],
+        "Ticket:5"
+    );
+
+    // Alice edits again: Bob's watcher must stay pruned and never receive private draft HTML.
+    send(
+        &mut a,
+        json!({"v":1,"id":5,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"sec1","html":"<p>secret after downgrade</p>","private":true}),
+    )
+    .await;
+    next_t(&mut a, "draft_info").await.unwrap();
+    assert!(
+        recv_matching(&mut b, Duration::from_millis(400), |m| m["t"] == "draft"
+            || m["t"] == "draft_info")
+        .await
+        .is_none(),
+        "downgraded Bob must never receive private draft updates"
+    );
 
     srv.stop().await.unwrap();
 }

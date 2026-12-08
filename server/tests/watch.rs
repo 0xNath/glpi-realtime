@@ -189,3 +189,48 @@ async fn a_list_is_told_its_items_changed_and_nothing_more() {
     assert_eq!(next_non_presence(&mut b).await, None, "unwatched: nothing");
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn regrant_evicts_watched_room_when_grant_is_deleted() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let bob = session(&vk, 21, "Bob").await;
+    grant(&vk, &bob, "Ticket:5", &[("read", "1")]).await;
+    let mut b = connect(addr, Some(ORIGIN), Some(&bob)).await.unwrap();
+    recv(&mut b).await;
+    send(
+        &mut b,
+        json!({"v":1,"id":1,"t":"watch","rooms":["Ticket:5"]}),
+    )
+    .await;
+    assert_eq!(recv(&mut b).await["rooms"], json!(["Ticket:5"]));
+
+    // GLPI revokes Bob's grant on Ticket:5 and publishes a regrant.
+    let _: () = vk
+        .client
+        .del(format!(
+            "rt:g:{}:Ticket:5",
+            glpi_realtime::auth::token_hash(&bob)
+        ))
+        .await
+        .unwrap();
+    let by = json!({"id":10,"name":"Alice"});
+    publish(
+        &vk,
+        json!({"room":"Ticket:5","by":by,"regrant":true,"events":[{"kind":"actor.delete"}]}),
+    )
+    .await;
+    // Allow WatchRegrant to run, then publish a subsequent readable item.update.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    publish(
+        &vk,
+        json!({"room":"Ticket:5","by":by,"events":[{"kind":"item.update","fields":["status"]}]}),
+    )
+    .await;
+    assert_eq!(
+        next_non_presence(&mut b).await,
+        None,
+        "revoked watched room must not receive subsequent changed frames"
+    );
+    srv.stop().await.unwrap();
+}
