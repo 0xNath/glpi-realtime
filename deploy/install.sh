@@ -18,6 +18,7 @@
 #   PHP=php                           PHP CLI command, e.g. PHP=php8.4, PHP=php-legacy, or
 #                                     PHP="env PHP_INI_SCAN_DIR=:/etc/webapps/glpi/php-cli php-legacy"
 #   GLPI_USER=<owner of $GLPI_DIR/files>   system user running GLPI's console
+#   GLPI_ADMIN=glpi                   GLPI super-admin account for plugin:install
 #   SERVICE=glpi-realtime             systemd unit restarted if it exists ("" to skip)
 #   SKIP_PLUGIN_UPGRADE=0             1: copy the plugin files only (run GLPI's
 #                                     plugin install/upgrade yourself)
@@ -40,6 +41,7 @@ GLPI_DIR="${GLPI_DIR:-/var/www/glpi}"
 PREFIX="${PREFIX:-/usr/local}"
 CONFIG="${CONFIG:-/etc/glpi-realtime/config.toml}"
 PHP="${PHP:-php}"
+GLPI_ADMIN="${GLPI_ADMIN:-glpi}"
 SERVICE="${SERVICE-glpi-realtime}"
 SKIP_PLUGIN_UPGRADE="${SKIP_PLUGIN_UPGRADE:-0}"
 # From a release archive (bin/glpi-realtime, no sources) or from the repository (built).
@@ -79,6 +81,11 @@ fi
 [[ "$SERVER" == 0 || -x "$BIN" ]] || die "missing $BIN: run 'cargo build --release' in server/ first"
 [[ -f "$ROOT/plugin/public/realtime.js" && -f "$ROOT/plugin/public/realtime-worker.js" && -f "$ROOT/plugin/public/realtime.css" ]] || die "missing client bundle: run 'npm run build' in client/ first"
 [[ -f "$GLPI_DIR/bin/console" ]] || die "no GLPI in $GLPI_DIR (set GLPI_DIR)"
+if [[ "$SKIP_PLUGIN_UPGRADE" != 1 ]]; then
+    # Resolve the GLPI system user before modifying any binary or plugin files.
+    GLPI_USER="${GLPI_USER:-$(stat -c %U "$GLPI_DIR/files" 2>/dev/null || true)}"
+    [[ -n "$GLPI_USER" && "$GLPI_USER" != root ]] || die "cannot tell which user runs GLPI: set GLPI_USER (or SKIP_PLUGIN_UPGRADE=1)"
+fi
 # From the repository: refuse stale builds (sources newer than what would be installed).
 if [[ "$SERVER" == 1 && -d "$ROOT/server/src" ]] && [[ -n "$(find "$ROOT/server/src" "$ROOT/server/Cargo.toml" "$ROOT/server/Cargo.lock" -newer "$BIN" -print -quit)" ]]; then
     die "$BIN is older than server/ sources: run 'cargo build --release' in server/ first"
@@ -114,18 +121,27 @@ fi
 
 # --- GLPI plugin --------------------------------------------------------------------------
 echo "==> GLPI plugin: $GLPI_DIR/plugins/realtime"
-NEW="$GLPI_DIR/plugins/realtime.new"
-rm -rf "$NEW"
-mkdir "$NEW"
-cp -r "$ROOT/plugin/setup.php" "$ROOT/plugin/hook.php" "$ROOT/plugin/src" "$ROOT/plugin/ajax" \
+NEW="$(mktemp -d "$GLPI_DIR/plugins/.realtime.new.XXXXXX")"
+OLD=""
+cleanup_staging() {
+    if [[ -n "${NEW:-}" && -d "$NEW" ]]; then rm -rf "$NEW"; fi
+}
+trap cleanup_staging EXIT
+cp -a --no-dereference "$ROOT/plugin/setup.php" "$ROOT/plugin/hook.php" "$ROOT/plugin/src" "$ROOT/plugin/ajax" \
     "$ROOT/plugin/front" "$ROOT/plugin/locales" "$ROOT/plugin/public" "$NEW/"
 # Read-only for the web server, like GLPI's own code.
 chown -R root:root "$NEW"
 find "$NEW" -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
-rm -rf "$GLPI_DIR/plugins/realtime.old"
-[[ -d "$GLPI_DIR/plugins/realtime" ]] && mv "$GLPI_DIR/plugins/realtime" "$GLPI_DIR/plugins/realtime.old"
-mv "$NEW" "$GLPI_DIR/plugins/realtime"
-rm -rf "$GLPI_DIR/plugins/realtime.old"
+if [[ -d "$GLPI_DIR/plugins/realtime" ]]; then
+    OLD="$(mktemp -d "$GLPI_DIR/plugins/.realtime.old.XXXXXX")"
+    mv -T "$GLPI_DIR/plugins/realtime" "$OLD"
+fi
+if ! mv -T "$NEW" "$GLPI_DIR/plugins/realtime"; then
+    if [[ -n "$OLD" && -d "$OLD" ]]; then mv -T "$OLD" "$GLPI_DIR/plugins/realtime" || true; fi
+    die "failed to install plugin into $GLPI_DIR/plugins/realtime"
+fi
+NEW=""
+if [[ -n "$OLD" && -d "$OLD" ]]; then rm -rf "$OLD"; fi
 
 # PHP's opcache may keep serving old plugin files for opcache.revalidate_freq seconds: the
 # upgrade (and its activation) must only happen once PHP sees the new files only.
@@ -139,14 +155,11 @@ elif [[ "$SKIP_PLUGIN_UPGRADE" != 1 && "${OPCACHE_WAIT:-65}" -gt 0 ]]; then
 fi
 
 if [[ "$SKIP_PLUGIN_UPGRADE" != 1 ]]; then
-    # GLPI's console must run as the user owning GLPI's writable files.
-    GLPI_USER="${GLPI_USER:-$(stat -c %U "$GLPI_DIR/files" 2>/dev/null || true)}"
-    [[ -n "$GLPI_USER" && "$GLPI_USER" != root ]] || die "cannot tell which user runs GLPI: set GLPI_USER (or SKIP_PLUGIN_UPGRADE=1)"
     echo "==> Plugin install/upgrade (as $GLPI_USER, with: $PHP)"
     # Creates or upgrades the plugin's tables and cron task (settings are kept), then
     # activates it: GLPI disables a plugin whose version changed until it is upgraded.
     # shellcheck disable=SC2086 # $PHP may hold "env VAR=... php"
-    runuser -u "$GLPI_USER" -- $PHP "$GLPI_DIR/bin/console" plugin:install --force --username=glpi realtime
+    runuser -u "$GLPI_USER" -- $PHP "$GLPI_DIR/bin/console" plugin:install --force --username="$GLPI_ADMIN" realtime
     # shellcheck disable=SC2086
     runuser -u "$GLPI_USER" -- $PHP "$GLPI_DIR/bin/console" plugin:activate realtime
 fi

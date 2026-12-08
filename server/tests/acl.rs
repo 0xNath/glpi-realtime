@@ -658,6 +658,53 @@ async fn revocation_sweep_works_under_the_example_acl() {
     srv.stop().await.unwrap();
 }
 
+#[tokio::test]
+async fn rt_server_acl_forbids_forging_sessions_grants_and_inbox_cache() {
+    let users = example_users();
+    let users: Vec<&str> = users.iter().map(String::as_str).collect();
+    let Some(vk) = valkey_with(&users, None).await else {
+        return eprintln!("valkey-server not found: test skipped");
+    };
+    let mut cfg =
+        fred::prelude::Config::from_url_unix(&format!("unix://{}", vk.socket.display())).unwrap();
+    cfg.database = Some(6);
+    cfg.username = Some("rt-server".into());
+    cfg.password = Some(PASSWORD.into());
+    let client = Builder::from_config(cfg).build().unwrap();
+    client.init().await.unwrap();
+
+    for (label, res) in [
+        (
+            "HSET rt:s:*",
+            client.hset::<i64, _, _>("rt:s:forged", ("uid", "1")).await,
+        ),
+        ("DEL rt:s:*", client.del::<i64, _>("rt:s:forged").await),
+        (
+            "HSET rt:g:*",
+            client
+                .hset::<i64, _, _>("rt:g:forged:Ticket:1", ("read", "1"))
+                .await,
+        ),
+        (
+            "HSET rt:ic:*",
+            client.hset::<i64, _, _>("rt:ic:1", ("ctx", "{}")).await,
+        ),
+        (
+            "GET rt:ic:*",
+            client.get::<Option<String>, _>("rt:ic:1").await.map(|_| 0),
+        ),
+    ] {
+        let err = res
+            .expect_err(&format!("rt-server must be denied {label}"))
+            .to_string();
+        assert!(
+            err.contains("NOPERM"),
+            "{label} returned unexpected error: {err}"
+        );
+    }
+    client.quit().await.unwrap();
+}
+
 /// Static guard: every `redis.call('CMD', ...)` inside Rust Lua scripts (`server/src/**/*.rs`)
 /// must be explicitly allowed in `user rt-server` of `deploy/examples/valkey.conf.example`.
 #[test]

@@ -90,11 +90,11 @@ msgstr ""
 #: front/config.php:146
 msgid ""
 "Advisory field lock while editing, plus server-side conflict protection."
-msgstr ""
+msgstr "Blocco consultivo dei campi durante la modifica, più protezione lato server contro i conflitti."
 
 #: front/config.php:176
 msgid "Allowed groups"
-msgstr ""
+msgstr "Gruppi autorizzati"
 
 #: src/HealthValkey.php:248
 msgid "Allowed origin"
@@ -102,7 +102,7 @@ msgstr "Origine consentita"
 
 #: front/config.php:142
 msgid "Avatars on items and active viewers on lists."
-msgstr ""
+msgstr "Avatar sugli elementi e utenti attivi nelle liste."
 
 #: src/Health.php:298
 msgid "Browser client"
@@ -203,15 +203,15 @@ msgstr "Nome del cookie: solo lettere, cifre, _ e -."
 
 #: front/config.php:245
 msgid "Copied"
-msgstr ""
+msgstr "Copiato"
 
 #: front/config.php:85 front/config.php:244
 msgid "Copy diagnostics"
-msgstr ""
+msgstr "Copia diagnostica"
 
 #: front/config.php:247
 msgid "Could not send test notification."
-msgstr ""
+msgstr "Impossibile inviare la notifica di prova."
 
 #: src/EntityTab.php:71
 #, php-format
@@ -223,7 +223,7 @@ msgid ""
 "Delete shared drafts untouched for this many minutes via the \"draftpurge\" "
 "automatic action (5 to 43200, default 1440 = 24 hours). Set to 0 to disable "
 "and rely only on the server's Valkey TTL."
-msgstr ""
+msgstr "Elimina le bozze condivise non modificate per questo numero di minuti tramite l'azione automatica «draftpurge» (da 5 a 43200, predefinito 1440 = 24 ore). Imposta 0 per disabilitare e affidarti solo al TTL Valkey del server."
 
 #: src/Console/CheckCommand.php:36
 msgid "Do not request GLPI's URL (web server checks)"
@@ -231,13 +231,13 @@ msgstr "Non interrogare l'URL di GLPI (controlli del server web)"
 
 #: front/config.php:216
 msgid "Draft expiration (minutes)"
-msgstr ""
+msgstr "Scadenza bozze (minuti)"
 
 #: src/SettingsForm.php:181
 msgid ""
 "Draft expiration (minutes): 0 to disable, or a number from 5 to 43200 (30 "
 "days)."
-msgstr ""
+msgstr "Scadenza bozze (minuti): 0 per disabilitare, oppure un numero da 5 a 43200 (30 giorni)."
 
 #: src/EntityTab.php:46
 msgid "Each user's choice (their preference)"
@@ -261,7 +261,7 @@ msgstr ""
 msgid ""
 "Enable or disable individual modules for all users. Changes take effect on "
 "the next page load."
-msgstr ""
+msgstr "Abilita o disabilita i singoli moduli per tutti gli utenti. Le modifiche hanno effetto al successivo caricamento della pagina."
 
 #: src/HealthValkey.php:301
 msgid ""
@@ -293,7 +293,7 @@ msgstr "Tutto ciò che serve al livello in tempo reale è disponibile."
 
 #: front/config.php:161
 msgid "Features"
-msgstr ""
+msgstr "Funzionalità"
 
 #: src/Health.php:340
 #, php-format
@@ -302,16 +302,16 @@ msgstr "I file vengono rivalidati ogni %d s."
 
 #: front/config.php:181
 msgid "Filter groups…"
-msgstr ""
+msgstr "Filtra gruppi…"
 
 #: front/config.php:127
 msgid "Filter item types…"
-msgstr ""
+msgstr "Filtra tipi di elemento…"
 
 #: front/config.php:154
 msgid ""
 "Follow and take over answer drafts in progress (requires Live timeline)."
-msgstr ""
+msgstr "Segui e prendi il controllo delle bozze di risposta in corso (richiede Cronologia in diretta)."
 
 #: src/HealthValkey.php:318
 msgid ""
@@ -409,7 +409,7 @@ msgstr ""
 msgid ""
 "In-app notification bell, inbox page, desktop alerts, and self-service "
 "toasts."
-msgstr ""
+msgstr "Campanella notifiche nell'app, pagina posta in arrivo, avvisi desktop e notifiche self-service."
 
 #: front/config.php:53 src/Console/CheckCommand.php:67
 msgid "Info"
@@ -489,12 +489,12 @@ msgstr ""
 
 #: front/config.php:149
 msgid "Live timeline and unread markers"
-msgstr ""
+msgstr "Cronologia in diretta e indicatori non letti"
 
 #: front/config.php:150
 msgid ""
 "Live updates, typing indicators, one-solution guard, and unread markers."
-msgstr ""
+msgstr "Aggiornamenti in tempo reale, indicatori di scrittura, protezione soluzione unica e indicatori non letti."
 
 #: src/Health.php:382
 msgid ""
@@ -510,7 +510,7 @@ msgstr ""
 #: src/Health.php:324
 #, php-format
 msgid "Missing browser client asset(s): %s."
-msgstr ""
+msgstr "File del client browser mancante/i: %s."
 
 #: src/Health.php:230
 #, php-format
@@ -541,7 +541,7 @@ msgstr ""
 
 #: front/config.php:179
 msgid "No GLPI groups found."
-msgstr ""
+msgstr "Nessun gruppo GLPI trovato."
 
 #: src/HealthProbe.php:78
 #, php-format
@@ -580,7 +580,7 @@ msgstr "Non impostata. Salvata cifrata da GLPI."
 
 #: front/config.php:157
 msgid "Notification bell and toasts"
-msgstr ""
+msgstr "Campanella notifiche e avvisi"
 
 #: src/Health.php:238
 msgid "Notification purge task"
@@ -609,7 +609,7 @@ msgid ""
 "addition to the profile right). Leave all unchecked to allow every user "
 "whose profile has the Realtime right. Useful for progressive rollouts and "
 "pilots."
-msgstr ""
+msgstr "Opzionale: limita il plugin ai membri dei gruppi GLPI selezionati (oltre al diritto del profilo). Lascia tutto deselezionato per consentire l'accesso a tutti gli utenti il cui profilo ha il diritto Realtime. Utile per rilasci graduali e gruppi pilota."
 
 #: src/Console/CheckCommand.php:35
 msgid "Output format: text or json"
@@ -638,7 +638,7 @@ msgstr "Tabelle del plugin"
 
 #: front/config.php:141
 msgid "Presence"
-msgstr ""
+msgstr "Presenza"
 
 #: src/ProfileTab.php:42
 msgid ""
@@ -653,7 +653,7 @@ msgstr ""
 
 #: src/DraftPurge.php:31
 msgid "Purge shared drafts older than the configured expiration"
-msgstr ""
+msgstr "Elimina le bozze condivise più vecchie della scadenza configurata"
 
 #: src/HealthProbe.php:103
 msgid "Rate-limited by the web server (HTTP 429): try again in a minute."
@@ -721,7 +721,7 @@ msgstr "Salva"
 
 #: front/config.php:86
 msgid "Send test notification"
-msgstr ""
+msgstr "Invia notifica di prova"
 
 #: src/Health.php:191
 msgid ""
@@ -783,7 +783,7 @@ msgstr "Impostazioni salvate. I controlli sottostanti le utilizzano."
 
 #: front/config.php:153 front/config.php:212
 msgid "Shared drafts"
-msgstr ""
+msgstr "Bozze condivise"
 
 #: src/EntityTab.php:62
 msgid "Shared reading of notifications"
@@ -799,7 +799,7 @@ msgstr "Condivisa: ciò che legge un tecnico risulta letto per gli altri"
 
 #: front/config.php:145
 msgid "Single editor and concurrency guard"
-msgstr ""
+msgstr "Editor singolo e protezione concorrenza"
 
 #: src/HealthValkey.php:182
 #, php-format
@@ -824,7 +824,7 @@ msgstr ""
 
 #: front/config.php:246
 msgid "Test notification sent."
-msgstr ""
+msgstr "Notifica di prova inviata."
 
 #: front/config.php:241
 #, php-format
@@ -986,7 +986,7 @@ msgstr "Percorso del socket unix o host[:porta]."
 #: src/SettingsForm.php:211
 #, php-format
 msgid "Unknown groups: %s."
-msgstr ""
+msgstr "Gruppi sconosciuti: %s."
 
 #: src/SettingsForm.php:125
 #, php-format
@@ -1032,7 +1032,7 @@ msgstr "Database Valkey: un numero da 0 a 15."
 
 #: ajax/test_notification.php:30
 msgid "Valkey is unreachable."
-msgstr ""
+msgstr "Valkey non è raggiungibile."
 
 #: front/config.php:199
 msgid "Valkey password"

@@ -36,7 +36,7 @@ jobs:
       # Valkey >= 9.0 (hash field TTLs): its binary, from the official image.
       - name: Valkey
         run: |
-          id=$(docker create valkey/valkey:9.0)
+          id=$(docker create valkey/valkey:9.1)
           sudo docker cp "$id":/usr/local/bin/valkey-server /usr/local/bin/valkey-server
           docker rm "$id"
           valkey-server --version
@@ -72,8 +72,10 @@ jobs:
       - name: Format
         run: cargo fmt --check
         working-directory: server
-      - name: Translations template up to date
-        run: python3 scripts/i18n.py --check
+      - name: Translations up to date
+        run: |
+          command -v msgfmt >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y gettext; }
+          python3 scripts/i18n.py --check
       - name: All suites (Rust, PHP plugin and PHPStan, client)
         run: scripts/test-all.sh
       - name: Bundle up to date
@@ -89,7 +91,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Valkey
         run: |
-          id=$(docker create valkey/valkey:9.0)
+          id=$(docker create valkey/valkey:9.1)
           sudo docker cp "$id":/usr/local/bin/valkey-server /usr/local/bin/valkey-server
           docker rm "$id"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
@@ -406,7 +408,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Valkey
         run: |
-          id=$(docker create valkey/valkey:9.0)
+          id=$(docker create valkey/valkey:9.1)
           sudo docker cp "$id":/usr/local/bin/valkey-server /usr/local/bin/valkey-server
           docker rm "$id"
           valkey-server --port 0 --unixsocket /tmp/valkey.sock --save "" --appendonly no --daemonize yes
@@ -430,7 +432,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Valkey
         run: |
-          id=$(docker create valkey/valkey:9.0)
+          id=$(docker create valkey/valkey:9.1)
           sudo docker cp "$id":/usr/local/bin/valkey-server /usr/local/bin/valkey-server
           docker rm "$id"
           valkey-server --port 0 --unixsocket /tmp/valkey.sock --save "" --appendonly no --daemonize yes
@@ -455,7 +457,7 @@ jobs:
           toolchain: nightly
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
-          tool: cargo-fuzz
+          tool: cargo-fuzz@0.13.2
       - name: Fuzz
         working-directory: server
         # The host's target: cargo-fuzz defaults to the one it was built for, and the
@@ -505,13 +507,17 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag matches plugin version
+        run: |
+          ver=$(sed -n "s/.*define('PLUGIN_REALTIME_VERSION', '\([^']*\)').*/\1/p" plugin/setup.php)
+          [ "$GITHUB_REF_NAME" = "v$ver" ] || { echo "::error::tag $GITHUB_REF_NAME does not match plugin version v$ver"; exit 1; }
       - id: arch
         run: echo "arch=$(uname -m)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
         with:
           toolchain: stable
           targets: ${{ steps.arch.outputs.arch }}-unknown-linux-musl
-      - run: sudo apt-get install -y musl-tools
+      - run: sudo apt-get update -qq && sudo apt-get install -y musl-tools
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -601,8 +607,15 @@ jobs:
           path: dist
           merge-multiple: true
       - if: inputs.release_tag != ''
-        run: gh release download "$TAG" -D dist -p 'glpi-realtime-*-linux-*.tar.gz'
+        run: |
+          version="${TAG#v}"
+          gh release download "$TAG" -D dist -p "glpi-realtime-$version-linux-x86_64.tar.gz" -p "glpi-realtime-$version-linux-aarch64.tar.gz" -p SHA256SUMS
+          (cd dist && sha256sum --check --ignore-missing SHA256SUMS)
+          gh attestation verify "dist/glpi-realtime-$version-linux-x86_64.tar.gz" --repo "$GITHUB_REPOSITORY"
+          gh attestation verify "dist/glpi-realtime-$version-linux-aarch64.tar.gz" --repo "$GITHUB_REPOSITORY"
       - id: build
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           version="${TAG#v}"
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/glpi-realtime"
@@ -611,10 +624,17 @@ jobs:
             tar -xzf "dist/glpi-realtime-$version-linux-${pair%%:*}.tar.gz" -O "glpi-realtime-$version/bin/glpi-realtime" > "deploy/container/bin/${pair#*:}/glpi-realtime"
             chmod +x "deploy/container/bin/${pair#*:}/glpi-realtime"
           done
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx create --use
+          tags=(-t "$image:$version")
+          if [ -z "$INPUT_RELEASE_TAG" ]; then
+            tags+=(-t "$image:latest")
+          else
+            latest=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+            [ "$latest" != "$TAG" ] || tags+=(-t "$image:latest")
+          fi
           docker buildx build --platform linux/amd64,linux/arm64 --push \
-            -t "$image:$version" -t "$image:latest" --metadata-file meta.json \
+            "${tags[@]}" --metadata-file meta.json \
             -f deploy/container/Containerfile deploy/container
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "digest=$(jq -r '."containerimage.digest"' meta.json)" >> "$GITHUB_OUTPUT"

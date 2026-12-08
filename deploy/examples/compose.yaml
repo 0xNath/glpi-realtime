@@ -32,6 +32,7 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
+    networks: [frontend]
     depends_on: [glpi, glpi-realtime]
     restart: unless-stopped
 
@@ -47,6 +48,7 @@ services:
       - glpi-data:/var/glpi
       # The plugin, from a release (not in /var/glpi/marketplace: GLPI must own that one).
       - ./plugins/realtime:/var/www/glpi/plugins/realtime:ro
+    networks: [frontend, valkey-net, db-net]
     depends_on: [db, valkey]
     restart: unless-stopped
 
@@ -59,6 +61,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    networks: [frontend, valkey-net]
     ulimits:
       nofile: 65536                  # 20 000 WebSockets and the Valkey connections
     healthcheck:
@@ -70,10 +73,10 @@ services:
       valkey: {condition: service_healthy}
     restart: unless-stopped
 
-  # Reachable by GLPI and glpi-realtime only (no published port): whoever can write to it
-  # can forge sessions. Keyspace notifications: logouts close WebSockets at once.
+  # Reachable by GLPI and glpi-realtime only (internal network, no published port): whoever
+  # can write to it can forge sessions. Keyspace notifications: logouts close WebSockets at once.
   valkey:
-    image: docker.io/valkey/valkey:9.0
+    image: docker.io/valkey/valkey:9.1
     command: ["valkey-server", "--notify-keyspace-events", "Kgx", "--save", "60", "1"]
     volumes: [valkey-data:/data]
     # As the image's valkey user from the start (its entrypoint would otherwise start as
@@ -82,6 +85,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    networks: [valkey-net]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 10s
@@ -96,7 +100,15 @@ services:
       MARIADB_USER: glpi
       MARIADB_PASSWORD: ${GLPI_DB_PASSWORD:?set GLPI_DB_PASSWORD}
     volumes: [db-data:/var/lib/mysql]
+    networks: [db-net]
     restart: unless-stopped
+
+networks:
+  frontend:
+  valkey-net:
+    internal: true
+  db-net:
+    internal: true
 
 volumes:
   caddy-data:

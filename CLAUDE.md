@@ -65,7 +65,7 @@ Every change is checked by running it; report the actual output.
 ```bash
 scripts/test-all.sh                       # Rust (clippy -D warnings, unit, integration), PHP plugin, client
 (cd client && npm run build)              # the bundle is committed: rebuild after client/src changes
-python3 scripts/i18n.py                   # after plugin message changes; French catalog must stay complete
+python3 scripts/i18n.py                   # after plugin message changes; all shipped .po catalogs must stay complete
 (cd client && npm run i18n-template)      # after client text changes
 scripts/check-examples.sh                 # after deploy/ changes: examples run through nginx, httpd, Caddy, Valkey, compose
 scripts/coverage.sh                       # what no unit/integration test exercises (also in the CI's summary)
@@ -130,8 +130,8 @@ The required e2e legs run in two shards each (`e2e (GLPI 12.0, 1/2)`, ...); the
 `server/` is unchanged.
 
 `.github/workflows/claude.yml`: Claude on GitHub (@claude from maintainers, triage of
-new issues with comment/label rights only, reviews of pull requests from this
-repository); off until the repository variable `CLAUDE_ENABLED=true` and the secret
+new issues with comment-only rights and no persisted checkout credentials, reviews of pull
+requests from this repository); off until the repository variable `CLAUDE_ENABLED=true` and the secret
 `ANTHROPIC_API_KEY` (or `CLAUDE_CODE_OAUTH_TOKEN`) exist, and the Claude GitHub app is
 installed.
 

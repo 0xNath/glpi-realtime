@@ -275,21 +275,44 @@ $agentSkills = $collectSkills("$root/.agents/skills");
 $claudeSkills = $collectSkills("$root/.claude/skills");
 $expect(count($agentSkills) >= 1 && $agentSkills === $claudeSkills, '.agents/skills/ and .claude/skills/ are identical (' . implode(', ', array_keys($agentSkills)) . ')');
 
-// --- French translation catalog has zero empty translations ------------------------------
-$poEntries = preg_split('/\R{2,}/', trim($po)) ?: [];
-$emptyFr = [];
-foreach (array_slice($poEntries, 1) as $entry) {
-    if (preg_match('/^msgstr ""$/m', $entry) && !preg_match('/^msgstr ""\R"/m', $entry)) {
-        if (preg_match('/^msgid "(.+)"$/m', $entry, $mm)) {
-            $emptyFr[] = $mm[1];
-        } elseif (preg_match('/^msgid ""\R"(.+)"$/m', $entry, $mm)) {
-            $emptyFr[] = $mm[1] . '…';
-        } else {
-            $emptyFr[] = '(multiline)';
+// --- Every shipped .po translation catalog has zero empty translations -------------------
+$poFiles = glob("$root/plugin/locales/*.po") ?: [];
+sort($poFiles);
+$expect(count($poFiles) >= 5, count($poFiles) . ' .po catalogs checked');
+foreach ($poFiles as $poFile) {
+    $poBase = basename($poFile);
+    $poText = (string) file_get_contents($poFile);
+    $poEntries = preg_split('/\R{2,}/', trim($poText)) ?: [];
+    $emptyPo = [];
+    foreach (array_slice($poEntries, 1) as $entry) {
+        if (preg_match('/^msgstr ""$/m', $entry) && !preg_match('/^msgstr ""\R"/m', $entry)) {
+            if (preg_match('/^msgid "(.+)"$/m', $entry, $mm)) {
+                $emptyPo[] = $mm[1];
+            } elseif (preg_match('/^msgid ""\R"(.+)"$/m', $entry, $mm)) {
+                $emptyPo[] = $mm[1] . '…';
+            } else {
+                $emptyPo[] = '(multiline)';
+            }
         }
     }
+    $expect($emptyPo === [], "plugin/locales/$poBase has no untranslated strings" . ($emptyPo === [] ? '' : ': ' . implode(', ', $emptyPo)));
 }
-$expect($emptyFr === [], 'plugin/locales/fr_FR.po has no untranslated strings' . ($emptyFr === [] ? '' : ': ' . implode(', ', $emptyFr)));
+
+// --- Workflow security invariants (.github/workflows/claude.yml) -------------------------
+$claudeYml = $read('.github/workflows/claude.yml');
+preg_match('/^  triage:\R(.*?)(?=^  [a-z]+:|\z)/ms', $claudeYml, $triageBlock);
+preg_match('/^  review:\R(.*?)(?=^  [a-z]+:|\z)/ms', $claudeYml, $reviewBlock);
+$expect(str_contains($triageBlock[1] ?? '', 'persist-credentials: false'), 'claude.yml triage sets persist-credentials: false');
+$expect(!str_contains($triageBlock[1] ?? '', 'gh issue edit'), 'claude.yml triage does not grant gh issue edit');
+$expect(str_contains($reviewBlock[1] ?? '', 'persist-credentials: false'), 'claude.yml review sets persist-credentials: false');
+
+// --- Version parity across setup.php, server/Cargo.toml and docs/install.md --------------
+preg_match("/define\\('PLUGIN_REALTIME_VERSION', '([^']+)'\\)/", $read('plugin/setup.php'), $vSetup);
+preg_match('/^version = "([^"]+)"/m', $read('server/Cargo.toml'), $vCargo);
+preg_match('/^VERSION=([0-9]+\.[0-9]+\.[0-9]+)/m', $install, $vInstall);
+$pluginVersion = $vSetup[1] ?? '';
+$expect($pluginVersion !== '' && $pluginVersion === ($vCargo[1] ?? ''), "server/Cargo.toml version matches setup.php ($pluginVersion)");
+$expect($pluginVersion !== '' && $pluginVersion === ($vInstall[1] ?? ''), "docs/install.md VERSION matches setup.php ($pluginVersion)");
 
 // --- Every plugin/tests/*_test.php is invoked by scripts/test-php.sh ---------------------
 $testPhpSh = $read('scripts/test-php.sh');

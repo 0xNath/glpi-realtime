@@ -28,9 +28,13 @@ export default defineConfig({
   use: {
     baseURL: process.env.GLPI_URL,
     headless: true,
-    // The disposable environment's certificate is self-signed.
+    // The disposable environment's certificate is self-signed; SharedWorker runs in a
+    // separate worker network context in Chromium that needs the CLI flag too.
     ignoreHTTPSErrors: process.env.E2E_INSECURE === "1",
-    launchOptions: chromium ? { executablePath: chromium } : {},
+    launchOptions: {
+      ...(chromium ? { executablePath: chromium } : {}),
+      ...(process.env.E2E_INSECURE === "1" ? { args: ["--ignore-certificate-errors"] } : {}),
+    },
     trace: "retain-on-failure",
   },
 });

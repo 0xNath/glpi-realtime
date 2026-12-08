@@ -58,7 +58,9 @@ projects), set up by a maintainer with two components on this repository:
 | Browser | JSON nested structure | `plugin/locales/client/*.json` | `plugin/locales/client-template.json` |
 
 with the "Compile MO files" add-on on the first one. Weblate opens pull requests; the CI
-checks that the template matches the sources (`scripts/i18n.py --check`).
+checks that the template matches the sources and every `.mo` matches its `.po`
+(`scripts/i18n.py --check`), and that client catalogs match `client-template.json`
+(`client/test/i18n.test.ts`).
 
 ## Claude Code
 

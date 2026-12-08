@@ -3,12 +3,12 @@
 
   scripts/i18n.py            extract __('...', 'realtime') into plugin/locales/realtime.pot,
                              update every plugin/locales/*.po (msgmerge), compile .mo (msgfmt)
-  scripts/i18n.py --check    fail if the .pot is not up to date (CI)
+  scripts/i18n.py --check    fail if the .pot or compiled .mo catalogs are out of date (CI)
 
 Needs python3 and GNU gettext (msgmerge, msgfmt). Only calls with the "realtime" domain are
 extracted: GLPI translates its own strings.
 """
-import pathlib, re, subprocess, sys
+import gettext, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugin"
@@ -40,7 +40,22 @@ def extract():
 pot = extract()
 target = LOCALES / "realtime.pot"
 if "--check" in sys.argv:
-    sys.exit(0 if target.exists() and target.read_text() == pot else "plugin/locales/realtime.pot is out of date: run scripts/i18n.py")
+    if not target.exists() or target.read_text() != pot:
+        sys.exit("plugin/locales/realtime.pot is out of date: run scripts/i18n.py")
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = pathlib.Path(tmp)
+        for po in sorted(LOCALES.glob("*.po")):
+            out_mo = tmp_dir / po.with_suffix(".mo").name
+            subprocess.run(["msgfmt", "--check", "-o", str(out_mo), str(po)], check=True)
+            committed_mo = po.with_suffix(".mo")
+            if not committed_mo.exists():
+                sys.exit(f"{committed_mo.relative_to(ROOT)} is missing: run scripts/i18n.py")
+            with out_mo.open("rb") as f_expected, committed_mo.open("rb") as f_actual:
+                expected_cat = gettext.GNUTranslations(f_expected)._catalog
+                actual_cat = gettext.GNUTranslations(f_actual)._catalog
+            if actual_cat != expected_cat:
+                sys.exit(f"{committed_mo.relative_to(ROOT)} is out of date: run scripts/i18n.py")
+    sys.exit(0)
 LOCALES.mkdir(exist_ok=True)
 target.write_text(pot)
 for po in sorted(LOCALES.glob("*.po")):
