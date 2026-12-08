@@ -344,4 +344,8 @@ check(
 );
 InboxBuffer::$writer = null;
 
+// Invalid UTF-8 bytes in author/fields must not throw JsonException and drop a batch.
+$badUtf8 = Events::messages('Ticket:5', ['id' => 7, 'name' => "Bad\xC3\x28Name"], ['regrant' => false, 'events' => [['kind' => 'item.update', 'fields' => ['status']]]]);
+check(count($badUtf8) === 1 && is_array(json_decode($badUtf8[0], true)), 'Events::messages substitutes invalid UTF-8 instead of throwing');
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

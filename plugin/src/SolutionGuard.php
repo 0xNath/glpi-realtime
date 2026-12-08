@@ -26,6 +26,7 @@ final class SolutionGuard
 
     /** @var array<string, true> locks held by this request */
     private static array $held = [];
+    private static bool $shutdownRegistered = false;
 
     /** @internal tests: (itemtype, id) => solutions that are not refused */
     public static ?\Closure $counter = null;
@@ -50,7 +51,10 @@ final class SolutionGuard
         try {
             if (self::mutex($name, true)) {
                 self::$held[$name] = true;
-                register_shutdown_function([self::class, 'releaseAll']);
+                if (!self::$shutdownRegistered) {
+                    self::$shutdownRegistered = true;
+                    register_shutdown_function([self::class, 'releaseAll']);
+                }
             }
             if (self::existing($type, $id) > 0) {
                 Session::addMessageAfterRedirect(
@@ -62,6 +66,8 @@ final class SolutionGuard
                 self::release($name);
             }
         } catch (\Throwable $e) {
+            // Release any lock we just acquired so MariaDB does not hold it for the rest of the request.
+            self::release($name);
             // Never block GLPI because of the guard itself.
             \Toolbox::logInFile('realtime', 'solution guard: ' . $e->getMessage() . "\n");
         }
@@ -126,7 +132,11 @@ final class SolutionGuard
         $sql = $take
             ? sprintf("SELECT GET_LOCK('%s', %d) AS l", $DB->escape($name), self::WAIT)
             : sprintf("SELECT RELEASE_LOCK('%s') AS l", $DB->escape($name));
-        $row = $DB->doQuery($sql)->fetch_assoc();
-        return (int) ($row['l'] ?? 0) === 1;
+        $res = $DB->doQuery($sql);
+        if (!$res instanceof \mysqli_result) {
+            return false;
+        }
+        $row = $res->fetch_assoc();
+        return is_array($row) && (int) ($row['l'] ?? 0) === 1;
     }
 }

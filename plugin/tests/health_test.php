@@ -446,4 +446,12 @@ try {
     @rmdir($tmpPub);
 }
 
+// --- Copy diagnostics redacts the authenticated user's name from the browser WS check ----
+$configSrc = (string) file_get_contents(dirname(__DIR__) . '/front/config.php');
+check(
+    str_contains($configSrc, 'fmt(t.wsOk, "[redacted]")')
+        && str_contains($configSrc, 'tr.getAttribute("data-diag-detail")'),
+    'Copy diagnostics uses redacted browser WS check detail instead of authenticated user name'
+);
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

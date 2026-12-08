@@ -56,6 +56,7 @@ final class Valkey
         if (self::$client !== null) {
             return self::$client;
         }
+        $r = null;
         try {
             $timeout = (float) Settings::get('valkey_timeout');
             $r = new Redis();
@@ -77,7 +78,7 @@ final class Valkey
             }
             return self::$client = $r;
         } catch (Throwable $e) {
-            self::fail($e);
+            self::fail($e, $r);
             return null;
         }
     }
@@ -109,10 +110,19 @@ final class Valkey
         return Settings::get('key_prefix') . $suffix;
     }
 
-    private static function fail(Throwable $e): void
+    private static function fail(Throwable $e, ?Redis $failed = null): void
     {
+        $client = self::$client ?? $failed;
         self::$down = true;
         self::$client = null;
+        // Close the persistent socket so a half-read / desynced buffer is never reused by the next request.
+        if ($client !== null) {
+            try {
+                $client->close();
+            } catch (Throwable) {
+                // ignore close errors during fail-open
+            }
+        }
         // Once a minute across requests when APCu works here; APCu can be loaded but off
         // (the CLI's default, apc.enable_cli=0: cron), where apcu_add() always fails.
         $throttled = function_exists('apcu_enabled') && apcu_enabled()

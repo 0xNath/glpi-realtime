@@ -253,8 +253,9 @@ echo Html::scriptBlock('(function () {
   const t = ' . json_encode($t, JSON_HEX_TAG) . ';
   const body = document.getElementById("glpi-rt-browser-checks");
   const rows = [];
-  const row = (status, label, detail, fix) => {
+  const row = (status, label, detail, fix, diagDetail) => {
     const tr = document.createElement("tr");
+    if (diagDetail !== undefined) tr.setAttribute("data-diag-detail", diagDetail);
     const [cls, text] = t[status];
     const td = (cls2) => { const el = document.createElement("td"); if (cls2) el.className = cls2; tr.append(el); return el; };
     const b = document.createElement("span"); b.className = "badge " + cls; b.textContent = text; td("text-nowrap").append(b);
@@ -280,9 +281,9 @@ echo Html::scriptBlock('(function () {
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(scheme + "//" + location.host + path);
     let done = false;
-    const finish = (status, detail, fix) => { if (done) return; done = true; row(status, t.ws, detail, fix); try { ws.close(1000); } catch (e) {} };
+    const finish = (status, detail, fix, diagDetail) => { if (done) return; done = true; row(status, t.ws, detail, fix, diagDetail); try { ws.close(1000); } catch (e) {} };
     ws.onmessage = (ev) => {
-      try { const m = JSON.parse(ev.data); if (m.t === "hello") finish("ok", fmt(t.wsOk, m.user && m.user.name)); } catch (e) {}
+      try { const m = JSON.parse(ev.data); if (m.t === "hello") finish("ok", fmt(t.wsOk, m.user && m.user.name), "", fmt(t.wsOk, "[redacted]")); } catch (e) {}
     };
     ws.onclose = (ev) => finish("error", fmt(t.wsFail, ev.code), t.wsFailFix);
     setTimeout(() => finish("error", t.wsTimeout, t.wsFailFix), 5000);
@@ -315,11 +316,12 @@ echo Html::scriptBlock('(function () {
         const tds = tr.querySelectorAll("td");
         if (tds.length < 3) return;
         const badge = tds[0].querySelector(".badge");
+        const diagDetail = tr.getAttribute("data-diag-detail");
         checks.push({
           id: tr.getAttribute("data-check") || null,
           status: (badge ? badge.textContent : tds[0].textContent || "").trim(),
           label: (tds[1].textContent || "").trim(),
-          detail: (tds[2].textContent || "").trim(),
+          detail: (diagDetail !== null ? diagDetail : tds[2].textContent || "").trim(),
         });
       });
       const diag = window.__glpiRealtimeDiagnostics && typeof window.__glpiRealtimeDiagnostics.snapshot === "function"

@@ -25,11 +25,23 @@ final class InboxAlerts
      */
     public static function slaAlerts(int $now): int
     {
-        $added = 0;
-        foreach (Inbox::dir()->dueTickets($now - DAY_TIMESTAMP, $now + self::SLA_HORIZON) as $id => $ttr) {
+        $due = Inbox::dir()->dueTickets($now - DAY_TIMESTAMP, $now + self::SLA_HORIZON);
+        if ($due === []) {
+            return 0;
+        }
+        $queries = [];
+        $meta = [];
+        foreach ($due as $id => $ttr) {
             $event = $ttr <= $now ? Inbox::TTR_LATE : Inbox::TTR_SOON;
             $detail = ['ttr' => $ttr];
-            $done = array_flip(Inbox::dir()->notified('Ticket', $id, $event, (string) json_encode($detail)));
+            $detailJson = InboxBuffer::encodeDetail($detail);
+            $queries[] = ['Ticket', $id, $event, $detailJson];
+            $meta[$id] = [$ttr, $event, $detail, "Ticket|$id|$event|$detailJson"];
+        }
+        $already = Inbox::dir()->notifiedBatch($queries);
+        $added = 0;
+        foreach ($meta as $id => [$ttr, $event, $detail, $nkey]) {
+            $done = array_flip($already[$nkey] ?? []);
             $actors = Inbox::dir()->actors('Ticket', $id);
             $assignUids = [];
             foreach ($actors as $uid => $a) {
@@ -58,10 +70,22 @@ final class InboxAlerts
      */
     public static function planningRecalls(int $now): int
     {
-        $added = 0;
-        foreach (Inbox::dir()->dueRecalls($now - DAY_TIMESTAMP, $now) as $r) {
+        $recalls = Inbox::dir()->dueRecalls($now - DAY_TIMESTAMP, $now);
+        if ($recalls === []) {
+            return 0;
+        }
+        $queries = [];
+        $items = [];
+        foreach ($recalls as $r) {
             $detail = ['when' => $r['when'], 'task' => $r['task']];
-            if (in_array($r['users_id'], Inbox::dir()->notified($r['itemtype'], $r['items_id'], Inbox::PLANNING_RECALL, (string) json_encode($detail)), true)) {
+            $detailJson = InboxBuffer::encodeDetail($detail);
+            $queries[] = [$r['itemtype'], $r['items_id'], Inbox::PLANNING_RECALL, $detailJson];
+            $items[] = [$r, $detail, "{$r['itemtype']}|{$r['items_id']}|" . Inbox::PLANNING_RECALL . "|$detailJson"];
+        }
+        $already = Inbox::dir()->notifiedBatch($queries);
+        $added = 0;
+        foreach ($items as [$r, $detail, $nkey]) {
+            if (in_array($r['users_id'], $already[$nkey] ?? [], true)) {
                 continue;
             }
             InboxBuffer::add($r['users_id'], $r['itemtype'], $r['items_id'], Inbox::PLANNING_RECALL, 'direct', $detail, [], system: true);
@@ -78,7 +102,8 @@ final class InboxAlerts
      */
     public static function validationReminders(int $now): int
     {
-        $added = 0;
+        $due = [];
+        $queries = [];
         foreach (Inbox::dir()->waitingValidations() as $v) {
             $interval = $v['interval'];
             $elapsed = $now - $v['submitted'];
@@ -87,7 +112,17 @@ final class InboxAlerts
                 continue;
             }
             $detail = ['validation' => $v['id'], 'n' => $n];
-            $done = array_flip(Inbox::dir()->notified($v['itemtype'], $v['items_id'], Inbox::VALIDATION_REMINDER, (string) json_encode($detail)));
+            $detailJson = InboxBuffer::encodeDetail($detail);
+            $queries[] = [$v['itemtype'], $v['items_id'], Inbox::VALIDATION_REMINDER, $detailJson];
+            $due[] = [$v, $detail, "{$v['itemtype']}|{$v['items_id']}|" . Inbox::VALIDATION_REMINDER . "|$detailJson"];
+        }
+        if ($due === []) {
+            return 0;
+        }
+        $already = Inbox::dir()->notifiedBatch($queries);
+        $added = 0;
+        foreach ($due as [$v, $detail, $nkey]) {
+            $done = array_flip($already[$nkey] ?? []);
             $group = $v['target_type'] === 'Group';
             foreach ($group ? Inbox::dir()->groupMembers($v['target_id']) : [$v['target_id']] as $uid) {
                 if ($uid > 0 && !isset($done[$uid])) {

@@ -50,18 +50,31 @@ final class SessionToken
         $ttl = Settings::sessionTtl();
 
         if (is_array($state) && ($state['uid'] ?? null) === $uid && isset($state['hash'])) {
-            // Slide the TTL; if the key vanished (Valkey restart, revocation), issue a new one.
-            $alive = Valkey::run(function (Redis $r) use ($state, $uid, $ttl) {
-                $ok = (bool) $r->expire(self::sessionKey($state['hash']), $ttl);
-                if ($ok) {
-                    $r->expire(Valkey::key('us:' . $uid), $ttl);
-                }
-                return $ok;
-            }, null);
             $facts = self::facts($uid);
-            if ($alive === true && ($state['facts'] ?? null) !== $facts) {
-                // New session, or GLPI changed the user's groups, interface or entity.
-                Valkey::run(fn(Redis $r) => $r->hMSet(self::sessionKey($state['hash']), $facts));
+            $factsChanged = ($state['facts'] ?? null) !== $facts;
+            // Slide the TTL in one pipeline when facts are unchanged; when facts changed, check
+            // session existence first so a revoked key is never resurrected by hMSet.
+            $alive = Valkey::run(function (Redis $r) use ($state, $uid, $ttl, $facts, $factsChanged) {
+                $key = self::sessionKey((string) $state['hash']);
+                $userKey = Valkey::key('us:' . $uid);
+                if (!$factsChanged) {
+                    $res = $r->multi(Redis::PIPELINE)
+                        ->expire($key, $ttl)
+                        ->expire($userKey, $ttl)
+                        ->exec();
+                    return is_array($res) ? (bool) ($res[0] ?? false) : null;
+                }
+                if (!(bool) $r->expire($key, $ttl)) {
+                    return false;
+                }
+                $res = $r->multi(Redis::PIPELINE)
+                    ->hMSet($key, $facts)
+                    ->expire($key, $ttl)
+                    ->expire($userKey, $ttl)
+                    ->exec();
+                return is_array($res) && ($res[0] ?? false) !== false ? true : null;
+            }, null);
+            if ($alive === true && $factsChanged) {
                 $_SESSION[self::SESSION_KEY]['facts'] = $facts;
             }
             if ($alive !== false) {
@@ -100,12 +113,12 @@ final class SessionToken
             if (!(bool) $r->expire($key, $ttl)) {
                 return false;
             }
-            $r->multi(Redis::PIPELINE)
+            $res = $r->multi(Redis::PIPELINE)
                 ->hMSet($key, $facts)
                 ->expire($key, $ttl)
                 ->expire(Valkey::key('us:' . $uid), $ttl)
                 ->exec();
-            return true;
+            return is_array($res) && ($res[0] ?? false) !== false;
         }, false);
         if ($ok) {
             $_SESSION[self::SESSION_KEY]['facts'] = $facts;
@@ -275,7 +288,19 @@ final class SessionToken
     {
         $state = $_SESSION[self::SESSION_KEY] ?? null;
         if (is_array($state) && isset($state['hash'])) {
-            Valkey::run(fn(Redis $r) => $r->del(self::sessionKey($state['hash'])));
+            $hash = (string) $state['hash'];
+            $uid = isset($state['uid']) && is_numeric($state['uid']) ? (int) $state['uid'] : 0;
+            Valkey::run(static function (Redis $r) use ($hash, $uid): void {
+                // Delete the session key first so keyspace revocation disconnects WebSockets
+                // immediately even if subsequent grant cleanup times out.
+                $pipe = $r->multi(Redis::PIPELINE);
+                $pipe->del(self::sessionKey($hash));
+                if ($uid > 0) {
+                    $pipe->sRem(Valkey::key('us:' . $uid), $hash);
+                }
+                $pipe->exec();
+                Grants::revokeSession($r, $hash);
+            });
         }
         unset($_SESSION[self::SESSION_KEY]);
     }

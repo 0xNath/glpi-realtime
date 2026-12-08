@@ -354,7 +354,11 @@ InboxCache::set(42, 'ctx-a', ['items' => [['id' => 1]]], InboxCache::$lastGen);
 $hit = InboxCache::get(42, 'ctx-a');
 check(is_array($hit) && ($hit['items'][0]['id'] ?? 0) === 1, 'InboxCache::set()/get() round-trip succeeds under rt-glpi ACL');
 InboxCache::invalidateUsers([42]);
-check(InboxCache::get(42, 'ctx-a') === null, 'InboxCache::invalidateUsers() succeeds under rt-glpi ACL');
+check(InboxCache::get(42, 'ctx-a') === null, 'InboxCache::invalidateUsers() (DEL + HSET _g + EXPIRE) succeeds under rt-glpi ACL');
+$staleGen = InboxCache::$lastGen;
+InboxCache::invalidateUsers([42]);
+InboxCache::set(42, 'ctx-a', ['items' => [['id' => 999]]], $staleGen);
+check(InboxCache::get(42, 'ctx-a') === null, 'InboxCache::set() with stale per-user generation is skipped under rt-glpi ACL');
 InboxCache::set(42, 'ctx-a', ['items' => [['id' => 2]]]);
 InboxCache::invalidateAll();
 check(InboxCache::get(42, 'ctx-a') === null, 'InboxCache::invalidateAll() (rt:ic:gen HSET) succeeds under rt-glpi ACL');
@@ -384,27 +388,40 @@ check(
     'DraftPurge deleted draft, room index, image index, indexed image, and orphan image under rt-glpi ACL'
 );
 
-// 2.9 RightsWatch (SMEMBERS rt:us:*, SMEMBERS rt:gs:*, DEL, SREM, PUBLISH rt:ev)
+// 2.9 RightsWatch (SMEMBERS rt:us:*, EXISTS, SREM, SMEMBERS rt:gs:*, DEL, PUBLISH rt:ev)
+$admin->sAdd(Valkey::key('us:42'), 'deadhash00000000000000000000000000000000000000000000000000000000');
 Grants::write($t1);
 RightsWatch::reset();
 RightsWatch::record(new Group_User(['users_id' => 42, 'groups_id' => 10]), 'add');
 $regrants = RightsWatch::flush($rtGlpi);
 check(isset($regrants['Ticket:101']), 'RightsWatch::flush() (group change) returns room regrants under rt-glpi ACL');
 check($admin->exists(Valkey::key("g:$hash:Ticket:101")) === 0, 'RightsWatch::flush() clears grants under rt-glpi ACL');
+check(
+    !$admin->sIsMember(Valkey::key('us:42'), 'deadhash00000000000000000000000000000000000000000000000000000000'),
+    'RightsWatch::flush() prunes dead session hash from rt:us:{uid} under rt-glpi ACL'
+);
 
+Grants::write($t1);
 RightsWatch::reset();
 RightsWatch::record(new User(['id' => 42, 'is_active' => 0], ['is_active']), 'update');
 RightsWatch::flush($rtGlpi);
-check($admin->exists(SessionToken::sessionKey((string) $hash)) === 0, 'RightsWatch::flush() (user deactivated) revokes session under rt-glpi ACL');
+check(
+    $admin->exists(SessionToken::sessionKey((string) $hash)) === 0
+        && $admin->exists(Valkey::key("g:$hash:Ticket:101")) === 0,
+    'RightsWatch::flush() (user deactivated) revokes session and grants under rt-glpi ACL'
+);
 
 // 2.10 SessionToken::revoke() + Grants::revokeSession() + RightsWatch::revokeExcludedByGroups()
 SessionToken::ensure(42);
 $hash2 = (string) SessionToken::currentHash();
 Grants::write($t1);
-$revokedRooms = Grants::revokeSession($rtGlpi, $hash2);
-check($revokedRooms === ['Ticket:101'], 'Grants::revokeSession() clears session grants under rt-glpi ACL');
 SessionToken::revoke();
-check($admin->exists(SessionToken::sessionKey($hash2)) === 0, 'SessionToken::revoke() deletes session under rt-glpi ACL');
+check(
+    $admin->exists(SessionToken::sessionKey($hash2)) === 0
+        && $admin->exists(Valkey::key("g:$hash2:Ticket:101")) === 0
+        && !$admin->sIsMember(Valkey::key('us:42'), $hash2),
+    'SessionToken::revoke() deletes session, grants and rt:us:{uid} entry under rt-glpi ACL'
+);
 
 SessionToken::ensure(42);
 $hash3 = (string) SessionToken::currentHash();

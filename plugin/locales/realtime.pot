@@ -48,7 +48,7 @@ msgstr ""
 msgid "/ws is answered by GLPI itself (HTTP 404): the web server does not forward it."
 msgstr ""
 
-#: src/SolutionGuard.php:57
+#: src/SolutionGuard.php:61
 msgid "A solution has already been proposed for this item. Refresh the page to see it."
 msgstr ""
 

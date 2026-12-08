@@ -65,7 +65,7 @@ msgstr ""
 "/ws wird von GLPI selbst beantwortet (HTTP 404): der Webserver leitet es "
 "nicht weiter."
 
-#: src/SolutionGuard.php:57
+#: src/SolutionGuard.php:61
 msgid ""
 "A solution has already been proposed for this item. Refresh the page to see "
 "it."

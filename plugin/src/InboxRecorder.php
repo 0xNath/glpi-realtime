@@ -400,14 +400,34 @@ final class InboxRecorder
 
     private static function onProjectTaskTeam(array $f, string $action): void
     {
+        $task = (int) ($f['projecttasks_id'] ?? 0);
+        $member = (int) ($f['items_id'] ?? 0);
+        $itemtype = (string) ($f['itemtype'] ?? '');
+        if ($task <= 0 || $member <= 0) {
+            return;
+        }
+        if ($action === 'purge') {
+            $members = match ($itemtype) {
+                'User'  => [$member],
+                'Group' => Inbox::dir()->groupMembers($member),
+                default => [],
+            };
+            if ($members === []) {
+                return;
+            }
+            $still = Inbox::dir()->projectTaskMembers($task);
+            $gone = array_values(array_filter($members, static fn(int $u): bool => $u > 0 && !isset($still[$u])));
+            if ($gone !== []) {
+                InboxBuffer::cleanup("ProjectTask:$task", $gone);
+            }
+            return;
+        }
         if ($action !== 'add') {
             return;
         }
-        $task = (int) ($f['projecttasks_id'] ?? 0);
-        $member = (int) ($f['items_id'] ?? 0);
-        if (($f['itemtype'] ?? '') === 'User') {
+        if ($itemtype === 'User') {
             InboxBuffer::add($member, 'ProjectTask', $task, Inbox::ASSIGNED, 'direct', [], $f);
-        } elseif (($f['itemtype'] ?? '') === 'Group') {
+        } elseif ($itemtype === 'Group') {
             foreach (Inbox::dir()->groupMembers($member) as $uid) {
                 InboxBuffer::add($uid, 'ProjectTask', $task, Inbox::ASSIGNED, 'group', [], $f);
             }

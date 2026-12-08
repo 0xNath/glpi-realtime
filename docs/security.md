@@ -53,13 +53,14 @@ already prevents the cookie from being sent from another site).
   status or requesters are returned, so entity, profile and actor changes apply at once.
   Per-user bell responses cached in Valkey (`rt:ic:{uid}`, 60 s TTL) are keyed by session
   context (interface, active profile, active entities, groups, language, `STEAL` right,
-  and query flags), stamped with a pre-query global generation token (`rt:ic:gen`), and
-  invalidated on item writes, entity transfers, read-state updates, `ajax/assign.php`,
-  preference changes and `RightsWatch`.
-  Ajax endpoints act on the session user's rows only; `ajax/inbox.php`'s `read_item`
-  action verifies `can(READ)` before propagating shared reading; "Assume" uses GLPI's
-  `canAssignToMe()`. CSRF: GLPI's own check on every POST (GLPI 11: its CSRF token,
-  sent as `X-Glpi-Csrf-Token`; GLPI 12: `Sec-Fetch-Site`/`Origin`).
+  and query flags), stamped with pre-query global (`rt:ic:gen`) and per-user (`_g`)
+  generation tokens, and invalidated on item writes, entity transfers, read-state updates,
+  shared-read propagation/mode changes, `ajax/assign.php`, preference changes and
+  `RightsWatch`.
+  Ajax endpoints act on the session user's rows only; `ajax/inbox.php`'s `read` and
+  `read_item` actions verify `can(READ)` on non-deleted items before propagating shared
+  reading; "Assume" uses GLPI's `canAssignToMe()`. CSRF: GLPI's own check on every POST
+  (GLPI 11: its CSRF token, sent as `X-Glpi-Csrf-Token`; GLPI 12: `Sec-Fetch-Site`/`Origin`).
 - Events are published by the plugin only; the server validates every batch (kinds, item
   types, field names, sizes) and drops malformed ones. Valkey itself is a trust boundary:
   whoever can write to it can forge sessions, grants and events. Keep it local, behind

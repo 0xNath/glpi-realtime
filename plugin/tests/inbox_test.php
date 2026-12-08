@@ -208,8 +208,13 @@ check($rows === [], 'project task: other changes are not announced');
 check($rows === [] && $cleanups === ['ProjectTask:3' => null], 'project task deleted: off every bell');
 [$rows] = request(fn() => Events::onAdd(new ProjectTaskTeam(['projecttasks_id' => 3, 'itemtype' => 'User', 'items_id' => 93])));
 check(summary($rows) === ['93:assigned:direct'], 'user added to a project task team');
-[$rows] = request(fn() => Events::onPurge(new ProjectTaskTeam(['projecttasks_id' => 3, 'itemtype' => 'User', 'items_id' => 93])));
-check($rows === [], 'removed from the team: nothing announced');
+[$rows, , $cleanups] = request(fn() => Events::onPurge(new ProjectTaskTeam(['projecttasks_id' => 3, 'itemtype' => 'User', 'items_id' => 93])));
+check($rows === [] && $cleanups === ['ProjectTask:3' => [93]], 'removed from the team: nothing announced, stale notifications cleaned up');
+$dir->groups[77] = [94, 95];
+$dir->teams[3] = [94 => 'direct'];
+[$rows, , $cleanups] = request(fn() => Events::onPurge(new ProjectTaskTeam(['projecttasks_id' => 3, 'itemtype' => 'Group', 'items_id' => 77])));
+check($rows === [] && $cleanups === ['ProjectTask:3' => [95]], 'group removed from project task team: cleans only members no longer on the task');
+$dir->teams[3] = [91 => 'direct', 92 => 'group', 7 => 'direct'];
 
 // --- Documents -----------------------------------------------------------------------------------------------
 $dir->privateViewers['document:0'] = [13];
@@ -513,5 +518,33 @@ InboxPreferences::get(20);
 check($manyCalls === 2, 'subsequent InboxPreferences::get hits request cache');
 InboxPreferences::$reader = null;
 InboxPreferences::reset();
+
+// Detail JSON uses JSON_UNESCAPED_UNICODE and stays <= 255 UTF-8 characters (VARCHAR(255) safe).
+$longReason = str_repeat('En attente de réponse client — ', 12);
+$dir->pendingReasons[99] = $longReason;
+[$rows] = request(fn() => Events::onAdd(new PendingReason_Item(['pendingreasons_id' => 99, 'itemtype' => 'Ticket', 'items_id' => 5])));
+$detailJson = (string) ($rows[0]['detail'] ?? '');
+$decodedDetail = json_decode($detailJson, true);
+check(
+    is_array($decodedDetail) && mb_strlen($detailJson, 'UTF-8') <= 255 && str_contains($detailJson, 'réponse'),
+    'InboxBuffer detail preserves UTF-8 unescaped and fits in VARCHAR(255) (' . mb_strlen($detailJson, 'UTF-8') . ' chars)'
+);
+$mergedLong = InboxMerge::merge(
+    ['event' => Inbox::PENDING_ADDED, 'channel' => 'direct', 'detail' => $detailJson, 'actor_users_id' => 11],
+    ['event' => Inbox::PENDING_ADDED, 'channel' => 'direct', 'detail' => (string) json_encode(['reason' => $longReason], JSON_UNESCAPED_UNICODE), 'actor_users_id' => 12]
+);
+$mergedDetail = (string) ($mergedLong[1]['detail'] ?? '');
+check(
+    $mergedLong[0] === 'update' && is_array(json_decode($mergedDetail, true)) && mb_strlen($mergedDetail, 'UTF-8') <= 255,
+    'InboxMerge detail stays valid JSON <= 255 chars even when actors + long UTF-8 reason combine'
+);
+
+// Disabling feature_bell short-circuits InboxRecorder completely.
+Config::$values = ['feature_bell' => '0'];
+GlpiPlugin\Realtime\Settings::reset();
+[$bellOffRows] = request(fn() => Events::onAdd(new ITILFollowup(['id' => 99, 'itemtype' => 'Ticket', 'items_id' => 5, 'is_private' => 0])));
+check($bellOffRows === [], 'feature_bell=0 short-circuits InboxRecorder::record()');
+Config::$values = [];
+GlpiPlugin\Realtime\Settings::reset();
 
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

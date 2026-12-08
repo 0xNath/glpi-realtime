@@ -186,8 +186,16 @@ check(GlpiPlugin\Realtime\Request::jsonBody(64, '{bad') === ['ok' => false, 'sta
 check(GlpiPlugin\Realtime\Request::jsonBody(8, '{"long":"value"}') === ['ok' => false, 'status' => 413, 'data' => []], 'Request::jsonBody rejects oversized body with 413');
 
 // --- Logout ------------------------------------------------------------------------
+Grants::write(new Ticket(['id' => 42]));
 SessionToken::revoke();
-check($r->exists(SessionToken::sessionKey($h3)) === 0 && SessionToken::currentHash() === null, 'logout revokes the token');
+check(
+    $r->exists(SessionToken::sessionKey($h3)) === 0
+        && $r->sIsMember(Valkey::key('us:9'), $h3) === false
+        && $r->exists(Valkey::key('g:' . $h3 . ':Ticket:42')) === 0
+        && $r->exists(Valkey::key('gs:' . $h3)) === 0
+        && SessionToken::currentHash() === null,
+    'logout revokes token, removes hash from us:{uid}, and cleans session grants'
+);
 
 // --- valkey_socket: a socket path or host[:port] -----------------------------------
 check(Valkey::target('/run/valkey/valkey.sock') === ['/run/valkey/valkey.sock', 0], 'unix socket');

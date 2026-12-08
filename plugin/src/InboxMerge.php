@@ -114,7 +114,7 @@ final class InboxMerge
         return ['update', [
             'event'          => $event,
             'channel'        => ($rank[$new['channel']] ?? 0) > ($rank[$old['channel']] ?? 0) ? $new['channel'] : $old['channel'],
-            'detail'         => $detail === [] ? '' : (string) json_encode($detail),
+            'detail'         => InboxBuffer::encodeDetail($detail),
             'actor_users_id' => (int) $new['actor_users_id'],
         ]];
     }

@@ -242,6 +242,7 @@ abstract class CommonITILObject extends CommonDBTM
     public const ASSIGNED = 2;
     public const SOLVED = 5;
     public const CLOSED = 6;
+    public const READALL = 1024;
 
     public bool $updatable = false;
 
@@ -512,6 +513,19 @@ final class FakeDirectory implements Directory
             if ($t === $itemtype && $i === $id && $e === $event && $d === $detail) {
                 $out[] = $u;
             }
+        }
+        return $out;
+    }
+
+    public int $notifiedBatchCalls = 0;
+
+    public function notifiedBatch(array $queries): array
+    {
+        $this->notifiedBatchCalls++;
+        $out = [];
+        foreach ($queries as [$t, $i, $e, $d]) {
+            $k = "$t|$i|$e|$d";
+            $out[$k] = $this->notified($t, $i, $e, $d);
         }
         return $out;
     }

@@ -62,7 +62,7 @@ msgid ""
 msgstr ""
 "/ws lo responde el propio GLPI (HTTP 404): el servidor web no lo reenvía."
 
-#: src/SolutionGuard.php:57
+#: src/SolutionGuard.php:61
 msgid ""
 "A solution has already been proposed for this item. Refresh the page to see "
 "it."
