@@ -454,4 +454,45 @@ test("notifications page fetches inbox.php once on boot, initial hello skips red
     );
     assert.equal((window as any).glpiRealtime.state, "revoked", "switched profile revokes stale tab");
   });
+
+  await t.test("MutationObserver handles GLPI <form> whose .id is shadowed by <input name='id'>", async (st) => {
+    const ASSET = `<!doctype html><html><head></head><body>
+      <div id="navigationheader"></div>
+      <div id="tab-pane"></div>
+    </body></html>`;
+    const { window, document, ws, flush } = await boot(st, ASSET, { "inbox.php": inboxList });
+    ws().says(hello);
+    // Simulate GLPI loading an asset/project form via AJAX tab: <form id="main-form"> with
+    // <input name="id" value="2">, which in real browsers shadows `form.id` with the input element.
+    const pane = document.getElementById("tab-pane")!;
+    const form = document.createElement("form");
+    form.setAttribute("id", "main-form");
+    const idInput = document.createElement("input");
+    idInput.setAttribute("name", "id");
+    idInput.setAttribute("value", "2");
+    const dateMod = document.createElement("input");
+    dateMod.setAttribute("name", "_glpi_rt_date_mod");
+    dateMod.setAttribute("value", "2026-01-01 00:00:00");
+    const nameInput = document.createElement("input");
+    nameInput.setAttribute("name", "name");
+    const save = document.createElement("button");
+    save.setAttribute("name", "update");
+    const marker = document.createElement("span");
+    marker.setAttribute("data-glpi-realtime-room", "Computer:2");
+    form.append(idInput, dateMod, nameInput, save, marker);
+    Object.defineProperty(form, "id", { value: idInput, configurable: true });
+    pane.append(form);
+    // Mimic Select2/widget initialization mutating inside <form> in the same batch.
+    form.append(document.createElement("span"));
+
+    await new Promise((r) => setImmediate(r));
+    await flush();
+
+    assert.notEqual(document.querySelector(".glpi-rt-editor"), null, "FieldsEditor bar attached before asset form");
+    assert.equal(ws().sent.some((m) => m.t === "sub" && m.room === "Computer:2"), true, "subscribed to Computer:2");
+    ws().says({ t: "subscribed", room: "Computer:2" });
+    ws().sent.length = 0;
+    nameInput.dispatchEvent(new (window as any).Event("focusin", { bubbles: true }));
+    assert.deepEqual(ws().sent.map((m) => m.t), ["lock"], "focusing asset form requests fields lock");
+  });
 });

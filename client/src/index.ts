@@ -418,7 +418,9 @@ function boot(): void {
   ]);
   const isPluginEl = (el: Element | null): boolean => {
     for (let cur: Element | null = el; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
-      if (cur.id.startsWith("glpi-rt-")) return true;
+      // Use getAttribute("id") rather than cur.id: GLPI's <form> elements hold <input name="id">,
+      // which shadows HTMLFormElement.id with an HTMLInputElement in real browsers.
+      if (cur.getAttribute("id")?.startsWith("glpi-rt-")) return true;
       for (const c of cur.classList) {
         if (c.startsWith("glpi-rt-") && !GLPI_MODIFIER_CLASSES.has(c)) return true;
       }
