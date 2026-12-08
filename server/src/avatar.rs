@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Avatar {
     /// Same-origin path of the picture, empty when GLPI draws initials.
     #[serde(default)]
@@ -68,7 +68,7 @@ impl Avatar {
 
 /// How a support agent appears to self-service users when their entity anonymizes agents
 /// (computed by GLPI: generic name or nickname, neutral initials).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Anon {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

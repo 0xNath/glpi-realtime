@@ -258,7 +258,12 @@ impl Connection {
             return Ok(());
         }
         for (room, j) in &self.rooms {
-            let entry = self.entry(j.since, j.composing.clone());
+            let mask = if j.stale_until.is_some() {
+                0
+            } else {
+                crate::drafts::allowed_kinds_mask(&j.grant)
+            };
+            let entry = self.entry(j.since, j.composing.clone(), Some(mask));
             self.app.presence.update(room, self.reg.id, entry).await;
             self.app.drafts.writer_left(room, &self.conn).await;
         }

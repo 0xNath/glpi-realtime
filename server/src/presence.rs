@@ -41,6 +41,9 @@ pub struct Entry {
     pub composing: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anon: Option<Anon>,
+    /// Bitmask of draft kinds this connection's grant allows (internal cross-instance handoff check).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_kinds: Option<u8>,
 }
 
 /// Kinds of answers a client may announce.
@@ -107,16 +110,36 @@ pub fn now() -> u64 {
 }
 
 /// One entry per user: earliest arrival, ordered by arrival then id.
+/// Deterministic regardless of Valkey hash iteration order: preserves anonymization if ANY
+/// connection requires it and picks the lexicographically smallest composing kind.
 pub fn aggregate(entries: impl IntoIterator<Item = Entry>) -> Vec<PresenceUser> {
+    let mut sorted: Vec<Entry> = entries.into_iter().collect();
+    sorted.sort_by(|a, b| {
+        a.uid
+            .cmp(&b.uid)
+            .then_with(|| a.since.cmp(&b.since))
+            .then_with(|| a.composing.cmp(&b.composing))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.anon.cmp(&b.anon))
+            .then_with(|| a.avatar.cmp(&b.avatar))
+    });
     let mut by_uid: HashMap<u64, PresenceUser> = HashMap::new();
-    for e in entries {
+    for e in sorted {
         by_uid
             .entry(e.uid)
             .and_modify(|u| {
                 u.since = u.since.min(e.since);
                 u.active |= e.active;
-                if u.composing.is_none() {
-                    u.composing.clone_from(&e.composing);
+                if u.avatar.is_none() && e.avatar.is_some() {
+                    u.avatar.clone_from(&e.avatar);
+                }
+                if u.anon.is_none() && e.anon.is_some() {
+                    u.anon.clone_from(&e.anon);
+                }
+                match (&u.composing, &e.composing) {
+                    (None, Some(c)) => u.composing = Some(c.clone()),
+                    (Some(cur), Some(c)) if c < cur => u.composing = Some(c.clone()),
+                    _ => {}
                 }
             })
             .or_insert(PresenceUser {
@@ -386,6 +409,7 @@ mod tests {
             avatar: None,
             composing: None,
             anon: None,
+            draft_kinds: None,
         }
     }
 
@@ -447,5 +471,27 @@ mod tests {
             ]
         );
         assert!(aggregate([]).is_empty());
+    }
+
+    #[test]
+    fn aggregate_is_deterministic_and_preserves_anonymization() {
+        let mut a1 = e(1, "Alice", 10);
+        a1.composing = Some("task".into());
+        a1.anon = None;
+        let mut a2 = e(1, "Alice", 20);
+        a2.composing = Some("followup".into());
+        a2.anon = Some(Anon {
+            name: "Support".into(),
+            avatar: None,
+        });
+        let forward = aggregate([a1.clone(), a2.clone()]);
+        let reverse = aggregate([a2, a1]);
+        assert_eq!(forward, reverse, "order-independent aggregation");
+        assert_eq!(forward[0].composing.as_deref(), Some("followup"));
+        assert_eq!(
+            forward[0].anon.as_ref().map(|a| a.name.as_str()),
+            Some("Support"),
+            "anonymization preserved when any connection requires it"
+        );
     }
 }

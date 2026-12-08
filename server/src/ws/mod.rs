@@ -179,7 +179,7 @@ impl Connection {
     }
 
     /// This connection's presence entry in a room.
-    fn entry(&self, since: u64, composing: Option<String>) -> Entry {
+    fn entry(&self, since: u64, composing: Option<String>, draft_kinds: Option<u8>) -> Entry {
         Entry {
             uid: self.session.uid,
             name: self.session.name.clone(),
@@ -188,6 +188,7 @@ impl Connection {
             avatar: self.session.avatar.clone(),
             composing,
             anon: self.session.anon.clone(),
+            draft_kinds,
         }
     }
 
