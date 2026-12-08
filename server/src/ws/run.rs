@@ -54,6 +54,7 @@ pub(super) async fn serve(
         out,
         limiter,
         violations: 0,
+        resync_retry: None,
     };
     let end = conn.run(&mut stream, &mut ev_rx).await;
     conn.finish(end, writer).await;
@@ -88,11 +89,13 @@ impl Connection {
 
         loop {
             let stale_deadline = self.rooms.values().filter_map(|j| j.stale_until).min();
+            let resync_deadline = self.resync_retry.map(|(t, _)| t);
             let flow = tokio::select! {
                 biased;
                 _ = close_rx.changed() => Err(End::Bye(close_rx.borrow().unwrap_or(ByeReason::Shutdown))),
                 Some(d) = ev_rx.recv() => self.deliver(d).await,
                 _ = sleep_until(stale_deadline) => self.expire_stale().await,
+                _ = sleep_until(resync_deadline) => self.retry_resync().await,
                 _ = ping.tick() => {
                     if last_seen.elapsed() > idle {
                         Err(End::Bye(ByeReason::Idle))
@@ -284,20 +287,38 @@ impl Connection {
         Ok(())
     }
 
-    /// Leaves every room, then says goodbye if `end` calls for it.
+    /// Detaches local state and delivers `bye` + Close immediately (never blocked by Valkey
+    /// during shutdown or outages), then cleans up Valkey presence/locks/drafts before dropping
+    /// the registry slot.
     async fn finish(mut self, end: End, writer: JoinHandle<()>) {
+        // 1. Synchronously detach from every local in-memory map (zero awaits).
         self.app.hub.remove_user(self.session.uid, self.reg.id);
         for r in std::mem::take(&mut self.watched) {
             self.unwatch(&r);
         }
+        let mut to_cleanup = Vec::with_capacity(self.rooms.len());
         for (room, j) in std::mem::take(&mut self.rooms) {
-            self.release(&room, j.has_locked).await;
+            self.app.hub.leave(&room, self.reg.id);
+            if !self.app.hub.has_room(&room) {
+                self.app.locks.forget(&room);
+            }
+            self.app.presence.detach_local(&room, self.reg.id);
+            self.app.drafts.unwatch_all(&room, self.reg.id);
+            to_cleanup.push((room, j.has_locked));
         }
         let reason = end.label();
         metrics::counter!("rt_disconnects_total", "reason" => reason).increment(1);
         info!(conn = %self.reg.id, uid = self.session.uid, reason, "connection closed");
 
-        let Self { out, reg, .. } = self;
+        // 2. Deliver Bye + Close and tear down the socket writer immediately so clients see a
+        // clean shutdown/revocation even if Valkey is slow or unreachable.
+        let Self {
+            app,
+            reg,
+            conn,
+            out,
+            ..
+        } = self;
         match end {
             End::Gone | End::Slow | End::Bye(ByeReason::Slow) => {
                 drop(out);
@@ -321,6 +342,20 @@ impl Connection {
                 }
             }
         }
+
+        // 3. Perform remote Valkey cleanup bounded by COMMAND_TIMEOUT so a blackholed Valkey
+        // cannot pin `reg` (connection slots / graceful drain) for minutes across 50 rooms.
+        let draining = app.draining.load(Ordering::Acquire);
+        let _ = tokio::time::timeout(crate::store::COMMAND_TIMEOUT, async {
+            for (room, had_lock) in to_cleanup {
+                if had_lock {
+                    app.locks.release_all(&room, &conn).await;
+                }
+                app.presence.cleanup_remote(&room, reg.id, !draining).await;
+                app.drafts.writer_left(&room, &conn, true).await;
+            }
+        })
+        .await;
         drop(reg);
     }
 }

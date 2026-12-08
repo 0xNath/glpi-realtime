@@ -307,3 +307,78 @@ async fn watch_refreshes_session_anon_view_and_revocation() {
     assert_eq!(bye["reason"], "revoked");
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn regrant_blocks_presence_even_when_connection_also_watches_same_room() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+
+    // Wait for events listener to be subscribed on rt:ev.
+    for _ in 0..200 {
+        let v: Vec<fred::types::Value> = vk
+            .client
+            .custom(fred::cmd!("PUBSUB"), vec!["NUMSUB", "rt:ev"])
+            .await
+            .unwrap();
+        if v.get(1).and_then(|n| n.as_i64()).is_some_and(|n| n > 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Alice joins AND watches Ticket:77 on the same WebSocket (SharedWorker with form + list tab).
+    let alice = session(&vk, 10, "Alice").await;
+    grant(&vk, &alice, "Ticket:77", &[("read", "1")]).await;
+    let mut a = on_item(addr, &alice, "Ticket:77").await;
+    recv_presence(&mut a, "Ticket:77").await;
+    send(
+        &mut a,
+        json!({"v":1,"id":1,"t":"watch","rooms":["Ticket:77"]}),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["t"] == "watching")
+            .await
+            .unwrap()["t"],
+        "watching"
+    );
+    // Drain any initial watch presence frame.
+    let _ = recv_matching(&mut a, Duration::from_millis(200), |m| m["t"] == "presence").await;
+
+    // GLPI publishes a targeted regrant (or rights shrink while grant is being rotated):
+    // even if the read grant is still temporarily readable, regrant must immediately stop
+    // watch presence too so a stale member cannot receive updates via its watcher slot.
+    let alice_hash = glpi_realtime::auth::token_hash(&alice);
+    let _: i64 = vk
+        .client
+        .publish(
+            "rt:ev",
+            json!({"room":"Ticket:77","by":{"id":1,"name":"Admin"},"regrant":true,"sessions":[alice_hash]})
+                .to_string(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["t"] == "regrant")
+            .await
+            .expect("Alice must receive regrant")["room"],
+        "Ticket:77"
+    );
+
+    // Bob now joins Ticket:77: Alice (stale on Ticket:77) must NOT receive Bob's presence via watch.
+    let bob = session(&vk, 20, "Bob").await;
+    grant(&vk, &bob, "Ticket:77", &[("read", "1")]).await;
+    let mut b = on_item(addr, &bob, "Ticket:77").await;
+    recv_presence(&mut b, "Ticket:77").await;
+
+    let leaked = recv_matching(&mut a, Duration::from_millis(400), |m| {
+        m["t"] == "presence" && m["room"] == "Ticket:77"
+    })
+    .await;
+    assert!(
+        leaked.is_none(),
+        "stale room member also watching Ticket:77 leaked presence after regrant: {leaked:?}"
+    );
+
+    srv.stop().await.unwrap();
+}

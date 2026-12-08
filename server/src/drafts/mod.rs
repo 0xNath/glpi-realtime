@@ -42,7 +42,7 @@ use crate::events::{Delivery, Hub};
 use crate::locks::Holder;
 use crate::presence::{Entry, now};
 use crate::protocol::{self, Room, ServerMsg};
-use crate::store::{Grant, Listener, Received, Store};
+use crate::store::{Grant, Listener, ListenerOpen, Received, Store};
 
 use lua::{END, WRITE};
 
@@ -1119,43 +1119,68 @@ impl Drafts {
         }
     }
 
+    async fn resync_all_rooms(&self) {
+        for room in self.hub.rooms() {
+            let mut keys: HashSet<(Kind, String)> = self
+                .list_keys(&room)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            {
+                let w = self.watchers.lock().expect("drafts poisoned");
+                if let Some(by_room) = w.get(&room) {
+                    for (k, id) in by_room.keys() {
+                        keys.insert((*k, id.clone()));
+                    }
+                }
+            }
+            for (kind, draft_id) in keys {
+                self.push(&room, kind, &draft_id).await;
+            }
+        }
+    }
+
     pub async fn listen(self: Arc<Self>, cfg: Arc<Config>, mut stop: watch::Receiver<bool>) {
-        let Some(mut sub) = Listener::open(&cfg.valkey, "drafts", self.channel(), &mut stop).await
-        else {
-            return;
-        };
+        let channel = self.channel();
+        let mut retry_delay = std::time::Duration::from_millis(250);
+        let mut reopened = false;
         loop {
-            tokio::select! {
-                _ = stop.changed() => break,
-                m = sub.recv() => {
-                    let text = match m {
-                        Received::Message(text) => text,
-                        // Changes may have been missed: every draft of the local rooms is
-                        // read again and pushed (an ended one as `null`).
-                        Received::Gap => {
-                            for room in self.hub.rooms() {
-                                let mut keys: HashSet<(Kind, String)> = self
-                                    .list_keys(&room)
-                                    .await
-                                    .unwrap_or_default()
-                                    .into_iter()
-                                    .collect();
-                                {
-                                    let w = self.watchers.lock().expect("drafts poisoned");
-                                    if let Some(by_room) = w.get(&room) {
-                                        for (k, id) in by_room.keys() {
-                                            keys.insert((*k, id.clone()));
-                                        }
-                                    }
+            let mut sub =
+                match Listener::open(&cfg.valkey, "drafts", channel.clone(), &mut stop).await {
+                    ListenerOpen::Connected(sub) => sub,
+                    ListenerOpen::Stopped | ListenerOpen::NoPerm => return,
+                };
+            let connected_at = std::time::Instant::now();
+            if reopened {
+                metrics::counter!("rt_pubsub_reconnects_total", "listener" => "drafts")
+                    .increment(1);
+                if !self.store.wait_ready(&mut stop).await {
+                    sub.quit().await;
+                    return;
+                }
+                self.resync_all_rooms().await;
+            }
+            let mut closed = false;
+            loop {
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    m = sub.recv() => {
+                        let text = match m {
+                            Received::Message(text) => text,
+                            // Changes may have been missed: wait for command pool, then re-read drafts.
+                            Received::Gap => {
+                                if !self.store.wait_ready(&mut stop).await {
+                                    break;
                                 }
-                                for (kind, draft_id) in keys {
-                                    self.push(&room, kind, &draft_id).await;
-                                }
+                                self.resync_all_rooms().await;
+                                continue;
                             }
-                            continue;
-                        }
-                        Received::Closed => break,
-                    };
+                            Received::Closed => {
+                                closed = true;
+                                break;
+                            }
+                        };
                     let Ok(msg) = serde_json::from_str::<BusMsg>(&text) else { continue };
                     match msg {
                         BusMsg::Changed { room, kind, draft_id, from } => {
@@ -1227,9 +1252,26 @@ impl Drafts {
                         }
                     }
                 }
+                }
             }
+            sub.quit().await;
+            if !closed || *stop.borrow() {
+                return;
+            }
+            reopened = true;
+            if connected_at.elapsed() >= std::time::Duration::from_secs(5) {
+                retry_delay = std::time::Duration::from_millis(250);
+            }
+            warn!(
+                retry_in_ms = retry_delay.as_millis() as u64,
+                "drafts listener closed, reconnecting"
+            );
+            tokio::select! {
+                _ = stop.changed() => return,
+                _ = tokio::time::sleep(retry_delay) => {}
+            }
+            retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(5));
         }
-        sub.quit().await;
     }
 }
 
