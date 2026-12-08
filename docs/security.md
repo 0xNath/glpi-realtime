@@ -31,23 +31,34 @@ already prevents the cookie from being sent from another site).
 ## Authorization
 
 - A grant `rt:g:{hash}:{Itemtype}:{id}` is written only after `$item->can($id, READ)`,
-  when GLPI displays the item, or on `ajax/grant.php` (same check).
+  when GLPI displays the item, on `ajax/grant.php`, or in batch on `ajax/grants.php` (same
+  check).
 - Grants belong to one token: they cannot be reused by another session.
 - Grants expire with the session token. Flags (`see_public_followup`,
   `see_private_followup`, `see_public_task`, `see_private_task`, `see_private_task_groups`,
-  `see_validation`) filter item events with the rules of GLPI's `canViewItem()` /
-  `canView()`: a session never learns that a private followup, task or approval exists
-  unless GLPI would show it.
+  `see_validation`) filter item events, live draft deliveries and list-watch changes with
+  the rules of GLPI's `canViewItem()` / `canView()`: a session never learns that a private
+  followup, task, approval or GLPI 12 private document exists unless GLPI would show it.
+  Mentions (`@name`) inside private followups or tasks notify only users whose profile
+  grants `SEEPRIVATE` on the item's entity.
 - Rights changes on an item (actor removed or demoted, entity moved) delete every grant on
-  it. Members receive no further event until GLPI grants them again (`regrant`), and are
-  removed from the item after 30 s otherwise. `ajax/grant.php` deletes the grant when
-  GLPI refuses `READ`.
+  it. Members receive no further event, draft frame or watch notification until GLPI
+  grants them again (`regrant`), and are removed from the item after 30 s otherwise. On
+  `sub`, the server also re-reads `rt:s:{hash}` so updated groups and helpdesk
+  anonymization take effect immediately without reconnecting. `ajax/grant.php` deletes the
+  grant when GLPI refuses `READ`.
 - Notifications are addressed by user id, chosen by the plugin among the item's actors
   (and technicians of its entity for unassigned items). The WebSocket frame carries the
   item reference and the author's name only. The bell reads its list from GLPI, in the
   recipient's session: every item is loaded and must pass `can(READ)` before its title,
   status or requesters are returned, so entity, profile and actor changes apply at once.
-  Ajax endpoints act on the session user's rows only; "Assume" uses GLPI's
+  Per-user bell responses cached in Valkey (`rt:ic:{uid}`, 60 s TTL) are keyed by session
+  context (interface, active profile, active entities, groups, language, `STEAL` right,
+  and query flags), stamped with a pre-query global generation token (`rt:ic:gen`), and
+  invalidated on item writes, entity transfers, read-state updates, `ajax/assign.php`,
+  preference changes and `RightsWatch`.
+  Ajax endpoints act on the session user's rows only; `ajax/inbox.php`'s `read_item`
+  action verifies `can(READ)` before propagating shared reading; "Assume" uses GLPI's
   `canAssignToMe()`. CSRF: GLPI's own check on every POST (GLPI 11: its CSRF token,
   sent as `X-Glpi-Csrf-Token`; GLPI 12: `Sec-Fetch-Site`/`Origin`).
 - Events are published by the plugin only; the server validates every batch (kinds, item
@@ -84,30 +95,47 @@ MariaDB `GET_LOCK`), whatever the browsers do.
 
 A draft's HTML comes from another user's editor: followers render it in an
 `<iframe sandbox>` (no scripts, opaque origin) whose CSP forbids any load, so it can
-neither run code in their page nor reveal them to a remote host. The server checks the
-writer's and each follower's grant flags, as for a private answer whatever the "Private"
-box says: it is often ticked after the text is typed, and what was pushed cannot be taken
-back. Requesters (who may add followups but not see private ones) neither follow nor
-share drafts; drafts are capped at 48 KiB (at most 8 per item) and expire after 24 h (`drafts.ttl_secs`)
-after their last change. Pasted images attached to a draft are strictly limited to
-`image/png`, `image/jpeg`, `image/gif` and `image/webp` (never `image/svg+xml`), verified
-by magic bytes after base64 decoding, capped at 256 KiB decoded and 8 images per draft
-(at most ~2 MiB per draft in Valkey, expiring after `drafts.ttl_secs` and deleted on
-`draft_end`). Plan Valkey memory accordingly on large deployments or lower `drafts.ttl_secs`
-if memory is tight.
+neither run code in their page nor reveal them to a remote host. Before a taken-over,
+handed-off or resumed draft is inserted into TinyMCE, the client passes its HTML through a
+strict allowlist sanitizer (`DOMParser` with a zero-regex character-level fallback) that
+strips dangerous elements, inline event handlers, CSS `url()`/`@import`, unsafe link
+schemes (`javascript:`, `data:`, protocol-relative `//`) in `<a href>`, and external or
+GET-CSRF `<img src>` URLs (allowing only safe inline image data URLs and GLPI document
+paths), defending against mutation XSS (mXSS).
+Browser-side draft backups and cross-tab channels (`localStorage`, `BroadcastChannel`) are
+scoped by the logged-in user ID (`<meta name="glpi-realtime-user">`) so switching accounts
+in a shared browser profile never leaks drafts or cached inbox/timeline data across users.
+
+The server checks the writer's and each follower's grant flags (including live checks on
+`draft_watch`, `draft_handoff` and queued deliveries), as for a private answer whatever
+the "Private" box says: it is often ticked after the text is typed, and what was pushed
+cannot be taken back. Requesters (who may add followups but not see private ones) neither
+follow nor share drafts; drafts are capped at 48 KiB (at most 8 per item) and expire after
+24 h (`drafts.ttl_secs`) after their last change. Pasted images attached to a draft are
+strictly limited to `image/png`, `image/jpeg`, `image/gif` and `image/webp` (never
+`image/svg+xml`), verified by magic bytes after base64 decoding, capped at 256 KiB decoded
+and 8 images per draft (at most ~2 MiB per draft in Valkey, expiring after
+`drafts.ttl_secs` and deleted on `draft_end`). Uploading an image before the first `draft`
+frame creates a short-lived 60 s slot reservation bound to the uploader's connection
+(still enforcing the 8-draft room cap) that is promoted to `drafts.ttl_secs` on the first
+write, preventing pre-draft image poisoning or room-slot lockout. Plan Valkey memory
+accordingly on large deployments or lower `drafts.ttl_secs` if memory is tight.
 
 ## Rights changes during a session
 
 Adding or removing a profile or a group to a user, or changing a profile's rights, deletes
-every grant of that user's sessions (indexes `rt:us:{uid}`, `rt:gs:{hash}`); their open
-tabs are told to regrant (only theirs). Deactivating, trashing or purging a user revokes
-their sessions: the server closes their connections.
+every grant of that user's sessions (indexes `rt:us:{uid}`, `rt:gs:{hash}`), invalidates
+their bell cache (`rt:ic:{uid}`), and tells their open tabs to regrant (only theirs).
+Deactivating, trashing or purging a user revokes their sessions: the server closes their
+connections.
 
-The right to use the plugin (`plugin_realtime`, Administration > Profiles > Realtime) is
-checked on every GLPI request: a session whose active profile lacks it has its token
-revoked (the server closes its connections), gets no new one, no grant, and a 403 from
-the plugin's pages and AJAX endpoints. It decides who has the plugin, not what anyone may
-see: every item is still checked by GLPI's own rights.
+Access to the plugin (`Access::allowed()` on GLPI requests and `Access::check()` on plugin
+pages and AJAX endpoints, combining the active profile's `plugin_realtime` right in
+Administration > Profiles > Realtime with the optional `allowed_groups` setting) is
+checked on every GLPI request: a session that loses access has its token revoked (the
+server closes its connections), gets no new one, no grant, and a 403 from the plugin's
+pages and AJAX endpoints. It decides who has the plugin, not what anyone may see: every
+item is still checked by GLPI's own rights.
 
 ## Saving the fields
 
@@ -120,7 +148,9 @@ who changed it. This holds even for a browser without the client or a lock taken
 When the entity anonymizes agents for self-service users, the plugin computes how each
 agent appears to them (GLPI's generic name or nickname, neutral initials, no picture).
 The server applies it to every frame sent to a self-service session of such an entity
-(presence, authors, lock holders, draft writers) and strips it from every other frame.
+(presence, authors, lock holders, draft writers) and strips it from every other frame;
+`InboxStore::names()` applies the same anonymization to actor names returned by
+`ajax/inbox.php`.
 
 ## Values displayed in other users' pages
 
@@ -141,9 +171,11 @@ nothing more.
 
 ## Abuse limits (per instance)
 
-Connections per user and per instance, message size, rooms per connection, token buckets
-per connection and per user, disconnection after repeated violations, idle timeout,
-bounded outbound queue (slow clients are dropped), handshake rate limit in nginx.
+Connections per user and per instance, message size, rooms per connection, watched drafts
+per room and connection, token buckets per connection and per user (covering both text
+and rejected binary frames), disconnection after repeated violations, idle timeout,
+bounded outbound queue (slow clients are dropped and their writer task aborted), handshake
+rate limit in nginx.
 
 ## Process isolation
 
@@ -156,8 +188,9 @@ systemd sandbox: dedicated user, no capabilities, read-only system, no home, pri
 - Anonymized agents are computed with the agent's own active entity (GLPI uses the
   viewer's): with different settings per entity, the agent's entity decides.
 - During the regrant window (≤ 30 s) a member who lost access still appears in presence
-  lists and sees them; they receive no event.
-- Documents attached to the item are announced to every reader of the ticket (kind and
-  id only).
+  lists and sees them; they receive no event, draft frame or list-watch notification.
+- On GLPI 12, private `Document_Item` attachments enforce private visibility; on GLPI 11
+  (where documents have no private flag), documents attached to the item are announced to
+  every reader of the ticket (kind and id only).
 - Logout revocation relies on `post_init` running for `/front/logout.php` (verified by the
   end-to-end tests, on GLPI 11.0 and 12.0); the session TTL is the fallback.

@@ -78,9 +78,11 @@ You can run several `glpi-realtime` instances behind a load balancer (for exampl
 `[listen] type = "tcp"` on each instance) sharing one Valkey (`[valkey] url`, `db`,
 `key_prefix`, and matching `[security] cookie_name` and `allowed_origins`).
 
-- **No sticky sessions are required.** Each browser tab keeps one WebSocket on whichever
-  instance handled the upgrade; sessions, grants, presence, single-editor locks, shared
-  drafts, item events, notifications and logout revocations synchronize through Valkey.
+- **No sticky sessions are required.** Each browser profile keeps one upstream WebSocket
+  shared across its tabs via `SharedWorker` (`realtime-worker.js`, falling back to one
+  WebSocket per tab if `SharedWorker` is unavailable) on whichever instance handled the
+  upgrade; sessions, grants, presence, single-editor locks, shared drafts, item events,
+  notifications and logout revocations synchronize through Valkey.
 - **Health checks see every instance.** Each server publishes its status under
   `rt:srv:<id>` in Valkey, so **Setup > Plugins > Realtime** and
   `plugins:realtime:check` report all running instances and verify their settings agree.
@@ -130,10 +132,20 @@ The following stay **per-instance**:
 
 ```js
 localStorage.setItem('glpi-realtime-debug', '1')   // then reload
+window.__glpiRealtimeDiagnostics?.snapshot()       // live read-only status (zero secrets)
 ```
 
-The console's debug level ("Verbose" in Chromium) then shows why the client could not
-connect, reconnects, refused requests (`error` frames) and failed handlers.
+- Setting `glpi-realtime-debug` enables verbose console logs explaining why the client
+  could not connect, reconnects, refused requests (`error` frames) and failed handlers.
+- `window.__glpiRealtimeDiagnostics.snapshot()` returns a frozen, zero-secret snapshot of
+  the tab's live state: `state`, `transport` (`"shared-worker"` or `"direct"`), `tabRole`
+  (`"leader"`, `"follower"`, or `"single"`), `connectAttempts`, `reconnectCount`,
+  `messagesIn`, `messagesOut`, `inboxBroadcasts`, `timelineBroadcasts`, `inboxCacheHits`,
+  `inboxCacheMisses`, `lastErrorCode`, `activeRooms`, `lastPingRttMs`, `avgRttMs`, and
+  `features`.
+- On `ajax/inbox.php`, the `X-GLPI-Realtime-Cache` response header reports whether the
+  Valkey bell cache served the request (`hit`, `miss` on cache miss including post-mutation
+  reads, or `bypass` when Valkey is unavailable or skipped).
 
 ## Performance
 

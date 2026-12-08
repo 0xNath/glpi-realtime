@@ -2,3 +2,6 @@
 # Marked so GitHub collapses it in pull request diffs and excludes it from language stats.
 plugin/public/realtime.js linguist-generated=true
 plugin/public/realtime.js.map linguist-generated=true
+plugin/public/realtime-worker.js linguist-generated=true
+plugin/public/realtime-worker.js.map linguist-generated=true
+plugin/public/realtime.css linguist-generated=true

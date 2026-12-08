@@ -165,8 +165,13 @@ ProxyPreserveHost On
 </Location>
 ```
 
-Only `/ws` goes to the server: its `/health` and `/metrics` (same socket) are for local
-use (`curl --unix-socket /run/glpi-realtime/rt.sock http://localhost/metrics`).
+Only `/ws` goes to the server: its `/health`, `/readyz` and `/metrics` (same socket) are
+for local use (`curl --unix-socket /run/glpi-realtime/rt.sock http://localhost/metrics`).
+
+If your web server sets a strict `Content-Security-Policy` header, include
+`worker-src 'self'` so browsers can load `realtime-worker.js` and multiplex all open GLPI
+tabs over a single upstream WebSocket (without it, the client transparently falls back to
+one direct WebSocket per tab).
 
 For 20 000 WebSockets, raise the web server's limits (nginx: `worker_rlimit_nofile`,
 `worker_connections`; Apache event MPM: `MaxRequestWorkers` and related), as noted in the

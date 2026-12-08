@@ -1,6 +1,11 @@
 # Protocol v1
 
-One WebSocket per browser tab: `wss://<glpi-host>/ws`.
+One upstream WebSocket per browser profile via `SharedWorker` (`realtime-worker.js`),
+multiplexing open tabs with virtual per-tab `conn` identifiers (`${realConn}:${portId}`)
+and transparent direct WebSocket fallback (one WebSocket per tab when `SharedWorker` is
+unavailable or blocked by CSP): `wss://<glpi-host>/ws`. On `pagehide` / `pageshow`
+(`bfcache` transitions), tabs cleanly detach and re-attach without leaking stale presence
+or locks.
 
 ## Handshake
 
@@ -35,7 +40,7 @@ Every message carries `"v": 1`. A client may add an integer `"id"`, echoed in th
 | `draft_take` | `room`, `kind`, `draft_id?` | `draft` (now ours) or `error` `locked` |
 | `draft_request` | `room`, `kind`, `draft_id?` | none; `draft_request` delivered to the active writer |
 | `draft_handoff` | `room`, `kind`, `draft_id?`, `to_conn?` | none; transfers to `to_conn` or opens handoff |
-| `draft_image_put` | `room`, `kind`, `draft_id?`, `image_id`, `mime`, `data` (base64) | `draft_image_ok` or `error` (`too_large`, `bad_request`, `forbidden`, `locked`) |
+| `draft_image_put` | `room`, `kind`, `draft_id?`, `image_id`, `mime`, `data` (base64) | `draft_image_ok` or `error` (`too_large`, `too_many_drafts`, `bad_request`, `forbidden`, `locked`) |
 | `draft_image_get` | `room`, `kind`, `draft_id?`, `image_id` | `draft_image` (`mime`/`data` or `null`) or `error` |
 | `watch` | `rooms` (list of items, replaces the previous set) | `watching{rooms}`: those with a `read` grant (max `limits.max_watched_rooms`) |
 | `compose` | `room`, `kind` (`followup`, `task`, `solution`, `validation`, `document`) or `null` | none; presence lists change |
@@ -59,7 +64,7 @@ grant is gone, removes the connection from the room and answers `forbidden`.
 | `event` | `room`, `kind`, `by{id,name}`, `item{type,id}?`, `fields[]?` | something changed on the item |
 | `regrant` | `room` | rights on the item may have changed |
 | `changed` | `room` | to list pages following the item (`watch`): it changed; no content |
-| `lock` | `room`, `scope`, `holder{conn,id,name,since,avatar?}` or `null` | after `subscribed`, on change, reply to `lock`/`unlock` |
+| `lock` | `room`, `scope`, `holder{conn,id,name,since,avatar?,reason?}` or `null` | after `subscribed`, on change, reply to `lock`/`unlock` |
 | `draft` | `room`, `kind`, `draft_id`, `draft{writer,html,private,meta?,updated,rev,handoff_open}` or `null` | to followers, on each change, and to the new writer on `draft_take` / targeted `draft_handoff` |
 | `draft_info` | `room`, `kind`, `draft_id`, `writer` or `null`, `private`, `updated`, `away`, `rev` | to members allowed to follow it, after `subscribed` and on change |
 | `draft_request` | `room`, `kind`, `draft_id`, `by{id,name,conn}` | to the active writer when an allowed member asks for the hand |
@@ -118,7 +123,7 @@ clients show "Bob added a followup" and the user reloads from GLPI.
 | `task.add` / `.update` / `.delete` | `TicketTask` | public: `see_public_task`; private: `see_private_task`, or `see_private_task_groups` and a member of the technician group; always the author and the technician |
 | `solution.add` / `.update` | `ITILSolution` | `read` |
 | `validation.add` / `.update` / `.delete` | `TicketValidation` / `ChangeValidation` | `see_validation`; always the requester, the validator, and members of the target group |
-| `document.add` / `.delete` (attached to the ticket itself) | `Document` | `read` |
+| `document.add` / `.delete` (attached to the item itself) | `Document` | public: `read`; private (GLPI 12): `see_private_followup` or author |
 | `actor.add` / `.update` / `.delete` | — | `read` |
 
 `by.id` is 0 for automatic actions. Rules mirror GLPI's `canViewItem()`; flags come from the
@@ -191,7 +196,7 @@ main item. The timeline (followups, tasks, solutions) is not locked.
 - Stored in `rt:l:{room}` (JSON holder, TTL), taken and released atomically (Lua) so that
   a connection only renews or releases its own. Changes are announced on `rt:lc`.
 - Others see the fields disabled and who edits ("Take over" when the holder is inactive).
-  After an `event` changing the fields (`ticket.*`, `actor.*`) by anyone else, the page
+  After an `event` changing the fields (`item.*`, `actor.*`) by anyone else, the page
   stays read-only until refreshed, so nobody saves values older than GLPI's; the holder
   gets a warning instead.
 - The lock is **advisory**: GLPI still accepts any update its rights allow (API, mail
@@ -262,7 +267,10 @@ checks `base_rev` atomically in Lua and rejects stale or misaligned patches with
   with `<img data-glpi-rt-img="{image_id}" alt="image">` so keystrokes stay lightweight.
   The server verifies the MIME type, decoded size and magic bytes, stores the image in
   `rt:di:{room}:{kind}:{draft_id}:{image_id}` (indexed in `rt:dil:{room}:{kind}:{draft_id}`
-  with TTL `drafts.ttl_secs`) and deletes all attached images on `draft_end`. Followers
+  with TTL `drafts.ttl_secs`) and deletes all attached images on `draft_end`. An image
+  uploaded before the first `draft` frame reserves a room slot bound to the uploader's
+  connection for 60 s (enforcing the 8-draft room limit) and is promoted to
+  `drafts.ttl_secs` when the first `draft` write commits. Followers
   and taking-over writers fetch images on demand via `draft_image_get` (same grant check).
   Regular messages remain capped at `limits.max_message_bytes` (64 KiB); only
   `draft_image_put` / `draft_image` frames may use up to 384 KiB on the wire.
@@ -283,8 +291,11 @@ The plugin publishes on `rt:ev`, without `room` when no item event goes with it:
 ```
 
 Every connected tab of each recipient receives `notification{nid, kind, room, by, alert}`
-and refreshes its bell. `alert: true` only in the recipient's active tabs (all of them when
-none is active): that tab may ring, depending on the user's sound preferences. `sync` (read
+and refreshes its bell (coordinated across tabs in the same browser profile by a single
+leader tab—excluding `front/notifications.php`—which fetches `ajax/inbox.php` once and
+broadcasts the response over `BroadcastChannel`). `alert: true` only in the recipient's
+active tabs (all of them when none is active): the leader tab plays the chime and shows
+the desktop notification depending on the user's preferences. `sync` (read
 in another tab, preferences saved) never alerts and reaches the author's own tabs; its
 `kind` is `inbox` and `room` is empty. The author of a change is never notified of it.
 
@@ -326,7 +337,8 @@ cancels one is not pushed as such: the recipient's tabs refresh silently (`sync`
 
 "Others": technicians with the STEAL right on the item's entity who enabled *Notify others*.
 Queues are computed per reader: **New** (nobody assigned), **Mine**, **Team** (one of my
-groups), **Others**, **Resolved**, **Closed** (or one **Ended** tab). Opening an item marks
+groups), **Observed**, **Requested**, **Others**, **Resolved**, **Closed** (or one
+**Ended** tab). Opening an item marks
 its notifications read. Rows are removed when the item is trashed or purged, or for a user
 who is no longer an actor; a daily task purges read rows after 30 days and rows of inactive
 users.
@@ -353,7 +365,9 @@ for the others by displaying the item again. Never shared: mentions, approvals a
 one person and their reminders, planning reminders, self-service users' notifications,
 and the timeline's "new since your last visit".
 
-The self-service interface has no bell: it shows a toast for each `alert`.
+The self-service interface shows a single-tab ("All") bell (without queues, "Assume", or
+shared reading), and falls back to live toast notifications for each `alert` if the bell
+cannot load.
 
 ## Closing
 
@@ -370,4 +384,5 @@ Reconnection delay: exponential from 0.5 s to 30 s with jitter (`client/src/back
 
 ## Binary frames
 
-Not used: rejected with `bad_request`.
+Not used: rejected with `bad_request` and counted against the same per-connection and
+per-user rate limits (`max_violations` closes with `policy` / `1008`) as text frames.

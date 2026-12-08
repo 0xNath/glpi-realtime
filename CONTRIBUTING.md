@@ -4,7 +4,8 @@
 
 - `server/`: WebSocket server in Rust (tokio, axum, fred/Valkey).
 - `plugin/`: GLPI plugin `realtime` (PHP): issues session tokens and per-item grants.
-- `client/`: browser client in TypeScript, bundled into `plugin/public/realtime.js`.
+- `client/`: browser client in TypeScript, bundled into `plugin/public/realtime.js`,
+  `plugin/public/realtime-worker.js`, and `plugin/public/realtime.css`.
 - `deploy/`: `install.sh` (installs and upgrades the binary and the plugin), and
   `examples/`: configuration, systemd unit, system user, Valkey, nginx and Apache vhosts.
 - `e2e/`: end-to-end tests in a real Chromium, against your GLPI or a disposable one
@@ -29,15 +30,18 @@ box on Debian, Ubuntu, macOS or Windows without installing toolchains on the hos
 (cd client && npm ci && npm run build)
 ```
 
-The client's bundle (`plugin/public/realtime.js` and `plugin/public/realtime.js.map`) is
-committed: rebuild it after a change in `client/src`. If rebasing or merging causes a
-conflict on the bundle, do not resolve it by hand — pick either side, rebuild from
-`client/src`, and stage the result:
+The client's generated assets (`plugin/public/realtime.js`, `plugin/public/realtime.js.map`,
+`plugin/public/realtime-worker.js`, `plugin/public/realtime-worker.js.map`, and
+`plugin/public/realtime.css`) are committed: rebuild them after a change in `client/src`. If
+rebasing or merging causes a conflict on the bundle, do not resolve it by hand — pick
+either side, rebuild from `client/src`, and stage the result:
 
 ```bash
-git checkout --ours -- plugin/public/realtime.js plugin/public/realtime.js.map
+git checkout --ours -- plugin/public/realtime.js plugin/public/realtime.js.map \
+    plugin/public/realtime-worker.js plugin/public/realtime-worker.js.map plugin/public/realtime.css
 (cd client && npm run build)
-git add plugin/public/realtime.js plugin/public/realtime.js.map
+git add plugin/public/realtime.js plugin/public/realtime.js.map \
+    plugin/public/realtime-worker.js plugin/public/realtime-worker.js.map plugin/public/realtime.css
 ```
 
 ## End-to-end tests

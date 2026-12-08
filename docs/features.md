@@ -102,8 +102,10 @@ item type).
   - High-contrast priority border and badge on High, Very high, and Major items.
   - Keyboard shortcuts: global `Alt+N` toggles the bell; `↓`/`↑` (`j`/`k`) navigate,
     `Enter` opens, `m` toggles read/unread keeping focus, `Escape` closes.
-- **Browser tab badge & favicon dot**: prefixes the tab title with `(N)` (up to `99+`)
-  and draws an unread dot on the favicon (configurable per browser).
+- **Browser tab badge & favicon dot**: prefixes the hidden leader tab's title with `(N)`
+  (up to `99+`) and draws an unread dot on the favicon (configurable per browser), while
+  keeping the visible tab's title clean so copying the URL from the address bar never
+  includes the notification counter.
 - **Audio & desktop notifications**:
   - Synthesized Web Audio chimes with distinct tones for mentions (`@`) and urgent/SLA
     alerts, per-browser volume slider (10–100%), and *Test sound* button.
@@ -125,17 +127,24 @@ item type).
 
 ## 6. Administration, accessibility & operations
 
-- **Built-in diagnostics**: **Setup > Plugins > Realtime** and
-  `php bin/console plugins:realtime:check` verify PHP redis, Valkey, server health,
-  WebSocket reachability, tables, cron tasks, and DOM anchors; includes 1-click *Copy
-  diagnostics* (zero-PII JSON), *Send test notification*, and a live *Item types* filter.
-- **Access control & per-entity settings**: dedicated GLPI profile right and per-entity
-  shared-reading policy tab.
+- **Built-in diagnostics**: **Setup > Plugins > Realtime**,
+  `php bin/console plugins:realtime:check`, and browser
+  `window.__glpiRealtimeDiagnostics.snapshot()` verify PHP redis, Valkey, server health,
+  WebSocket reachability, transport mode, tables, cron tasks, and DOM anchors; includes
+  1-click *Copy diagnostics* (zero-PII JSON), *Send test notification*, and live *Item
+  types* and *Allowed groups* filters.
+- **Access control & per-entity settings**: dedicated GLPI profile right, optional
+  `allowed_groups` group filter for progressive rollouts, and per-entity shared-reading
+  policy tab.
+- **Multi-tab efficiency**: `SharedWorker` (`realtime-worker.js`) multiplexes one upstream
+  WebSocket across all open tabs in a browser profile (with automatic direct fallback),
+  while user-scoped `BroadcastChannel` shares bell responses and timeline HTML across tabs,
+  backed by incremental `draft_patch` deltas and the Valkey `InboxCache`.
 - **Accessibility, themes & i18n**: WCAG 2.1 A/AA checked in CI on both light and dark
   GLPI themes, `prefers-reduced-motion` support, and 6 languages (`en`, `fr`, `de_DE`,
   `es_ES`, `it_IT`, `pt_BR`).
 - **Fail-open & production-ready**: GLPI works unchanged if Valkey or the server is down;
-  strict CSP compatibility (including GLPI 13); Prometheus metrics, `/healthz` and
+  strict CSP compatibility (including GLPI 13); Prometheus metrics, `/health` and
   `/readyz` probes with graceful shutdown draining, and multi-instance HA over Valkey.
 - **Inter-plugin PHP API**: `GlpiPlugin\Realtime\Api` lets other GLPI plugins push
   notifications into the bell without touching Valkey (see

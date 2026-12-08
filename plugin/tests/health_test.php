@@ -422,4 +422,27 @@ check(count(Anchors::reports($r)) === 1, 'refused reports leave nothing');
 Anchors::clear($r);
 check(results()['glpi_pages'][0] === Health::OK, 'cleared (the plugin was upgraded): OK again');
 
+// --- Browser client bundle check verifies all runtime assets -----------------------------
+$tmpPub = sys_get_temp_dir() . '/rt-health-pub-' . bin2hex(random_bytes(4));
+mkdir($tmpPub, 0700, true);
+try {
+    file_put_contents("$tmpPub/realtime.js", '/* main */');
+    file_put_contents("$tmpPub/realtime.css", '/* css */');
+    Health::$publicDir = $tmpPub;
+    $res = results();
+    check(
+        $res['bundle'][0] === Health::ERROR && str_contains($res['bundle'][1], 'public/realtime-worker.js'),
+        'bundle check errors when realtime-worker.js is missing'
+    );
+    file_put_contents("$tmpPub/realtime-worker.js", '/* worker */');
+    $res = results();
+    check($res['bundle'][0] === Health::OK, 'bundle check passes when all three runtime assets exist');
+} finally {
+    Health::$publicDir = null;
+    @unlink("$tmpPub/realtime.js");
+    @unlink("$tmpPub/realtime-worker.js");
+    @unlink("$tmpPub/realtime.css");
+    @rmdir($tmpPub);
+}
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

@@ -31,10 +31,13 @@ compose exec -T glpi true >/dev/null 2>&1 \
     || die "no disposable environment is running ($COMPOSE, $HERE/compose.yaml): start it with e2e/env/up.sh"
 as_root test -f "$PLUGINS/realtime/setup.php" \
     || die "the plugin is not installed in the running environment (did up.sh finish?)"
-if [[ ! -f "$ROOT/plugin/public/realtime.css" ]] ||
+if [[ ! -f "$ROOT/plugin/public/realtime.js" ]] ||
+   [[ ! -f "$ROOT/plugin/public/realtime-worker.js" ]] ||
+   [[ ! -f "$ROOT/plugin/public/realtime.css" ]] ||
    [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime.js" -print -quit)" ]] ||
+   [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime-worker.js" -print -quit)" ]] ||
    [[ -n "$(find "$ROOT/client/src" -name '*.css' -newer "$ROOT/plugin/public/realtime.css" -print -quit)" ]]; then
-    die "plugin/public/realtime.{js,css} is older than client/src: run 'npm run build' in client/ first"
+    die "plugin/public/realtime.{js,css} or realtime-worker.js is missing or older than client/src: run 'npm run build' in client/ first"
 fi
 
 WORK="$(mktemp -d)"

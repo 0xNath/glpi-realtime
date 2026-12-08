@@ -46,9 +46,22 @@ $examples = '';
 foreach (glob("$root/deploy/examples/*") as $f) {
     $examples .= file_get_contents($f) . "\n";
 }
-$docs = ['README.md' => $readme, 'docs/install.md' => $install, 'docs/configuration.md' => $configuration,
-    'docs/operations.md' => $operations, 'CONTRIBUTING.md' => $read('CONTRIBUTING.md'), 'docs/maintainers.md' => $read('docs/maintainers.md'), 'docs/troubleshooting.md' => $trouble, 'docs/security.md' => $security,
-    'deploy/examples' => $examples, 'plugin/front/config.php' => $configPage] + $healthDocs;
+$docs = [
+    'README.md' => $readme,
+    'docs/install.md' => $install,
+    'docs/configuration.md' => $configuration,
+    'docs/operations.md' => $operations,
+    'docs/architecture.md' => $read('docs/architecture.md'),
+    'docs/features.md' => $read('docs/features.md'),
+    'docs/protocol.md' => $read('docs/protocol.md'),
+    'docs/integrations.md' => $read('docs/integrations.md'),
+    'CONTRIBUTING.md' => $read('CONTRIBUTING.md'),
+    'docs/maintainers.md' => $read('docs/maintainers.md'),
+    'docs/troubleshooting.md' => $trouble,
+    'docs/security.md' => $security,
+    'deploy/examples' => $examples,
+    'plugin/front/config.php' => $configPage,
+] + $healthDocs;
 
 // --- Checks: a troubleshooting row each, with the French name of fr_FR.po ---------------
 $unescape = static fn(string $l): string => str_replace("\\'", "'", $l);
@@ -84,8 +97,8 @@ foreach ($docs as $name => $text) {
     // "[security] allowed_origins", "`[revocation] keyspace_events = true`"; not prose
     // such as "[security] in config.toml".
     preg_match_all("/\\[($alt)\\][ \\t]+`?(?!in\\b|of\\b|and\\b)([a-z_]+)\\b/", $text, $m1, PREG_SET_ORDER);
-    // "limits.idle_timeout_secs"; not file names (valkey.conf, valkey.sock, valkey.service) or domain annotations (metrics.dynatrace.com).
-    preg_match_all("/(?<![\\w.\\/-])($alt)\\.(?!conf\\b|sock\\b|service\\b|dynatrace\\b)(\\w+)/", $text, $m2, PREG_SET_ORDER);
+    // "limits.idle_timeout_secs"; not file names (valkey.conf, valkey.sock, valkey.service, security.md) or domain annotations (metrics.dynatrace.com).
+    preg_match_all("/(?<![\\w.\\/-])($alt)\\.(?!conf\\b|sock\\b|service\\b|dynatrace\\b|md\\b)(\\w+)/", $text, $m2, PREG_SET_ORDER);
     preg_match_all('/GLPI_RT_([A-Z]+)__([A-Z_]+)/', $text, $m3, PREG_SET_ORDER);
     $named = [];
     foreach ([...$m1, ...$m2] as $m) {
@@ -147,7 +160,7 @@ foreach ($metrics as $metric) {
 }
 $docs['scripts/prometheus-rules.test.yml'] = $read('scripts/prometheus-rules.test.yml');
 foreach ($docs as $name => $text) {
-    preg_match_all('/\brt_[a-z_]+_total\b|\brt_connections\b/', $text, $m);
+    preg_match_all('/\brt_(?:[a-z_]+_(?:total|seconds)|connections|draining)\b/', $text, $m);
     foreach (array_unique($m[0]) as $metric) {
         $expect(in_array($metric, $metrics, true), "$name: the metric $metric exists");
     }
@@ -168,6 +181,123 @@ preg_match_all('/^#   ([A-Z_]+)=/m', $m[0] ?? '', $vars);
 $expect(count($vars[1]) >= 8, count($vars[1]) . ' settings read from deploy/install.sh');
 foreach ($vars[1] as $var) {
     $expect(str_contains($install, "| `$var` |"), "docs/install.md's install table has $var");
+}
+
+// --- Valkey key/channel prefixes named in docs must exist in PHP or Rust code ------------
+$valkeyPrefixes = [
+    // Channels
+    'ev', 'pc', 'lc', 'dc',
+    // Session, grants, indexes
+    's', 'g', 'gi', 'gs', 'us',
+    // Presence, locks, drafts, draft images
+    'p', 'l', 'd', 'dl', 'di', 'dil',
+    // Inbox cache, server status, anchor reports, health probe
+    'ic', 'srv', 'anchors', 'check',
+];
+foreach ($docs as $name => $text) {
+    preg_match_all('/(?<![A-Za-z0-9_])rt:([a-z]+)/', $text, $m);
+    foreach (array_unique($m[1]) as $prefix) {
+        $expect(in_array($prefix, $valkeyPrefixes, true), "$name: Valkey key/channel rt:$prefix exists");
+    }
+    $expect(!str_contains($text, '/healthz'), "$name: uses /health (not /healthz)");
+}
+
+// --- Cron tasks registered in plugin/hook.php appear in docs/troubleshooting.md ----------
+preg_match_all("/CronTask::register\\([^,]+,\\s*'(\\w+)'/", $read('plugin/hook.php'), $cronMatches);
+$cronTasks = array_values(array_unique($cronMatches[1]));
+$expect(count($cronTasks) >= 3, count($cronTasks) . ' cron tasks read from plugin/hook.php');
+foreach ($cronTasks as $task) {
+    $expect(str_contains($trouble, "`$task`"), "docs/troubleshooting.md names cron task `$task`");
+}
+
+// --- Every plugin/ajax/*.php endpoint enforces GLPI login and plugin access --------------
+$ajaxFiles = glob("$root/plugin/ajax/*.php") ?: [];
+sort($ajaxFiles);
+$expect(count($ajaxFiles) >= 8, count($ajaxFiles) . ' AJAX endpoints checked');
+foreach ($ajaxFiles as $ajaxFile) {
+    $base = basename($ajaxFile);
+    $src = (string) file_get_contents($ajaxFile);
+    $expect(str_contains($src, 'Session::checkLoginUser();'), "plugin/ajax/$base calls Session::checkLoginUser()");
+    if ($base !== 'i18n.php') {
+        $expect(str_contains($src, 'Access::check();'), "plugin/ajax/$base calls Access::check()");
+    }
+}
+
+// --- Client build outputs (client/package.json) stay in sync everywhere ------------------
+$pkg = json_decode($read('client/package.json'), true);
+$buildScript = is_array($pkg) ? (string) ($pkg['scripts']['build'] ?? '') : '';
+$runtimeAssets = [];
+$generatedAssets = [];
+foreach (explode('&&', $buildScript) as $step) {
+    if (preg_match('/--outfile=\.\.\/plugin\/public\/([^\s"\']+)/', $step, $om)) {
+        $asset = $om[1];
+        $runtimeAssets[] = $asset;
+        $generatedAssets[] = $asset;
+        if (str_contains($step, '--sourcemap')) {
+            $generatedAssets[] = "$asset.map";
+        }
+    }
+}
+$expect(count($runtimeAssets) >= 3, count($runtimeAssets) . ' runtime client assets parsed from client/package.json');
+$installSh = $read('deploy/install.sh');
+$syncSh = $read('e2e/env/sync.sh');
+$ciYml = $read('.github/workflows/ci.yml');
+$gitattributes = $read('.gitattributes');
+$releaseSkill = $read('.agents/skills/release/SKILL.md');
+foreach ($runtimeAssets as $asset) {
+    $expect(str_contains($installSh, "plugin/public/$asset"), "deploy/install.sh checks plugin/public/$asset");
+    $expect(str_contains($syncSh, "plugin/public/$asset"), "e2e/env/sync.sh checks plugin/public/$asset");
+    $expect(str_contains($healthDocs['plugin/src/Health.php'], "'$asset'"), "plugin/src/Health.php checks $asset");
+    $expect(str_contains($ciYml, "realtime/public/$asset"), ".github/workflows/ci.yml verifies realtime/public/$asset in release archive");
+}
+foreach ($generatedAssets as $asset) {
+    $expect(str_contains($gitattributes, "plugin/public/$asset linguist-generated=true"), ".gitattributes marks plugin/public/$asset as linguist-generated");
+    $expect(str_contains($ciYml, "plugin/public/$asset"), ".github/workflows/ci.yml checks plugin/public/$asset up to date");
+    $expect(str_contains($releaseSkill, "plugin/public/$asset"), ".agents/skills/release/SKILL.md checks plugin/public/$asset");
+}
+
+// --- .agents/skills and .claude/skills stay byte-for-byte identical ----------------------
+$collectSkills = static function (string $dir): array {
+    $files = [];
+    if (!is_dir($dir)) {
+        return $files;
+    }
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)) as $f) {
+        if ($f->isFile()) {
+            $rel = substr($f->getPathname(), strlen($dir) + 1);
+            $files[$rel] = (string) file_get_contents($f->getPathname());
+        }
+    }
+    ksort($files);
+    return $files;
+};
+$agentSkills = $collectSkills("$root/.agents/skills");
+$claudeSkills = $collectSkills("$root/.claude/skills");
+$expect(count($agentSkills) >= 1 && $agentSkills === $claudeSkills, '.agents/skills/ and .claude/skills/ are identical (' . implode(', ', array_keys($agentSkills)) . ')');
+
+// --- French translation catalog has zero empty translations ------------------------------
+$poEntries = preg_split('/\R{2,}/', trim($po)) ?: [];
+$emptyFr = [];
+foreach (array_slice($poEntries, 1) as $entry) {
+    if (preg_match('/^msgstr ""$/m', $entry) && !preg_match('/^msgstr ""\R"/m', $entry)) {
+        if (preg_match('/^msgid "(.+)"$/m', $entry, $mm)) {
+            $emptyFr[] = $mm[1];
+        } elseif (preg_match('/^msgid ""\R"(.+)"$/m', $entry, $mm)) {
+            $emptyFr[] = $mm[1] . '…';
+        } else {
+            $emptyFr[] = '(multiline)';
+        }
+    }
+}
+$expect($emptyFr === [], 'plugin/locales/fr_FR.po has no untranslated strings' . ($emptyFr === [] ? '' : ': ' . implode(', ', $emptyFr)));
+
+// --- Every plugin/tests/*_test.php is invoked by scripts/test-php.sh ---------------------
+$testPhpSh = $read('scripts/test-php.sh');
+$phpTests = glob("$root/plugin/tests/*_test.php") ?: [];
+sort($phpTests);
+foreach ($phpTests as $testFile) {
+    $base = basename($testFile);
+    $expect(str_contains($testPhpSh, "plugin/tests/$base"), "scripts/test-php.sh runs plugin/tests/$base");
 }
 
 exit($failures === 0 ? 0 : 1);
