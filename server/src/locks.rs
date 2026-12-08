@@ -15,7 +15,7 @@
 //! Locks are advisory, like presence: GLPI still accepts any authorized update.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use fred::prelude::*;
@@ -74,22 +74,28 @@ pub struct Holder {
 pub const REASONS: [&str; 2] = ["solution", "pending"];
 
 /// Takes the lock, renews it (same connection, updating its reason) or returns the
-/// current holder. ARGV: conn, holder JSON, force ("1"), ttl ms.
+/// current holder. ARGV: conn, holder JSON, force ("1"), ttl ms, expected_prev_conn (CAS on force).
 /// Returns "1" or "0" (changed for the others or not) followed by the stored JSON.
 const ACQUIRE: &str = r#"
 local cur = redis.call('GET', KEYS[1])
-if cur and ARGV[3] ~= '1' then
+if cur then
   local h = cjson.decode(cur)
-  if h.conn ~= ARGV[1] then return '0' .. cur end
-  local n = cjson.decode(ARGV[2])
-  if h.reason ~= n.reason then
-    h.reason = n.reason
-    local v = cjson.encode(h)
-    redis.call('SET', KEYS[1], v, 'PX', ARGV[4])
-    return '1' .. v
+  if ARGV[3] == '1' then
+    if h.conn ~= ARGV[1] and h.conn ~= ARGV[5] then
+      return '0' .. cur
+    end
+  else
+    if h.conn ~= ARGV[1] then return '0' .. cur end
+    local n = cjson.decode(ARGV[2])
+    if h.reason ~= n.reason then
+      h.reason = n.reason
+      local v = cjson.encode(h)
+      redis.call('SET', KEYS[1], v, 'PX', ARGV[4])
+      return '1' .. v
+    end
+    redis.call('PEXPIRE', KEYS[1], ARGV[4])
+    return '0' .. cur
   end
-  redis.call('PEXPIRE', KEYS[1], ARGV[4])
-  return '0' .. cur
 end
 redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[4])
 return '1' .. ARGV[2]
@@ -120,6 +126,27 @@ pub struct Locks {
     ttl_ms: u64,
     /// Last state pushed per local room and scope, to push only changes.
     known: Mutex<HashMap<(Room, Scope), Option<Holder>>>,
+    /// Per-room weak lock serializing `refresh` even across empty -> re-join transitions
+    /// without ever leaking entries once no refresh is active.
+    refresh_locks: Mutex<HashMap<Room, Weak<tokio::sync::Mutex<()>>>>,
+}
+
+/// Removes a room's `Weak` entry from `refresh_locks` once the last active `refresh` drops it.
+struct RefreshLockGuard<'a> {
+    map: &'a Mutex<HashMap<Room, Weak<tokio::sync::Mutex<()>>>>,
+    room: Room,
+    lock: Option<Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl Drop for RefreshLockGuard<'_> {
+    fn drop(&mut self) {
+        // Drop our `Arc` BEFORE checking `strong_count` so no entry lingers when count hits 0.
+        self.lock.take();
+        let mut map = self.map.lock().expect("locks poisoned");
+        if map.get(&self.room).is_some_and(|w| w.strong_count() == 0) {
+            map.remove(&self.room);
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -136,6 +163,7 @@ impl Locks {
             instance: Uuid::new_v4().to_string(),
             ttl_ms: ttl_secs.max(1) * 1000,
             known: Mutex::default(),
+            refresh_locks: Mutex::default(),
         })
     }
 
@@ -167,7 +195,8 @@ impl Locks {
     }
 
     /// Takes or renews the lock. With `force`, takes it from a holder whose tab is
-    /// inactive or gone. Returns the holder afterwards (us, or whoever keeps it).
+    /// inactive or gone (compare-and-swap on the observed previous holder to prevent TOCTOU
+    /// takeover of a newly-active holder). Returns the holder afterwards (us, or whoever keeps it).
     pub async fn acquire(
         &self,
         room: &Room,
@@ -175,7 +204,16 @@ impl Locks {
         me: Holder,
         force: bool,
     ) -> Result<Option<Holder>, LockError> {
-        let force = force && self.can_take_over(room, scope, &me.conn).await;
+        let expected_prev = if force {
+            self.takeover_target(room, scope, &me.conn).await
+        } else {
+            None
+        };
+        let (force_flag, prev_conn) = match expected_prev {
+            Some(Some(prev)) => ("1", prev),
+            Some(None) => ("0", String::new()),
+            None => ("0", String::new()),
+        };
         let me_conn = me.conn.clone();
         let json = serde_json::to_string(&me).expect("holder serializes");
         let cur: String = self
@@ -187,8 +225,9 @@ impl Locks {
                     vec![
                         me.conn.clone(),
                         json.clone(),
-                        if force { "1" } else { "0" }.to_string(),
+                        force_flag.to_string(),
                         self.ttl_ms.to_string(),
+                        prev_conn.clone(),
                     ],
                 )
                 .await
@@ -241,21 +280,24 @@ impl Locks {
         }
     }
 
-    /// The holder's tab is inactive (presence says so) or its connection is gone.
-    async fn can_take_over(&self, room: &Room, scope: Scope, me: &str) -> bool {
+    /// If the current holder's tab is inactive or gone, returns `Some(Some(prev_conn))` for
+    /// atomic CAS takeover; `Some(None)` if unlocked; `None` if active or already held by `me`
+    /// (so same-connection renewals take the renewal path without overwriting `since`).
+    async fn takeover_target(&self, room: &Room, scope: Scope, me: &str) -> Option<Option<String>> {
         let Ok(Some(h)) = self.holder(room, scope).await else {
-            return true;
+            return Some(None);
         };
         if h.conn == me {
-            return true;
+            return None;
         }
-        match self.store.presence_list(room).await {
+        let inactive_or_gone = match self.store.presence_list(room).await {
             Ok(entries) => match entries.get(&h.conn) {
                 Some(raw) => serde_json::from_str::<Entry>(raw).is_ok_and(|e| !e.active),
                 None => true, // left the item
             },
             Err(_) => false,
-        }
+        };
+        inactive_or_gone.then_some(Some(h.conn))
     }
 
     /// Re-reads the lock locally, then tells the other instances.
@@ -274,11 +316,35 @@ impl Locks {
 
     /// Pushes the current holder to local members if it changed.
     pub async fn refresh(&self, room: &Room, scope: Scope) {
+        if !self.hub.has_room(room) {
+            self.forget(room);
+            return;
+        }
+        let lock = {
+            let mut locks = self.refresh_locks.lock().expect("locks poisoned");
+            if let Some(existing) = locks.get(room).and_then(Weak::upgrade) {
+                existing
+            } else {
+                let fresh = Arc::new(tokio::sync::Mutex::new(()));
+                locks.insert(room.clone(), Arc::downgrade(&fresh));
+                fresh
+            }
+        };
+        let _cleanup = RefreshLockGuard {
+            map: &self.refresh_locks,
+            room: room.clone(),
+            lock: Some(Arc::clone(&lock)),
+        };
+        let _guard = lock.lock().await;
         let Ok(holder) = self.holder(room, scope).await else {
             return;
         };
         {
             let mut known = self.known.lock().expect("locks poisoned");
+            if !self.hub.has_room(room) {
+                known.retain(|(r, _), _| r != room);
+                return;
+            }
             let k = (room.clone(), scope);
             if known.get(&k) == Some(&holder) {
                 return;

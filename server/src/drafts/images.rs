@@ -178,6 +178,7 @@ impl Drafts {
             self.key(room, kind, draft_id),
             self.image_key(room, kind, draft_id, image_id),
             self.image_index_key(room, kind, draft_id),
+            self.index_key(room),
         ];
         let args = vec![
             caller_conn.to_string(),
@@ -185,6 +186,8 @@ impl Drafts {
             json,
             self.ttl_secs.to_string(),
             MAX_IMAGES_PER_DRAFT.to_string(),
+            Self::index_field(kind, draft_id),
+            super::MAX_DRAFTS_PER_ROOM.to_string(),
         ];
         let res: String = self
             .store
@@ -201,6 +204,7 @@ impl Drafts {
             "ok" => Ok(()),
             "locked" => Err(DraftError::LockedImage),
             "too_many" => Err(DraftError::TooManyImages),
+            "too_many_drafts" => Err(DraftError::TooManyDrafts),
             _ => Err(DraftError::Unavailable),
         }
     }

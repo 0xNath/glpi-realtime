@@ -9,6 +9,7 @@
 //!   of tabs), only when it changes. A joining connection always gets it.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -77,12 +78,24 @@ struct Changed {
     from: String,
 }
 
+struct LocalMember {
+    tx: mpsc::Sender<Message>,
+    anon_view: Arc<AtomicBool>,
+    /// Last serialized [`Entry`] written to Valkey, re-inserted on heartbeat if Valkey lost it.
+    entry_json: String,
+}
+
+struct LocalWatcher {
+    tx: mpsc::Sender<Message>,
+    anon_view: Arc<AtomicBool>,
+}
+
 #[derive(Default)]
 struct LocalRoom {
-    members: HashMap<Uuid, mpsc::Sender<Message>>,
+    members: HashMap<Uuid, LocalMember>,
     /// Connections that only look at the list (search results): they receive the list but
     /// are not in it.
-    watchers: HashMap<Uuid, mpsc::Sender<Message>>,
+    watchers: HashMap<Uuid, LocalWatcher>,
     last_sent: Option<Vec<PresenceUser>>,
     /// Serializes refreshes of this room so that an older list never overwrites a newer one.
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
@@ -172,32 +185,56 @@ impl Presence {
         self.rooms.lock().expect("presence poisoned")
     }
 
-    pub async fn join(&self, room: &Room, conn: Uuid, entry: Entry, tx: mpsc::Sender<Message>) {
+    pub async fn join(
+        &self,
+        room: &Room,
+        conn: Uuid,
+        entry: Entry,
+        tx: mpsc::Sender<Message>,
+        anon_view: Arc<AtomicBool>,
+    ) {
+        let json = serde_json::to_string(&entry).expect("entry serializes");
         self.rooms()
             .entry(room.clone())
             .or_default()
             .members
-            .insert(conn, tx);
-        self.record(room, conn, &entry).await;
+            .insert(
+                conn,
+                LocalMember {
+                    tx,
+                    anon_view,
+                    entry_json: json.clone(),
+                },
+            );
+        self.record_json(room, conn, &json).await;
         self.announce(room).await;
         self.refresh(room, Some(conn)).await;
     }
 
-    /// Replaces the entry of a connection already in the room (activity change).
+    /// Replaces the entry of a connection already in the room (activity / composing / grant change).
     pub async fn update(&self, room: &Room, conn: Uuid, entry: Entry) {
-        if !self.has_room(room) || !self.record(room, conn, &entry).await {
+        let json = serde_json::to_string(&entry).expect("entry serializes");
+        let present = {
+            let mut rooms = self.rooms();
+            if let Some(m) = rooms.get_mut(room).and_then(|r| r.members.get_mut(&conn)) {
+                m.entry_json.clone_from(&json);
+                true
+            } else {
+                false
+            }
+        };
+        if !present || !self.record_json(room, conn, &json).await {
             return;
         }
         self.announce(room).await;
         self.refresh(room, None).await;
     }
 
-    /// Writes this connection's entry, with the field TTL the heartbeat renews.
-    async fn record(&self, room: &Room, conn: Uuid, entry: &Entry) -> bool {
-        let json = serde_json::to_string(entry).expect("entry serializes");
+    /// Writes this connection's JSON entry, with the field TTL the heartbeat renews.
+    async fn record_json(&self, room: &Room, conn: Uuid, json: &str) -> bool {
         let res = self
             .store
-            .presence_set(room, &conn.to_string(), &json, self.ttl_secs)
+            .presence_set(room, &conn.to_string(), json, self.ttl_secs)
             .await;
         if let Err(e) = &res {
             warn!(error = %e, %room, "presence: cannot record entry");
@@ -217,12 +254,18 @@ impl Presence {
     }
 
     /// Follows a room's list without being in it (list pages). The current list is sent.
-    pub async fn watch(&self, room: &Room, conn: Uuid, tx: mpsc::Sender<Message>) {
+    pub async fn watch(
+        &self,
+        room: &Room,
+        conn: Uuid,
+        tx: mpsc::Sender<Message>,
+        anon_view: Arc<AtomicBool>,
+    ) {
         self.rooms()
             .entry(room.clone())
             .or_default()
             .watchers
-            .insert(conn, tx);
+            .insert(conn, LocalWatcher { tx, anon_view });
         self.refresh(room, Some(conn)).await;
     }
 
@@ -280,7 +323,7 @@ impl Presence {
                 .filter_map(|v| serde_json::from_str::<Entry>(v).ok()),
         );
 
-        let targets: Vec<(Uuid, mpsc::Sender<Message>)> = {
+        let targets: Vec<(Uuid, mpsc::Sender<Message>, bool)> = {
             let mut rooms = self.rooms();
             let Some(r) = rooms.get_mut(room) else { return };
             let changed = r.last_sent.as_ref() != Some(&users);
@@ -289,9 +332,14 @@ impl Presence {
             }
             r.members
                 .iter()
-                .chain(r.watchers.iter())
-                .filter(|(id, _)| changed || Some(**id) == force)
-                .map(|(id, tx)| (*id, tx.clone()))
+                .map(|(id, m)| (*id, &m.tx, m.anon_view.load(Ordering::Acquire)))
+                .chain(
+                    r.watchers
+                        .iter()
+                        .map(|(id, w)| (*id, &w.tx, w.anon_view.load(Ordering::Acquire))),
+                )
+                .filter(|(id, _, _)| changed || Some(*id) == force)
+                .map(|(id, tx, anon)| (id, tx.clone(), anon))
                 .collect()
         };
         if targets.is_empty() {
@@ -304,10 +352,34 @@ impl Presence {
             },
             None,
         );
-        // Share the underlying UTF-8 Bytes buffer across all local room members and watchers.
-        let frame = Message::Text(text.into());
-        for (id, tx) in targets {
-            match tx.try_send(frame.clone()) {
+        // Pre-anonymize at most once per visibility class (plain vs anon_view) so each
+        // recipient's writer task hits the zero-parse fast path and shares `Utf8Bytes`.
+        let has_anon = text.contains("\"anon\"");
+        let (raw_text, mut plain_frame): (Option<String>, Option<Message>) = if has_anon {
+            (Some(text), None)
+        } else {
+            (None, Some(Message::Text(text.into())))
+        };
+        let mut anon_frame: Option<Message> = None;
+        for (id, tx, is_anon) in targets {
+            let frame = if !has_anon {
+                plain_frame.as_ref().expect("plain frame").clone()
+            } else if is_anon {
+                let src = raw_text.as_deref().expect("raw text");
+                anon_frame
+                    .get_or_insert_with(|| {
+                        Message::Text(crate::avatar::anonymize(src, true).into_owned().into())
+                    })
+                    .clone()
+            } else {
+                let src = raw_text.as_deref().expect("raw text");
+                plain_frame
+                    .get_or_insert_with(|| {
+                        Message::Text(crate::avatar::anonymize(src, false).into_owned().into())
+                    })
+                    .clone()
+            };
+            match tx.try_send(frame) {
                 Ok(()) => metrics::counter!("rt_messages_out_total").increment(1),
                 Err(mpsc::error::TrySendError::Full(_)) => {
                     self.registry.close_conn(id, ByeReason::Slow);
@@ -334,6 +406,62 @@ impl Presence {
         self.rooms().contains_key(room)
     }
 
+    /// Re-inserts local presence entries that Valkey reported missing (`HEXPIRE = -2`, e.g.
+    /// after a Valkey restart or network partition exceeding `presence_ttl_secs`).
+    /// Re-reads and re-checks each entry around the async Valkey write so concurrent `leave`
+    /// or `update` (e.g. `regrant` clearing `draft_kinds`) can never be resurrected or clobbered.
+    async fn restore_missing(&self, missing: Vec<(Room, Vec<String>)>) {
+        for (room, conns) in missing {
+            let mut restored = false;
+            for conn_str in conns {
+                let Ok(id) = Uuid::parse_str(&conn_str) else {
+                    continue;
+                };
+                let Some(json) = self
+                    .rooms()
+                    .get(&room)
+                    .and_then(|r| r.members.get(&id))
+                    .map(|m| m.entry_json.clone())
+                else {
+                    continue;
+                };
+                if !self.record_json(&room, id, &json).await {
+                    continue;
+                }
+                // Re-verify after the await in case `leave` or `update` raced with us.
+                enum PostAction {
+                    Ok,
+                    Delete,
+                    Rewrite(String),
+                }
+                let action = {
+                    let rooms = self.rooms();
+                    match rooms.get(&room).and_then(|r| r.members.get(&id)) {
+                        None => PostAction::Delete,
+                        Some(m) if m.entry_json != json => {
+                            PostAction::Rewrite(m.entry_json.clone())
+                        }
+                        Some(_) => PostAction::Ok,
+                    }
+                };
+                match action {
+                    PostAction::Ok => restored = true,
+                    PostAction::Delete => {
+                        let _ = self.store.presence_del(&room, &conn_str).await;
+                    }
+                    PostAction::Rewrite(newer) => {
+                        if self.record_json(&room, id, &newer).await {
+                            restored = true;
+                        }
+                    }
+                }
+            }
+            if restored {
+                self.announce(&room).await;
+            }
+        }
+    }
+
     /// Keeps this instance's fields alive and notices entries that expired elsewhere.
     pub async fn heartbeat(self: Arc<Self>, every: Duration, mut stop: watch::Receiver<bool>) {
         let mut tick = tokio::time::interval(every);
@@ -347,8 +475,10 @@ impl Presence {
             if rooms.is_empty() {
                 continue;
             }
-            if let Err(e) = self.store.presence_touch(&rooms, self.ttl_secs).await {
-                warn!(error = %e, "presence: heartbeat failed");
+            match self.store.presence_touch(&rooms, self.ttl_secs).await {
+                Ok(missing) if !missing.is_empty() => self.restore_missing(missing).await,
+                Ok(_) => {}
+                Err(e) => warn!(error = %e, "presence: heartbeat failed"),
             }
             for (room, _) in &rooms {
                 self.refresh(room, None).await;

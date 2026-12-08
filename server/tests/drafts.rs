@@ -1045,3 +1045,168 @@ async fn regrant_and_downgrade_stop_private_draft_leak() {
 
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn draft_image_put_is_capped_by_room_draft_slots() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 95, "Alice").await;
+    grant(&vk, &alice, "Ticket:5", TECH).await;
+    let mut a = member(addr, &alice, "Ticket:5").await;
+    let png_b64 = "iVBORw0KGgoA";
+
+    // Upload 1 image to each of 8 distinct draft_ids (filling MAX_DRAFTS_PER_ROOM = 8).
+    for i in 0..8 {
+        let id = 10 + i as u64;
+        send(
+            &mut a,
+            json!({
+                "v": 1, "id": id, "t": "draft_image_put",
+                "room": "Ticket:5", "kind": "followup", "draft_id": format!("orphan_{i}"),
+                "image_id": "0000000000000001", "mime": "image/png", "data": png_b64
+            }),
+        )
+        .await;
+        let ok = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == id)
+            .await
+            .unwrap();
+        assert_eq!(ok["t"], "draft_image_ok");
+    }
+
+    // 9th distinct draft_id must be rejected with too_many_drafts (prevents unbounded Valkey RAM DoS).
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 99, "t": "draft_image_put",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "orphan_8",
+            "image_id": "0000000000000001", "mime": "image/png", "data": png_b64
+        }),
+    )
+    .await;
+    let err = recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 99)
+        .await
+        .unwrap();
+    assert_eq!(err["t"], "error");
+    assert_eq!(err["code"], "too_many_drafts");
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn draft_watch_nonexistent_draft_does_not_leak_watcher() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+    let alice = session(&vk, 96, "Alice").await;
+    let bob = session(&vk, 99, "Bob").await;
+    grant(&vk, &alice, "Ticket:5", TECH).await;
+    grant(&vk, &bob, "Ticket:5", TECH).await;
+    let mut a = member(addr, &alice, "Ticket:5").await;
+    let mut b = member(addr, &bob, "Ticket:5").await;
+
+    // Bob tries to watch a draft_id that does not exist yet: receives draft:null and is NOT stored as a watcher.
+    send(
+        &mut b,
+        json!({"v":1,"id":1,"t":"draft_watch","room":"Ticket:5","kind":"followup","draft_id":"ghost","on":true}),
+    )
+    .await;
+    let snap = next_t(&mut b, "draft").await.unwrap();
+    assert_eq!(snap["draft"], Value::Null);
+
+    // Later Alice creates "ghost": Bob must NOT receive any unsolicited draft content frame before/after draft_info.
+    send(
+        &mut a,
+        json!({"v":1,"id":2,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"ghost","html":"<p>later</p>"}),
+    )
+    .await;
+    let mut saw_draft = false;
+    let mut saw_info = false;
+    while let Some(m) = recv_within(&mut b, Duration::from_millis(350)).await {
+        if m["t"] == "draft" {
+            saw_draft = true;
+        }
+        if m["t"] == "draft_info" {
+            saw_info = true;
+        }
+    }
+    assert!(saw_info, "Bob should still receive draft_info");
+    assert!(
+        !saw_draft,
+        "watching a nonexistent draft must not register a persistent watcher entry"
+    );
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn pre_draft_image_reservation_is_bound_to_uploader_and_promoted_on_write() {
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.drafts.ttl_secs = 3600;
+    let (srv, addr) = start(cfg).await;
+    let alice = session(&vk, 101, "Alice").await;
+    let bob = session(&vk, 102, "Bob").await;
+    grant(&vk, &alice, "Ticket:5", TECH).await;
+    grant(&vk, &bob, "Ticket:5", TECH).await;
+    let mut a = member(addr, &alice, "Ticket:5").await;
+    let mut b = member(addr, &bob, "Ticket:5").await;
+    let png_b64 = "iVBORw0KGgoA";
+
+    // Alice uploads a pasted image BEFORE sending her first `draft` frame.
+    send(
+        &mut a,
+        json!({
+            "v": 1, "id": 1, "t": "draft_image_put",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "pre1",
+            "image_id": "0000000000000001", "mime": "image/png", "data": png_b64
+        }),
+    )
+    .await;
+    assert_eq!(
+        recv_matching(&mut a, Duration::from_secs(3), |m| m["id"] == 1)
+            .await
+            .unwrap()["t"],
+        "draft_image_ok"
+    );
+
+    // Pre-draft reservation TTL must be short (<= 60 s), not full 3600 s.
+    let pre_ttl: i64 = vk
+        .client
+        .ttl("rt:di:Ticket:5:followup:pre1:0000000000000001")
+        .await
+        .unwrap();
+    assert!(
+        (1..=60).contains(&pre_ttl),
+        "pre-draft image TTL must be capped at 60 s, got {pre_ttl}"
+    );
+
+    // Bob cannot poison or hijack Alice's reserved pre-draft image slot.
+    send(
+        &mut b,
+        json!({
+            "v": 1, "id": 2, "t": "draft_image_put",
+            "room": "Ticket:5", "kind": "followup", "draft_id": "pre1",
+            "image_id": "0000000000000001", "mime": "image/png", "data": png_b64
+        }),
+    )
+    .await;
+    let err = recv_matching(&mut b, Duration::from_secs(3), |m| m["id"] == 2)
+        .await
+        .unwrap();
+    assert_eq!(err["code"], "locked");
+
+    // Once Alice creates the draft, her pasted image TTL is promoted to full drafts.ttl_secs (3600 s).
+    send(
+        &mut a,
+        json!({"v":1,"id":3,"t":"draft","room":"Ticket:5","kind":"followup","draft_id":"pre1","html":"<p>with img</p>"}),
+    )
+    .await;
+    next_t(&mut a, "draft_info").await.unwrap();
+    let promoted_ttl: i64 = vk
+        .client
+        .ttl("rt:di:Ticket:5:followup:pre1:0000000000000001")
+        .await
+        .unwrap();
+    assert!(
+        promoted_ttl > 60,
+        "draft write must promote pre-uploaded image TTL to full ttl_secs, got {promoted_ttl}"
+    );
+    srv.stop().await.unwrap();
+}

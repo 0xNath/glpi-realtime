@@ -351,3 +351,38 @@ async fn self_service_users_see_agents_anonymized() {
     );
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn heartbeat_repopulates_presence_after_valkey_expiry() {
+    let vk = valkey_or_skip!();
+    let mut cfg = config(&vk);
+    cfg.presence.heartbeat_secs = 1;
+    cfg.presence.ttl_secs = 5;
+    let (srv, addr) = start(cfg).await;
+    let alice = session(&vk, 95, "Alice").await;
+    let bob = session(&vk, 96, "Bob").await;
+    grant(&vk, &alice, "Ticket:31", &[("read", "1")]).await;
+    grant(&vk, &bob, "Ticket:31", &[("read", "1")]).await;
+
+    let mut a = joined(addr, &alice, "Ticket:31").await;
+    recv_presence(&mut a, "Ticket:31").await;
+
+    // Simulate Valkey restart / >TTL partition wiping the presence hash while Alice stays connected.
+    let _: () = vk.client.del("rt:p:Ticket:31").await.unwrap();
+    // Wait for the presence heartbeat to detect the missing field (HEXPIRE = -2) and re-insert it.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+
+    let mut b = joined(addr, &bob, "Ticket:31").await;
+    let seen = recv_matching(&mut b, Duration::from_secs(3), |m| {
+        m["t"] == "presence"
+            && m["users"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|u| u["id"] == 95))
+    })
+    .await;
+    assert!(
+        seen.is_some(),
+        "heartbeat must re-insert expired local presence entries so Bob still sees Alice"
+    );
+    srv.stop().await.unwrap();
+}

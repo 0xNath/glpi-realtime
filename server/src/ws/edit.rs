@@ -46,10 +46,17 @@ impl Connection {
         }
         let mut me = self.holder();
         me.reason = reason;
-        if self.app.locks.acquire(&r, scope, me, force).await.is_err() {
-            return self.unavailable(id);
+        match self.app.locks.acquire(&r, scope, me, force).await {
+            Ok(holder) => self.out.send(
+                &ServerMsg::Lock {
+                    room: r.to_string(),
+                    scope,
+                    holder,
+                },
+                id,
+            ),
+            Err(_) => self.unavailable(id),
         }
-        self.send_lock_state(&r, scope, id).await
     }
 
     /// `unlock`: releases what this connection holds, if anything.
@@ -250,10 +257,17 @@ impl Connection {
             return Ok(());
         }
         match self.app.drafts.content(&r, kind, draft_id, &grant).await {
-            Some(text) => {
-                self.app
-                    .drafts
-                    .watch(&r, kind, draft_id, self.reg.id, self.ev_tx.clone(), grant);
+            Some((text, exists)) => {
+                if exists {
+                    self.app.drafts.watch(
+                        &r,
+                        kind,
+                        draft_id,
+                        self.reg.id,
+                        self.ev_tx.clone(),
+                        grant,
+                    );
+                }
                 self.out.text(text)
             }
             _ => self.error(ErrorCode::Forbidden, "cannot follow this draft", id),
@@ -415,6 +429,11 @@ impl Connection {
             Err(DraftError::TooManyImages) => {
                 self.error(ErrorCode::TooLarge, "too many images in draft", id)
             }
+            Err(DraftError::TooManyDrafts) => self.error(
+                ErrorCode::TooManyDrafts,
+                "too many active drafts in this room",
+                id,
+            ),
             Err(DraftError::InvalidImage) => self.error(ErrorCode::BadRequest, "invalid image", id),
             Err(_) => self.unavailable(id),
         }
