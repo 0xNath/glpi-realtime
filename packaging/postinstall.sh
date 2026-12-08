@@ -6,7 +6,8 @@ set -e
 upgrade=0
 case "${1:-}" in
     configure) [ -z "${2:-}" ] || upgrade=1 ;;
-    2) upgrade=1 ;;
+    ""|*[!0-9]*) ;;
+    *) if [ "$1" -ge 2 ]; then upgrade=1; fi ;;
 esac
 
 CONF=/etc/glpi-realtime/config.toml
@@ -22,7 +23,9 @@ if [ -d /run/systemd/system ]; then
     # An upgrade restarts the server if it runs; an installation never starts it: its
     # configuration must be adapted first.
     if [ "$upgrade" = 1 ]; then
-        systemctl try-restart glpi-realtime.service >/dev/null 2>&1 || true
+        if ! systemctl try-restart glpi-realtime.service; then
+            echo "glpi-realtime: warning: failed to restart glpi-realtime.service; run 'glpi-realtime --config $CONF --check' and 'journalctl -u glpi-realtime'." >&2
+        fi
     fi
 fi
 

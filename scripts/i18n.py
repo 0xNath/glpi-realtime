@@ -32,7 +32,7 @@ def extract():
            '"Content-Type: text/plain; charset=UTF-8\\n"', '"Content-Transfer-Encoding: 8bit\\n"', ""]
     for s, refs in sorted(found.items()):
         out += [f"#: {' '.join(refs)}"]
-        if "%s" in s or "%d" in s:
+        if re.search(r'%(?:\d+\$)?[sd]', s):
             out += ["#, php-format"]
         out += [f'msgid "{po_escape(s)}"', 'msgstr ""', ""]
     return "\n".join(out)

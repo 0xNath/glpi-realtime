@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { clientState, confirmIdentity, goto, login, useProfile, waitForFrame, expect, test, type Session } from "./helpers.ts";
+import { clientState, confirmIdentity, goto, login, ownItems, useProfile, waitForFrame, expect, test, type Session } from "./helpers.ts";
 
 // Changes a profile's rights: its users' grants go (RightsWatch), whatever else runs.
 test.use({ exclusive: true });
@@ -81,4 +81,58 @@ test("a profile without the right has no plugin, at once and both ways", async (
 
   await bob.context.close();
   await carol.context.close();
+});
+
+test("allowed_groups restricts the plugin to selected groups and immediately revokes excluded sessions", async ({ browser }) => {
+  const bob = await login(browser, "bob");
+  await goto(bob.page, "/plugins/realtime/front/config.php");
+  const form = bob.page.locator("#glpi-rt-settings");
+  await expect(form).toBeVisible();
+  const pilotBox = form.locator("label.form-check", { hasText: "rt-pilot" }).locator("input[name='allowed_groups[]']").first();
+  test.skip(!ownItems && (await pilotBox.count()) === 0, "rt-pilot group not seeded");
+
+  const alice = await login(browser, "alice", { fresh: true });
+  const carol = await login(browser, "carol", { fresh: true });
+  await waitForFrame(alice, (f) => f.t === "hello", "alice hello");
+  await waitForFrame(carol, (f) => f.t === "hello", "carol hello");
+  await expect.poll(() => clientState(alice.page)).toBe("open");
+  await expect.poll(() => clientState(carol.page)).toBe("open");
+
+  try {
+    // Restrict plugin to rt-pilot (contains rt-alice and rt-bob, excludes rt-carol).
+    await pilotBox.setChecked(true);
+    await Promise.all([bob.page.waitForEvent("load"), form.getByRole("button", { name: /^(save|enregistrer)$/i }).click()]);
+    await expect(bob.page.locator("body")).toContainText(/settings saved|réglages enregistrés/i);
+
+    // Carol's open WebSocket is immediately revoked on save; Alice stays connected.
+    await expect.poll(() => clientState(carol.page), { timeout: 20_000 }).toBe("revoked");
+    expect(await clientState(alice.page)).toBe("open");
+
+    const status = await carol.page.evaluate(async () => {
+      const root = (window as any).CFG_GLPI?.root_doc ?? "";
+      return (await fetch(`${root}/plugins/realtime/ajax/inbox.php`, { credentials: "same-origin" })).status;
+    });
+    expect(status, "excluded user gets 403 from ajax/inbox.php").toBe(403);
+
+    await goto(carol.page, "/front/central.php");
+    expect(await hasScript(carol.page), "excluded user gets no plugin script").toBe(false);
+  } finally {
+    await goto(bob.page, "/plugins/realtime/front/config.php");
+    const resetForm = bob.page.locator("#glpi-rt-settings");
+    await expect(resetForm).toBeVisible();
+    const boxes = resetForm.locator("input[name='allowed_groups[]']:checked");
+    const count = await boxes.count();
+    for (let i = 0; i < count; i++) {
+      await boxes.nth(0).setChecked(false);
+    }
+    await Promise.all([bob.page.waitForEvent("load"), resetForm.getByRole("button", { name: /^(save|enregistrer)$/i }).click()]);
+    await expect(bob.page.locator("body")).toContainText(/settings saved|réglages enregistrés/i);
+  }
+
+  // Once group restriction is removed, Carol regains the plugin on her next page load.
+  const helloBefore = carol.frames.length;
+  await goto(carol.page, "/front/central.php");
+  expect(await hasScript(carol.page)).toBe(true);
+  await expect.poll(() => carol.frames.slice(helloBefore).some((f) => f.t === "hello")).toBe(true);
+  await expect.poll(() => clientState(carol.page)).toBe("open");
 });

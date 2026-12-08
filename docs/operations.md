@@ -3,9 +3,9 @@
 ## Health
 
 ```bash
-glpi-realtime --healthcheck                                          # exit code 0: healthy
-curl --unix-socket /run/glpi-realtime/rt.sock http://localhost/health
-curl --unix-socket /run/glpi-realtime/rt.sock http://localhost/readyz
+sudo -u glpi-realtime glpi-realtime --healthcheck                    # exit code 0: healthy
+sudo curl --unix-socket /run/glpi-realtime/rt.sock http://localhost/health
+sudo curl --unix-socket /run/glpi-realtime/rt.sock http://localhost/readyz
 ```
 
 - `/health` checks that the process is up and can reach Valkey (`200` when healthy, `503`

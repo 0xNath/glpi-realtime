@@ -17,48 +17,76 @@ in `valkey.conf` to read-only session/grant key selectors (`%R~rt:s:* %R~rt:g:* 
     refreshes (permanently revoking stale tabs on cross-tab account/profile switches),
     scoped `BroadcastChannel` payloads to the active user/profile/interface, restricted
     sandboxed draft preview iframes to an explicit CSP (`default-src 'none'; img-src data:;
-    style-src 'unsafe-inline'`) with `<img src="data:image/...">` allowlisting only, and
+    style-src 'unsafe-inline'`) with `<img src="data:image/...">` allowlisting only,
+    bounded `sanitizeDraftHtml()` fixed-point loops against O(N²) CPU freezes, and
     redacted the authenticated user's name (`[redacted]`) from the `Copy diagnostics` JSON.
 - **Security** — Rust server & PHP plugin authorization hardening:
   - Enforced server-side `can(READ)` on `ajax/inbox.php` `read` (and non-deleted items in
     `InboxStore::canReadItem()`), bounded JSON body sizes (`Request::jsonBody`),
     strict GLPI 12 `Document::SEEPRIVATE` and `TicketValidation`/`ChangeValidation`
     visibility in live events and bell notifications, multi-entity helpdesk agent
-    anonymization (`User::getAnonymizedNameForUser()` per item entity), and `Health`
-    origin/port & `SettingsForm` validation hardening.
-  - Hardened Rust WebSocket cookie parsing (exact cookie-name matching), server-side
-    `draft_patch` / `draft_handoff` CAS & writer accounting, atomic `PUT_IMAGE` orphan
-    image purges, and `rt-server` least-privilege `%R~` Valkey ACL selectors.
-  - Hardened `.github/workflows/claude.yml` (`persist-credentials: false`, removed
-    `gh issue edit` from untrusted issue triage), `.github/workflows/ci.yml` (archive
-    checksum/attestation verification, `:latest` tag guard, pinned `cargo-fuzz@0.13.2`),
-    `deploy/install.sh` (private `0700` `mktemp -d` staging, `--no-dereference`, rollback on
-    `mv` failure, preflight `GLPI_USER`, configurable `GLPI_ADMIN`), and internal network
-    isolation in `deploy/examples/compose.yaml`.
+    anonymization (`User::getAnonymizedNameForUser()` per item entity), entity/profile-switch
+    grant revocation (`CHANGE_PROFILE` / `CHANGE_ENTITY`), private-item & validation bell
+    isolation, and `Health` origin/port & `SettingsForm` validation hardening.
+  - Closed Rust `sub`/`watch` TOCTOU and `Hub::broadcast_info` grant-filtering windows,
+    hardened WebSocket cookie parsing (exact byte-level cookie-name matching), rate-limited
+    WebSocket ping/pong frames and proportional `watch`/`activity` costs, refreshed pasted
+    image TTLs on draft updates, enforced `draft_handoff` / `draft_patch` CAS & writer
+    accounting, atomic `PUT_IMAGE` orphan image purges, and `rt-server` least-privilege
+    `%R~` Valkey ACL selectors.
+  - Hardened `.github/workflows/claude.yml` (split `triage` into a read-only Claude job
+    with `docs/**`-scoped allowlisted tools and a separate `triage_post` job pinned to the
+    triggering issue number, plus `persist-credentials: false`), `.github/workflows/ci.yml`
+    (archive checksum/attestation verification, Dependabot-sourced Valkey image, `:latest`
+    semver/non-prerelease tag guard on tag pushes, pinned `cargo-fuzz@0.13.2`, `--locked`
+    scripts), `deploy/examples/apache-glpi.conf` (`<LocationMatch "^/ws$">`), `packaging/`
+    (GPL `LICENSE` in `.deb`/`.rpm`/OCI image, pre-existing group & RPM `$1 >= 2` handling,
+    non-silent upgrade restart failures), `deploy/install.sh` (private `0700` `mktemp -d`
+    staging, `--no-dereference`, rollback on `mv` failure, preflight `GLPI_USER`,
+    configurable `GLPI_ADMIN`), and internal network isolation in
+    `deploy/examples/compose.yaml`.
 - **Performance & scalability**:
   - Eliminated N+1 SQL queries in `InboxAlerts` (`Directory::notifiedBatch()` scoped &
-    chunked per `items_id`) and `GlpiDirectory::dueRecalls()`, paginated `dueTickets()`,
-    split `InboxStore::list(withRead: true)` onto `KEY user_unread` without filesort while
-    prioritizing unread/unassigned items, added `KEY date_creation` for `InboxStore::purge()`,
-    fixed `GlpiDirectory::others()` for `Change`/`Problem` (`CommonITILObject::READALL`),
-    and short-circuited `InboxRecorder::record()` and `Inbox::cronSlaalert()` when
-    `feature_bell=0`.
+    chunked per `items_id`, batched `actorsBatch()` / `membersByGroup()` without cross-group
+    `LIMIT` starvation / `projectTaskMembers()`), `InboxStore::write()` (chunked existing
+    unread lookups), `SharedRead::propagate()` (chunked multi-row `'seen'` inserts and
+    coalesced `InboxCache` invalidation), and `GlpiDirectory::dueRecalls()`; paginated
+    `dueTickets()`, split `InboxStore::list(withRead: true)` onto `KEY user_unread` without
+    filesort while prioritizing unread/unassigned items, added `KEY date_creation` for
+    `InboxStore::purge()`, fixed `GlpiDirectory::others()` for `Change`/`Problem`
+    (`CommonITILObject::READALL`), and short-circuited `InboxRecorder::record()` and
+    `Inbox::cronSlaalert()` when `feature_bell=0`.
+  - Decoupled Rust pub/sub reader & coalescing workers across presence, locks, and drafts
+    with bounded concurrency, chunked pipelined `restore_missing`, `MAX_PRESENCE_USERS`
+    cap, pre-encoded per-visibility-class fan-out frames (zero JSON re-parsing), and
+    pre-initialized alert counters at server startup.
   - Pipelined `SessionToken::ensure()` TTL refreshes, pruned dead hashes from `rt:us:{uid}`
-    in `RightsWatch::flush()`, decoupled Rust presence heartbeat from `Locks::refresh`,
-    gated stale regrants, and fixed `MutationObserver` DOM Level 0 `<form><input name="id">`
-    shadowing & `SharedHub` transport liveness/recovery in the browser client.
-- **Reliability & i18n**:
-  - Added per-user `_g` generation tokens in `InboxCache` (closing concurrent
-    `invalidateUsers()` write races) and immediate `SharedRead` cache invalidation; closed
-    dirty persistent `phpredis` sockets on `Valkey::fail()`; ordered session-key deletion
-    before grant cleanup on logout/revocation; fixed `SolutionGuard` shutdown registration
-    and exception unlock; added UTF-8-safe `VARCHAR(255)`-bounded `InboxBuffer::encodeDetail()`
-    and `JSON_INVALID_UTF8_SUBSTITUTE` on `Events`; cleaned up `ProjectTaskTeam` purge rows.
+    in `RightsWatch::flush()`, reduced `ActivityTracker` timer churn to a single lazy timer,
+    avoided redundant `N+1` inbox reload in `InboxPage.markSelected()`, and fixed
+    `MutationObserver` DOM Level 0 `<form><input name="id">` shadowing & `SharedHub`
+    transport liveness/recovery in the browser client.
+- **Reliability, UX & i18n**:
+  - Fixed `LiveTimeline` validation request/answer key collisions (`data-item-action`),
+    detached-DOM `refresh()` rollbacks, lost solution-lock renewal, GLPI tab-reload
+    `attach()`, and jump-pill disconnect dismissal; fixed `FieldsEditor` active-holder
+    "Take over" button visibility and clean-focus `"lost"` lockout; hardened
+    `InboxController` cross-tab load races, Bell `Escape` vs Preferences modal, `InboxPage`
+    vanished filter resets, `ListPresence` transient failure & Valkey-restart re-grant
+    recovery, `Chime` persistent audio unlock listeners, `Toasts` hover dismissal & bounded
+    deduplication, and draft size/handoff/local-storage quota eviction & iframe reuse.
+  - Unblocked `SolutionGuard` on reopened tickets with historical accepted solutions,
+    hardened fail-open plugin hooks, added per-user `_g` generation tokens in `InboxCache`
+    and immediate `SharedRead` cache invalidation; closed dirty persistent `phpredis`
+    sockets on `Valkey::fail()`; ordered session-key deletion before grant cleanup on
+    logout/revocation; fixed `Api::VALID_ITEMTYPE` for class names with digits; added
+    UTF-8-safe `VARCHAR(255)`-bounded `InboxBuffer::encodeDetail()` and
+    `JSON_INVALID_UTF8_SUBSTITUTE` on `Events`; cleaned up `ProjectTaskTeam` purge rows.
   - Completed 100% of German (`de_DE`), Spanish (`es_ES`), Italian (`it_IT`), and Brazilian
     Portuguese (`pt_BR`) plugin (`.po`/`.mo`) and browser (`client/*.json`) translations,
-    with permanent CI invariants for `.mo` catalog parity, `client-template.json` freshness,
-    placeholder parity, workflow hardening, version parity, and multi-tab / `draft_patch` /
-    `draft_handoff` E2E specs.
+    fixed positional `%1$s` `php-format` extraction in `scripts/i18n.py`, declared Rust
+    MSRV `1.89` in `server/Cargo.toml` and `CONTRIBUTING.md`, aligned protocol/security/install
+    docs with code, and expanded E2E & CI invariants (`allowed_groups`, `InboxCache`,
+    `draft_patch`/`draft_handoff`, pasted draft images, worker cookie-save serialization).
 
 ## 1.1.0 (2026-12-08)
 

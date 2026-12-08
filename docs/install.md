@@ -76,7 +76,7 @@ sudo useradd --system --no-create-home --shell /usr/sbin/nologin glpi-realtime
 sudo install -d -m 750 -o root -g glpi-realtime /etc/glpi-realtime
 sudo install -m 640 -o root -g glpi-realtime deploy/examples/config.toml.example /etc/glpi-realtime/config.toml
 sudoedit /etc/glpi-realtime/config.toml      # allowed_origins, listen.group, valkey.url
-glpi-realtime --config /etc/glpi-realtime/config.toml --check
+sudo -u glpi-realtime glpi-realtime --config /etc/glpi-realtime/config.toml --check
 
 sudo cp deploy/examples/glpi-realtime.service /etc/systemd/system/
 sudoedit /etc/systemd/system/glpi-realtime.service   # SupplementaryGroups
@@ -144,12 +144,14 @@ level, see the example):
 ```nginx
 location = /ws {
     limit_req zone=glpi_ws burst=20 nodelay;
+    limit_req_status 429;
     limit_except GET { deny all; }
     proxy_pass http://glpi_realtime;              # upstream: unix:/run/glpi-realtime/rt.sock
     proxy_http_version 1.1;
     proxy_set_header Upgrade    $http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_set_header Host       $host;
+    proxy_connect_timeout 5s;
     proxy_read_timeout 5m;                        # > ping_interval_secs, idle_timeout_secs
     proxy_send_timeout 5m;
     proxy_buffering off;
@@ -159,13 +161,13 @@ location = /ws {
 Apache httpd ≥ 2.4.47 (`proxy`, `proxy_http`), inside the GLPI `VirtualHost`:
 
 ```apache
-ProxyPass "/ws" "unix:/run/glpi-realtime/rt.sock|http://localhost/ws" upgrade=websocket timeout=300 connectiontimeout=5
 ProxyPreserveHost On
-<Location "/ws">
+<LocationMatch "^/ws$">
     <LimitExcept GET>
         Require all denied
     </LimitExcept>
-</Location>
+    ProxyPassMatch "unix:/run/glpi-realtime/rt.sock|http://localhost" upgrade=websocket timeout=300 connectiontimeout=5
+</LocationMatch>
 ```
 
 Only `/ws` goes to the server: its `/health`, `/readyz` and `/metrics` (same socket) are
@@ -235,7 +237,7 @@ starts the server on installation (the configuration must be adapted first) and 
 it on upgrade if it runs. Then:
 
 1. Adapt `/etc/glpi-realtime/config.toml` (`allowed_origins`, `listen.group`, `[valkey]`)
-   and check it: `glpi-realtime --config /etc/glpi-realtime/config.toml --check`.
+   and check it: `sudo -u glpi-realtime glpi-realtime --config /etc/glpi-realtime/config.toml --check`.
 2. Give the server its groups without editing the package's unit, with a drop-in
    (`sudo systemctl edit glpi-realtime`):
 

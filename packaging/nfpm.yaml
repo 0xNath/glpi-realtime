@@ -53,6 +53,8 @@ contents:
     type: tree
   - src: CHANGELOG.md
     dst: /usr/share/doc/glpi-realtime/CHANGELOG.md
+  - src: LICENSE
+    dst: /usr/share/doc/glpi-realtime/LICENSE
   - src: README.md
     dst: /usr/share/doc/glpi-realtime/README.md
 

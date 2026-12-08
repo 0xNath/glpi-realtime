@@ -190,11 +190,20 @@ export const test = base.extend<{ exclusive: boolean; lock: void; closeSessions:
   closeSessions: [
     async ({ lock: _ }, use, testInfo) => {
       await use();
-      for (const c of open) await c.close().catch(() => {});
+      for (const c of open) {
+        await pendingSaves.get(c)?.catch(() => {});
+        const who = reusing.get(c);
+        if (who) {
+          const cookies = await c.cookies().catch(() => null);
+          if (cookies) saved.set(who, { cookies, origins: [] });
+        }
+        pendingSaves.delete(c);
+        await c.close().catch(() => {});
+      }
       open.clear();
       const violations = cspViolations.splice(0);
-      expect(violations, "Content-Security-Policy violations (GLPI 13 and later)").toEqual([]);
       const mine = created.splice(0);
+      expect(violations, "Content-Security-Policy violations (GLPI 13 and later)").toEqual([]);
       if (mine.length > 0 && (testInfo.status === "passed" || testInfo.status === "skipped")) {
         await seed(mine.flatMap((i) => ["--purge", i]));
       }
@@ -283,6 +292,8 @@ function password(who: Who): string {
 const saved = new Map<Who, Awaited<ReturnType<BrowserContext["storageState"]>>>();
 /** The open contexts using a saved session, and whose: a second one of the same account logs in. */
 const reusing = new Map<BrowserContext, Who>();
+/** Pending async cookie snapshots per context so closeSessions awaits them before closing. */
+const pendingSaves = new Map<BrowserContext, Promise<void>>();
 
 /**
  * The cookies GLPI sets later in a context using the saved session go into the saved
@@ -292,6 +303,7 @@ const reusing = new Map<BrowserContext, Who>();
  */
 function follow(context: BrowserContext): void {
   let saving = Promise.resolve();
+  pendingSaves.set(context, saving);
   context.on("response", (r) => {
     if (!reusing.has(context)) return;
     saving = saving
@@ -302,6 +314,7 @@ function follow(context: BrowserContext): void {
         if (who) saved.set(who, { cookies, origins: [] });
       })
       .catch(() => {}); // context closed meanwhile
+    pendingSaves.set(context, saving);
   });
 }
 
@@ -324,6 +337,7 @@ export async function login(browser: Browser, who: Who, options: BrowserContextO
   context.on("close", () => {
     open.delete(context);
     reusing.delete(context);
+    pendingSaves.delete(context);
   });
   watchBrowser(context, who);
   await context.addInitScript(() =>

@@ -7,6 +7,8 @@
 namespace GlpiPlugin\Rtseed\Console;
 
 use Glpi\Console\AbstractCommand;
+use Group;
+use Group_User;
 use Profile;
 use Profile_User;
 use Symfony\Component\Console\Input\InputInterface;
@@ -80,8 +82,23 @@ final class SeedCommand extends AbstractCommand
             }
         }
         $alice = $this->user('rt-alice', 'Alice', 'Martin', $passwords['alice'], ['Technician']);
-        $this->user('rt-bob', 'Bob', 'Durand', $passwords['bob'], ['Super-Admin', 'Technician']);
+        $bob = $this->user('rt-bob', 'Bob', 'Durand', $passwords['bob'], ['Super-Admin', 'Technician']);
         $carol = $this->user('rt-carol', 'Carol', 'Petit', $passwords['carol'], ['Technician', 'Self-Service']);
+        // Pilot group for allowed_groups E2E coverage: includes rt-alice and rt-bob, excludes rt-carol.
+        $group = new Group();
+        if ($group->getFromDBByCrit(['name' => 'rt-pilot'])) {
+            $pilotGroupId = (int) $group->getID();
+        } else {
+            $pilotGroupId = (int) $group->add(['name' => 'rt-pilot', 'entities_id' => 0, 'is_recursive' => 1]);
+        }
+        if ($pilotGroupId <= 0) {
+            throw new \RuntimeException('Cannot create rt-pilot group');
+        }
+        $gu = new Group_User();
+        $gu->deleteByCriteria(['groups_id' => $pilotGroupId], true);
+        foreach ([$alice, $bob] as $uid) {
+            $gu->add(['groups_id' => $pilotGroupId, 'users_id' => $uid]);
+        }
         // Data of the plugin, which upgrades must keep: rt-carol's notification preferences.
         // (Upgrade tests seed an older plugin, where Inbox kept the preferences.)
         if (class_exists(\GlpiPlugin\Realtime\InboxPreferences::class)) {

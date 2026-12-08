@@ -41,7 +41,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=glpi.example.org \
 chmod 644 "$TMP/ssl/"*.pem
 
 echo "== Server"
-cargo build -q --manifest-path "$ROOT/server/Cargo.toml"
+cargo build --locked -q --manifest-path "$ROOT/server/Cargo.toml"
 BIN="$ROOT/server/target/debug/glpi-realtime"
 check "config.toml.example" "$BIN" --config "$EX/config.toml.example" --check
 check "deploy/container/config.toml (with the variable the image needs)" \
@@ -112,6 +112,51 @@ Include /conf/apache-glpi.conf
 EOF
 check "apache-glpi.conf" run -v "$TMP/httpd.conf:/conf/httpd.conf:ro" -v "$EX/apache-glpi.conf:/conf/apache-glpi.conf:ro" \
     -v "$TMP/ssl:/etc/ssl/glpi:ro" "$HTTPD" sh -c 'mkdir -p /var/www/glpi/public && httpd -t -f /conf/httpd.conf'
+sed -E 's/<VirtualHost \*:443>/<VirtualHost *:18443>/; /^\s*SSL/d' "$EX/apache-glpi.conf" > "$TMP/apache-routing.conf"
+cat > "$TMP/httpd-routing.conf" <<'EOF'
+Include conf/httpd.conf
+LoadModule proxy_module modules/mod_proxy.so
+LoadModule proxy_http_module modules/mod_proxy_http.so
+LoadModule rewrite_module modules/mod_rewrite.so
+Listen 18443
+ServerName glpi.example.org
+ErrorLog /tmp/err.log
+LogLevel proxy:debug
+Include /conf/apache-routing.conf
+EOF
+cat > "$TMP/apache-routing.sh" <<'EOF2'
+set -eu
+mkdir -p /var/www/glpi/public
+printf 'ok\n' > /var/www/glpi/public/index.php
+httpd -f /conf/httpd-routing.conf
+for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/18443) 2>/dev/null && break; sleep 0.1; done
+req() {
+    exec 3<>/dev/tcp/127.0.0.1/18443
+    printf '%s %s HTTP/1.1\r\nHost: glpi.example.org\r\nConnection: close\r\n\r\n' "$1" "$2" >&3
+    read -r status <&3
+    exec 3>&-
+    printf '%s' "$status" | tr -d '\r'
+}
+expect() {
+    got=$(req "$1" "$2")
+    case "$got" in
+        *" $3 "*) ;;
+        *) echo "apache routing: $1 $2 -> '$got' (want $3)"; cat /tmp/err.log; exit 1 ;;
+    esac
+}
+expect GET /ws 503
+expect POST /ws 403
+expect GET /ws/health 200
+expect GET /wsx 200
+grep -q 'connecting /ws to /run/glpi-realtime/rt.sock:0' /tmp/err.log || {
+    echo "apache routing: /ws was not forwarded verbatim to /ws on /run/glpi-realtime/rt.sock"
+    cat /tmp/err.log
+    exit 1
+}
+EOF2
+check "apache-glpi.conf: exact /ws routing" run -v "$TMP/httpd-routing.conf:/conf/httpd-routing.conf:ro" \
+    -v "$TMP/apache-routing.conf:/conf/apache-routing.conf:ro" -v "$TMP/apache-routing.sh:/conf/apache-routing.sh:ro" \
+    "$HTTPD" bash /conf/apache-routing.sh
 
 echo "== Caddy"
 check "Caddyfile.example" run -e GLPI_HOST=glpi.example.org -v "$EX/Caddyfile.example:/etc/caddy/Caddyfile:ro" "$CADDY" \

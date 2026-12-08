@@ -13,7 +13,7 @@ if grep -rn "waitForTimeout" "$ROOT/e2e/tests"; then
 fi
 
 echo "== Rust (unit + integration + interop)"
-(cd "$ROOT/server" && cargo clippy --all-targets -q -- -D warnings && cargo test -q)
+(cd "$ROOT/server" && cargo clippy --all-targets --locked -q -- -D warnings && cargo test --locked -q)
 
 echo "== Rust dependencies: licenses, sources, duplicates (server/deny.toml)"
 # Offline and under a second. Advisories need the RustSec database: the CI's audit job

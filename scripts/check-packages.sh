@@ -47,6 +47,7 @@ fresh)
     grep -q '^ExecStart=/usr/bin/glpi-realtime ' /usr/lib/systemd/system/glpi-realtime.service || fail "unit"
     ! grep -q '^SupplementaryGroups=' /usr/lib/systemd/system/glpi-realtime.service || fail "unit sets groups"
     [ -f /usr/lib/sysusers.d/glpi-realtime.conf ] || fail "sysusers"
+    [ -f /usr/share/doc/glpi-realtime/LICENSE ] || fail "missing LICENSE"
     echo "$out" | grep -q "installed, not started" || fail "no next steps"
     # Upgrade (same package again): the administrator's configuration stays.
     echo "# edited by the administrator" >> /etc/glpi-realtime/config.toml

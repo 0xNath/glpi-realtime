@@ -39,8 +39,13 @@ already prevents the cookie from being sent from another site).
   `see_private_document`, `see_validation`) filter item events, live draft deliveries and list-watch changes with
   the rules of GLPI's `canViewItem()` / `canView()`: a session never learns that a private
   followup, task, approval or GLPI 12 private document exists unless GLPI would show it.
-  Mentions (`@name`) inside private followups or tasks notify only users whose profile
-  grants `SEEPRIVATE` on the item's entity.
+  Mentions (`@name`) inside private followups notify only central users whose profile
+  grants `followup` `SEEPRIVATE` on the item's entity; mentions inside private tasks
+  notify only central users with `task` `SEEPRIVATE` on the item's entity, the task
+  technician (`users_id_tech`), and members of `groups_id_tech` with `task`
+  `SEEPRIVATEGROUPS`; mentions inside approvals (`validation`) notify only the
+  validation requester, the target approver(s), and central users with
+  `TicketValidation`/`ChangeValidation` rights on the item's entity.
 - Rights changes on an item (actor removed or demoted, entity moved) delete every grant on
   it. Members receive no further event, draft frame or watch notification until GLPI
   grants them again (`regrant`), and are removed from the item after 30 s otherwise. On `sub`, `watch`, and `resync`, the server also re-reads `rt:s:{hash}` so updated groups
@@ -189,8 +194,9 @@ systemd sandbox: dedicated user, no capabilities, read-only system, no home, pri
 
 - Anonymized agents are computed with the agent's own active entity (GLPI uses the
   viewer's): with different settings per entity, the agent's entity decides.
-- During the regrant window (≤ 30 s) a member who lost access still appears in presence
-  lists and sees them; they receive no event, draft frame or list-watch notification.
+- During the regrant window (≤ 30 s) a member who lost access still appears in others'
+  presence lists until removed or expired, but receives no further presence updates,
+  events, draft frames, or list-watch notifications.
 - On GLPI 12, private `Document_Item` attachments enforce private visibility; on GLPI 11
   (where documents have no private flag), documents attached to the item are announced to
   every reader of the ticket (kind and id only).

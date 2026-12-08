@@ -41,6 +41,16 @@ check "same version: only unreleased ones" "$(notes 0.3.0 0.3.0)" "Unreleased �
 check "versions compare as versions (0.10 after 0.9)" \
     "$(printf '## 0.10.0\n\nConfiguration: ten.\n\n## 0.9.0\n\nConfiguration: nine.\n' >"$T/v.md"; "$ROOT/deploy/notes.sh" 0.9.0 0.10.0 "$T/v.md")" "0.10.0 — Configuration: ten."
 check "no changelog: nothing" "$("$ROOT/deploy/notes.sh" 0.1.0 0.2.0 "$T/none.md")" ""
+check "notes.sh: Unreleased to Unreleased emits nothing" "$(notes Unreleased Unreleased)" ""
+check "notes.sh: Configuration paragraph without trailing blank line stops at next heading" \
+    "$(printf '## 0.2.0\n\nConfiguration: only two.\n## 0.1.0\n\n- Ordinary bullet.\n' >"$T/noblank.md"; "$ROOT/deploy/notes.sh" 0.1.0 0.2.0 "$T/noblank.md")" \
+    "0.2.0 — Configuration: only two."
+check "packaging/postinstall.sh: treats RPM count >= 2 (e.g. 3) as upgrade and warns on failed restart" \
+    "$(grep -q -- '-ge 2' "$ROOT/packaging/postinstall.sh" && ! grep -q 'try-restart glpi-realtime.service >/dev/null 2>&1' "$ROOT/packaging/postinstall.sh" && echo ok || echo no)" "ok"
+check "packaging/preinstall.sh: handles pre-existing glpi-realtime group" \
+    "$(grep -q 'getent group glpi-realtime' "$ROOT/packaging/preinstall.sh" && echo ok || echo no)" "ok"
+check "packaging/nfpm.yaml and Containerfile ship LICENSE" \
+    "$(grep -q '/usr/share/doc/glpi-realtime/LICENSE' "$ROOT/packaging/nfpm.yaml" && grep -q '/usr/share/doc/glpi-realtime/LICENSE' "$ROOT/deploy/container/Containerfile" && echo ok || echo no)" "ok"
 
 # deploy/install.sh refuses to upgrade a version older than the one it starts from; its
 # check runs before the root check, so a refusal says why even without sudo.
