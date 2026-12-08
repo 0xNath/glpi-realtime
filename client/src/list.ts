@@ -1,3 +1,4 @@
+import { jitter } from "./backoff.ts";
 import { h, icon } from "./dom.ts";
 import { own, register } from "./i18n.ts";
 import { composingLabel, labels, look, others } from "./presence.ts";
@@ -14,6 +15,8 @@ import { SEL } from "./glpi.ts";
 /** Rows a list page may follow at most (server: limits.max_watched_rooms). */
 export const MAX_ROWS = 200;
 export const MAX_AVATARS = 3;
+/** Upper bound (ms) of the random spread before re-granting list rows on reconnect/resync. */
+export const LIST_REGRANT_JITTER_MS = 3_000;
 /** Session storage key and max age for preserving scroll position across a banner refresh. */
 export const SCROLL_STORAGE_KEY = "glpi-rt-list-scroll";
 export const SCROLL_MAX_AGE_MS = 30_000;
@@ -63,6 +66,7 @@ const TEXT = register("list", {
 
 export interface ListClient {
   user: { id: number } | null;
+  state?: string;
   watch(rooms: string[]): void;
   on<K extends ServerMsg["t"]>(type: K, h: (msg: ServerMsgOf<K>) => void): () => void;
 }
@@ -70,14 +74,20 @@ export interface ListClient {
 export class ListPresence {
   private readonly doc: Document;
   private readonly client: ListClient;
-  private readonly grant: (items: string[]) => Promise<string[]>;
+  private readonly grant: (items: string[]) => Promise<string[] | null>;
   private readonly lang: string;
   private keys = "";
+  private hasScanned = false;
+  private sawHello = false;
   private keySet = new Set<string>();
+  private lastGranted: string[] = [];
+  private watchingRegrantKeys = "";
   private rowIndex = new Map<string, Element[]>();
   private followSeq = 0;
   private readonly users = new Map<string, PresenceUser[]>();
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private regrantTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly regrantJitterMs: number;
   /** Followed rows that changed since the list was displayed. */
   private readonly changed = new Set<string>();
   /** Changes may have been missed since the list was displayed (`resync`). */
@@ -85,13 +95,23 @@ export class ListPresence {
   private scrollRestored = false;
   private readonly reload: () => void;
 
-  constructor(doc: Document, client: ListClient, grant: (items: string[]) => Promise<string[]>, lang: string, reload?: () => void) {
+  constructor(
+    doc: Document,
+    client: ListClient,
+    grant: (items: string[]) => Promise<string[] | null>,
+    lang: string,
+    reload?: () => void,
+    regrantJitterMs = LIST_REGRANT_JITTER_MS,
+  ) {
     this.doc = doc;
     this.client = client;
     this.grant = grant;
     this.lang = lang;
     this.reload = reload ?? (() => doc.defaultView?.location.reload());
+    this.regrantJitterMs = regrantJitterMs;
+    this.sawHello = client.state === "open";
     client.on("presence", (m) => {
+      if (this.hasScanned && !this.keySet.has(m.room)) return;
       this.users.set(m.room, m.users);
       this.paint(m.room);
     });
@@ -103,12 +123,35 @@ export class ListPresence {
       this.paint(m.room);
       this.banner();
     });
+    // Reconnected after a drop or Valkey restart: re-grant watched rows (grants may have been evicted).
+    client.on("hello", () => {
+      if (!this.sawHello) {
+        this.sawHello = true;
+        return;
+      }
+      if (this.keySet.size > 0) {
+        this.watchingRegrantKeys = "";
+        this.regrantSoon();
+      }
+    });
     // Changes may have been missed (the server's link to GLPI's messages was cut): the
     // banner says the list may be out of date, until it is displayed again.
     client.on("resync", () => {
-      if (!this.keys) return;
-      this.stale = true;
-      this.banner();
+      if (this.keys) {
+        this.stale = true;
+        this.banner();
+      }
+      if (this.keySet.size > 0) {
+        this.watchingRegrantKeys = "";
+        this.regrantSoon();
+      }
+    });
+    // Server dropped watched rooms (e.g. grants expired or evicted after Valkey restart): re-grant once.
+    client.on("watching", (m) => {
+      if (this.lastGranted.length > 0 && m.rooms.length < this.lastGranted.length && this.watchingRegrantKeys !== this.keys) {
+        this.watchingRegrantKeys = this.keys;
+        this.regrantSoon();
+      }
     });
   }
 
@@ -147,6 +190,16 @@ export class ListPresence {
   scan(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.follow(), 300);
+  }
+
+  private regrantSoon(): void {
+    if (this.regrantTimer !== null) return;
+    const delay = this.regrantJitterMs > 0 ? jitter(this.regrantJitterMs) : 0;
+    this.regrantTimer = setTimeout(() => {
+      this.regrantTimer = null;
+      void this.follow(true);
+    }, delay);
+    (this.regrantTimer as { unref?: () => void }).unref?.();
   }
 
   private rows(): Map<string, Element[]> {
@@ -210,30 +263,45 @@ export class ListPresence {
     }
   }
 
-  private async follow(): Promise<void> {
+  private async follow(force = false): Promise<void> {
     if (!this.scrollRestored) {
       this.scrollRestored = true;
       this.restoreScroll();
     }
+    this.hasScanned = true;
     const rows = this.rows();
     this.rowIndex = rows;
     const keys = [...rows.keys()].sort().join(",");
-    if (keys === this.keys) {
+    const changedRows = keys !== this.keys;
+    if (!force && !changedRows) {
       for (const [k, els] of rows) {
         for (const row of els) this.paintRow(k, row);
       }
       return;
     }
+    if (this.regrantTimer !== null) {
+      clearTimeout(this.regrantTimer);
+      this.regrantTimer = null;
+    }
     const seq = ++this.followSeq;
-    this.keys = keys;
-    this.keySet = new Set(rows.keys());
-    // Another page, sort or filter: what changed concerned the rows that were shown.
-    this.changed.clear();
-    this.stale = false;
-    this.banner();
-    const granted = rows.size ? await this.grant([...rows.keys()]).catch(() => []) : [];
+    const nextKeySet = new Set(rows.keys());
+    this.keySet = nextKeySet;
+    if (changedRows) {
+      this.watchingRegrantKeys = "";
+      // Another page, sort or filter: what changed concerned the rows that were shown.
+      this.changed.clear();
+      this.stale = false;
+      this.banner();
+    }
+    for (const k of Array.from(this.users.keys())) {
+      if (!nextKeySet.has(k)) this.users.delete(k);
+    }
+    const granted = rows.size ? await this.grant([...rows.keys()]).catch(() => null) : [];
     // Another scan started while grant() was in flight (including A -> B -> A): drop the stale response.
     if (this.followSeq !== seq) return;
+    if (granted === null) return;
+    this.keys = keys;
+    this.lastGranted = granted;
     this.client.watch(granted);
     for (const [k, els] of this.rowIndex) {
       for (const row of els) this.paintRow(k, row);
@@ -241,7 +309,7 @@ export class ListPresence {
   }
 
   private paint(room: string): void {
-    if (this.keys && !this.keySet.has(room)) return;
+    if (this.hasScanned && !this.keySet.has(room)) return;
     let els = this.rowIndex.get(room);
     if (!els || els.some((r) => !r.isConnected)) {
       this.rowIndex = this.rows();

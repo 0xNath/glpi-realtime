@@ -115,8 +115,9 @@ test("changed by someone else while we edit: a warning, our edit goes on", (t) =
 });
 
 test("our lock taken over: lost, said so", (t) => {
-  const { emit, bar } = setup(t);
+  const { emit, bar, fire } = setup(t);
   emit("lock", { room: ROOM, holder: holder(ME) });
+  fire("input[name=name]", "input");
   emit("lock", { room: ROOM, holder: holder(BOB) });
   assert.match(bar().textContent ?? "", /^Bob took over the fields\. Your unsaved changes can no longer be saved\./);
 });
@@ -305,8 +306,9 @@ test("FieldsEditor detects takeover across reconnect conn change, ignores fast s
   emit("lock", { room: ROOM, holder: holder(ME) });
   assert.notEqual(editor.state.mode(), "lost", "own previous conn replayed on fast reconnect is not a takeover");
 
-  // Re-acquire on c-me-fast, then reconnect to c-me-2 while Bob took over -> MUST be lost!
+  // Re-acquire on c-me-fast, make dirty, then reconnect to c-me-2 while Bob took over -> MUST be lost!
   emit("lock", { room: ROOM, holder: { ...holder(ME), conn: "c-me-fast" } });
+  editor.state.dirty = true;
   client.conn = "c-me-2";
   emit("lock", { room: ROOM, holder: holder(BOB) });
   assert.equal(editor.state.mode(), "lost", "takeover across reconnect conn change must be reported as lost");
@@ -327,4 +329,27 @@ test("FieldsEditor detects takeover across reconnect conn change, ignores fast s
   emit("lock", { room: ROOM, holder: null });
   emit("resync", {});
   assert.equal(editor.state.mode(), "stale", "resync marks fields stale");
+});
+
+test("Pass 3: presence arriving before lock (join or free ticket) must NOT show Take over for an active holder, and must show it for an inactive holder", (t) => {
+  const { emit, bar } = setup(t);
+  // Real server order on join: `presence` arrives while holder is still null, then `lock` arrives.
+  emit("presence", { room: ROOM, users: [{ id: ME.id, name: ME.name, active: true }, { id: BOB.id, name: BOB.name, active: true }] });
+  emit("lock", { room: ROOM, holder: holder(BOB) });
+  assert.equal(
+    [...bar().querySelectorAll("button")].some((b) => b.textContent === "Take over"),
+    false,
+    "active Bob must NOT show Take over button when presence arrived before lock",
+  );
+  assert.equal(bar().getAttribute("title"), "You will be able to take over once they become inactive.");
+
+  // Now Bob becomes inactive before lock arrives on a fresh room transition.
+  emit("lock", { room: ROOM, holder: null });
+  emit("presence", { room: ROOM, users: [{ id: ME.id, name: ME.name, active: true }, { id: BOB.id, name: BOB.name, active: false }] });
+  emit("lock", { room: ROOM, holder: holder(BOB) });
+  assert.equal(
+    [...bar().querySelectorAll("button")].some((b) => b.textContent === "Take over"),
+    true,
+    "inactive Bob MUST show Take over button when presence arrived before lock",
+  );
 });

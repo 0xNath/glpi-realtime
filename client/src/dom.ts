@@ -91,7 +91,7 @@ export function attachJumpPill(
 
   button.addEventListener("click", () => {
     const reduced = !!win?.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    target.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "center" });
+    if (target.isConnected) target.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "center" });
     dismiss();
   });
 
@@ -101,20 +101,20 @@ export function attachJumpPill(
       (entries) => {
         const entry = entries[entries.length - 1];
         if (!entry) return;
-        if (entry.isIntersecting) dismiss();
+        if (!target.isConnected || entry.isIntersecting) dismiss();
         else button.hidden = false;
       },
       { threshold: 0.1 },
     );
     observer.observe(target);
   } else {
-    if (!isOutsideViewport(target, win)) {
+    if (!target.isConnected || !isOutsideViewport(target, win)) {
       dismiss();
       return null;
     }
     button.hidden = false;
     onScroll = () => {
-      if (!isOutsideViewport(target, win)) dismiss();
+      if (!target.isConnected || !isOutsideViewport(target, win)) dismiss();
     };
     win?.addEventListener?.("scroll", onScroll, { passive: true });
   }

@@ -1442,7 +1442,7 @@ export class SharedDrafts {
   /** Called when placeholders must be drawn again (infos/watch/request changed). */
   onChange: () => void = () => {};
   /** Called when a draft is resumed/taken over into this tab's answer block. */
-  onContinue: (kind: DraftKind) => void = () => {};
+  onContinue: (kind: DraftKind, block?: Element) => void = () => {};
 
   constructor(doc: Document, client: DraftClient, room: string, lang: string, opts: SharedDraftsOptions = {}) {
     this.doc = doc;
@@ -2219,6 +2219,13 @@ export class SharedDrafts {
     this.writing = null;
   }
 
+  /** Stops an active draft whose answer block was detached by a GLPI tab switch/reload. */
+  pruneDetached(): void {
+    if (this.writing && !this.writing.block.isConnected) {
+      this.stopWriting();
+    }
+  }
+
   /** Removes window-level listeners registered by this instance. */
   destroy(): void {
     this.pendingSync = false;
@@ -2292,7 +2299,7 @@ export class SharedDrafts {
       this.client.send({ t: "lock", room: this.room, scope: "solution", force: true });
       this.client.send({ t: "lock", room: this.room, force: true, reason: "solution" });
     }
-    this.onContinue(kind);
+    this.onContinue(kind, block);
   }
 
   private renderWriterBar(block: Element): void {

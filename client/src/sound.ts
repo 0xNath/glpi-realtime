@@ -68,16 +68,20 @@ export class Chime {
 
   constructor(win: Window = window) {
     this.win = win;
-    const unlock = () => this.ensureContext();
-    win.addEventListener("click", unlock, { once: true, capture: true });
-    win.addEventListener("keydown", unlock, { once: true, capture: true });
+    const unlock = () => {
+      if (this.ctx?.state === "running") return;
+      this.ensureContext();
+    };
+    win.addEventListener("click", unlock, { capture: true });
+    win.addEventListener("keydown", unlock, { capture: true });
+    win.addEventListener("pointerdown", unlock, { capture: true });
   }
 
   private ensureContext(): void {
     try {
       const AC = this.win.AudioContext ?? this.win.webkitAudioContext;
       if (AC && !this.ctx) this.ctx = new AC();
-      void this.ctx?.resume?.();
+      void Promise.resolve(this.ctx?.resume?.()).catch(() => {});
     } catch {
       /* no audio */
     }
@@ -94,7 +98,7 @@ export class Chime {
       if (!this.ctx) this.ensureContext();
       else {
         try {
-          void this.ctx.resume?.();
+          void Promise.resolve(this.ctx.resume?.()).catch(() => {});
         } catch {
           /* ignore */
         }

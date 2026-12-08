@@ -1118,3 +1118,58 @@ test("eventIcon ignores Object.prototype keys and falls back to bell", () => {
     globalThis.document = prevDoc;
   }
 });
+
+test("Pass 3: in-flight InboxController.load() discards stale response when sibling receive() updated list mid-flight", async () => {
+  const unread5 = list([
+    item({ id: 1, key: "Ticket:1", is_read: false }),
+    item({ id: 2, key: "Ticket:2", is_read: false }),
+  ]);
+  const cleared = list([], { counts: { all: 0 } as InboxList["counts"] });
+  let resolveSlow!: (v: InboxList | null) => void;
+  const api = {
+    list: () => new Promise<InboxList | null>((r) => { resolveSlow = r; }),
+    act: async () => cleared,
+    savePreferences: async () => ({ preferences: prefs }),
+    assign: async () => ({ ok: true, message: "" }),
+  } as unknown as InboxApi;
+  const broadcasts: InboxList[] = [];
+  const fakeTabs = {
+    onInbox: () => () => {},
+    isLeader: () => true,
+    broadcastInbox: (l: InboxList) => broadcasts.push(l),
+  } as unknown as TabCoordinator;
+
+  const ctl = new InboxController(api, false, { tabs: fakeTabs });
+  const observed: Array<{ count: number; ring: boolean }> = [];
+  ctl.onChange((l, ring) => observed.push({ count: l.counts.all ?? 0, ring }));
+  ctl.seed(unread5);
+  observed.length = 0;
+
+  // Tab 1 starts an HTTP load(); while in flight, Tab 2 marks all read and broadcasts via receive().
+  const loading = ctl.load();
+  ctl.receive(cleared);
+  assert.equal(ctl.list?.counts.all, 0, "receive() applied cleared list");
+
+  // Tab 1's older HTTP GET now resolves with stale unread items -> MUST be discarded!
+  resolveSlow(unread5);
+  await loading;
+  assert.equal(ctl.list?.counts.all, 0, "stale in-flight load() must not revert list back to unread");
+  assert.equal(broadcasts.length, 0, "stale in-flight load() must not re-broadcast stale list to sibling tabs");
+  assert.deepEqual(observed, [{ count: 0, ring: false }]);
+});
+
+test("Pass 3: pressing Escape while Preferences modal is open closes the modal without closing the Bell panel", async () => {
+  const { ctl, document, $ } = bell(list([item({ id: 1, key: "Ticket:1" })]));
+  await ctl.load();
+  const panel = $<HTMLElement>(".glpi-rt-bell-panel")!;
+  $<HTMLButtonElement>(".glpi-rt-bell-button")!.click();
+  assert.equal(panel.hidden, false, "bell panel is open");
+
+  $<HTMLButtonElement>(`.glpi-rt-bell-head button[aria-label='${en.prefs}']`)!.click();
+  await tick();
+  assert.ok(document.querySelector(".glpi-rt-overlay"), "preferences modal opened");
+
+  document.dispatchEvent(event("keydown", { key: "Escape" }, { bubbles: true, cancelable: true }));
+  assert.equal(document.querySelector(".glpi-rt-overlay") === null, true, "Escape closes preferences modal");
+  assert.equal(panel.hidden, false, "Escape on modal must NOT close the Bell panel behind it");
+});

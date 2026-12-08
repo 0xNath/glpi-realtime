@@ -59,6 +59,8 @@ export class InboxController {
   private timer: unknown = null;
   private pendingRing = false;
   private inflight: Promise<void> | null = null;
+  /** Monotonic state generation; incremented on every apply() so stale in-flight load() calls are discarded. */
+  private gen = 0;
   private readonly resyncJitterMs: number;
   private readonly followerFallbackMs: number;
   private readonly tabs: TabCoordinator | null;
@@ -122,6 +124,35 @@ export class InboxController {
     }, delay);
   }
 
+  /** Runs a serialized batch mutation under `inflight` so it cannot interleave with `act()` or `load()`. */
+  async batch(fn: () => Promise<{ list: InboxList | null; withRead?: boolean; full?: boolean; reload?: boolean }>): Promise<void> {
+    while (this.inflight) await this.inflight.catch(() => {});
+    let shouldReload = false;
+    const p = (async () => {
+      const res = await fn();
+      if (res.list) {
+        const withRead = res.withRead ?? this.withRead;
+        const full = res.full ?? this.full;
+        if (this.timer !== null) {
+          this.clearTimeoutFn(this.timer);
+          this.timer = null;
+        }
+        this.pendingRing = false;
+        this.apply(res.list, false);
+        this.tabs?.broadcastInbox(res.list, { withRead, full });
+      } else if (res.reload) {
+        shouldReload = true;
+      }
+    })();
+    this.inflight = p;
+    try {
+      await p;
+    } finally {
+      if (this.inflight === p) this.inflight = null;
+    }
+    if (shouldReload) await this.load();
+  }
+
   async load(): Promise<void> {
     while (this.inflight) await this.inflight.catch(() => {});
     const p = (async () => {
@@ -129,8 +160,9 @@ export class InboxController {
       this.pendingRing = false;
       const withRead = this.withRead;
       const full = this.full;
+      const startGen = this.gen;
       const next = await this.api.list({ read: withRead, full }).catch(() => null);
-      if (next) {
+      if (next && this.gen === startGen) {
         this.apply(next, ring);
         this.tabs?.broadcastInbox(next, { withRead, full });
       }
@@ -163,6 +195,7 @@ export class InboxController {
   }
 
   private apply(next: InboxList, ring: boolean): void {
+    this.gen++;
     const fresh = arrivals(this.list, next);
     this.list = next;
     const rings = ring && fresh.length > 0 && shouldRing(fresh, next.preferences);
@@ -483,12 +516,13 @@ export class Bell {
         return;
       }
       if (this.panel.hidden) return;
+      if (doc.querySelector(".glpi-rt-overlay")) return;
       if (e.key === "Escape") {
         this.toggle(false);
         button.focus();
         return;
       }
-      if (e.ctrlKey || e.metaKey || e.altKey || doc.querySelector(".glpi-rt-overlay")) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const rows = Array.from(this.listEl.querySelectorAll<HTMLElement>(".glpi-rt-n"));
       if (e.target === this.searchInput) {
         if (e.key === "ArrowDown" && rows.length > 0) {
@@ -1094,11 +1128,26 @@ export function openPreferences(
     h(
       "div",
       { class: "glpi-rt-buttons" },
-      h("button", { type: "button", class: "btn btn-outline-secondary", onclick: () => overlay.remove(), text: t.p.cancel }),
+      h("button", { type: "button", class: "btn btn-outline-secondary", onclick: () => close(), text: t.p.cancel }),
       h("button", { type: "submit", class: "btn btn-primary", text: t.p.save }),
     ),
   ) as HTMLFormElement;
-  const overlay = h("div", { class: "glpi-rt-overlay", onclick: (e) => e.target === overlay && overlay.remove() }, form);
+  const overlay = h("div", { class: "glpi-rt-overlay", onclick: (e) => e.target === overlay && close() }, form);
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!overlay.isConnected) {
+      doc.removeEventListener("keydown", onKeyDown);
+      return;
+    }
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  };
+  const close = () => {
+    doc.removeEventListener("keydown", onKeyDown);
+    overlay.remove();
+  };
+  doc.addEventListener("keydown", onKeyDown);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const out: Record<string, boolean | string> = {};
@@ -1114,7 +1163,7 @@ export function openPreferences(
     if (vol) setSoundVolume(Number(vol.value), win);
     const distinct = form.querySelector<HTMLInputElement>("input[data-sound-distinct]");
     if (distinct) setSoundDistinct(distinct.checked, win);
-    void save(out as Partial<Preferences>).finally(() => overlay.remove());
+    void save(out as Partial<Preferences>).finally(close);
   });
   doc.body.appendChild(overlay);
   form.querySelector<HTMLElement>("input, select")?.focus();

@@ -408,8 +408,126 @@ test("batch selection: select rows, select all, prune on filter, mark selected r
   assert.deepEqual(afterCalls, [
     { method: "act", body: { action: "read_item", item: "Ticket:1" } },
     { method: "act", body: { action: "read_item", item: "Ticket:3" } },
-    { method: "list" },
   ]);
   assert.equal(batchBtn.hidden, true, "selection cleared after batch read");
   void document;
+});
+
+test("Pass 3: InboxPage resets vanished status/priority/entity filters on live reload and keeps failed items selected in markSelected", async () => {
+  const l1 = list(
+    [item({ id: 1, key: "Ticket:1", ts: now - 10 }), item({ id: 2, key: "Ticket:2", ts: now - 20 })],
+    { "Ticket:1": [2, "Processing"], "Ticket:2": [4, "Pending"] },
+  );
+  l1.objects["Ticket:1"] = { ...l1.objects["Ticket:1"], priority: 3, priority_label: "Medium", entity: "Paris" };
+  l1.objects["Ticket:2"] = { ...l1.objects["Ticket:2"], priority: 5, priority_label: "Very high", entity: "Lyon" };
+
+  const { document } = page(`<!doctype html><html lang="en"><head></head><body><div id="root"></div></body></html>`);
+  let current = l1;
+  const actOpts: Array<{ body: Record<string, unknown>; opts: unknown }> = [];
+  let failItem: string | null = null;
+  let listCalls = 0;
+  const api = {
+    list: async () => (listCalls++, current),
+    act: async (body: Record<string, unknown>, opts?: unknown) => {
+      actOpts.push({ body, opts });
+      if (body.item === failItem) return null;
+      return current;
+    },
+    savePreferences: async () => ({ preferences: prefs }),
+    assign: async () => ({ ok: true, message: "" }),
+  } as unknown as InboxApi;
+  const ctl = new InboxController(api, true);
+  new InboxPage(document.getElementById("root")!, ctl, api, en);
+  const rows = () => Array.from(document.querySelectorAll("tbody tr")).map((r) => r.getAttribute("data-key"));
+
+  await ctl.load();
+  const statusSel = document.querySelector<HTMLSelectElement>(`select[aria-label='${en.statusFilter}']`)!;
+  const prioritySel = document.querySelector<HTMLSelectElement>(`select[aria-label='${en.priorityFilter}']`)!;
+  const entitySel = document.querySelector<HTMLSelectElement>(`select[aria-label='${en.entityFilter}']`)!;
+  choose(statusSel, "4");
+  choose(prioritySel, "5");
+  choose(entitySel, "Lyon");
+  assert.deepEqual(rows(), ["Ticket:2"]);
+
+  // Ticket:2 disappears on live reload -> status "4", priority "5", entity "Lyon" vanish from <select>s
+  // and MUST reset to "" so Ticket:1 is shown (not an empty table with dropdowns saying "All").
+  const l2 = list([item({ id: 1, key: "Ticket:1", ts: now - 10 })], { "Ticket:1": [2, "Processing"] });
+  l2.objects["Ticket:1"] = { ...l2.objects["Ticket:1"], priority: 3, priority_label: "Medium", entity: "Paris" };
+  current = l2;
+  await ctl.load();
+  assert.deepEqual(rows(), ["Ticket:1"], "vanished filters reset to All instead of hiding remaining rows");
+
+  // markSelected: if Ticket:2 fails (api.act returns null), Ticket:2 stays selected while Ticket:1 is unmarked.
+  const l3 = list([item({ id: 1, key: "Ticket:1", ts: now - 10 }), item({ id: 2, key: "Ticket:2", ts: now - 20 })]);
+  current = l3;
+  await ctl.load();
+  const cb1 = document.querySelector<HTMLInputElement>("input[data-select-key='Ticket:1']")!;
+  const cb2 = document.querySelector<HTMLInputElement>("input[data-select-key='Ticket:2']")!;
+  cb1.checked = true;
+  cb1.dispatchEvent(event("change", {}, { bubbles: true }));
+  cb2.checked = true;
+  cb2.dispatchEvent(event("change", {}, { bubbles: true }));
+  failItem = "Ticket:2";
+  const batchBtn = document.querySelector<HTMLButtonElement>(".glpi-rt-mark-selected")!;
+  batchBtn.click();
+  await tick();
+  await tick();
+  await tick();
+  assert.equal(batchBtn.hidden, false, "failed item stays selected");
+  assert.ok(batchBtn.textContent?.includes(en.markSelected(1)), "only the 1 failed item remains selected");
+  assert.equal(document.querySelector<HTMLInputElement>("input[data-select-key='Ticket:2']")?.checked, true);
+
+  // When all succeed, last act() passes { read, full: true } and avoids an extra api.list() call.
+  failItem = null;
+  actOpts.length = 0;
+  const listBefore = listCalls;
+  batchBtn.click();
+  await tick();
+  await tick();
+  await tick();
+  assert.equal(listCalls, listBefore, "no extra api.list() round-trip when last act() returned full list");
+  assert.deepEqual(actOpts.at(-1)?.opts, { read: ctl.withRead, full: true });
+});
+
+test("Pass 3 review: InboxPage.markSelected serializes behind in-flight ctl.act() so stale responses cannot overwrite batch commit", async () => {
+  const initial = list([item({ id: 1, key: "Ticket:1", ts: now - 10 }), item({ id: 2, key: "Ticket:2", ts: now - 20 })]);
+  const afterSingle = list([item({ id: 1, key: "Ticket:1", is_read: true, ts: now - 10 }), item({ id: 2, key: "Ticket:2", ts: now - 20 })]);
+  const afterBatch = list([item({ id: 1, key: "Ticket:1", is_read: true, ts: now - 10 }), item({ id: 2, key: "Ticket:2", is_read: true, ts: now - 20 })]);
+  const { document } = page(`<!doctype html><html lang="en"><head></head><body><div id="root"></div></body></html>`);
+  const order: string[] = [];
+  let releaseSingle!: () => void;
+  const api = {
+    list: async () => initial,
+    act: async (body: Record<string, unknown>) => {
+      if (body.action === "read_tab") {
+        order.push("single:start");
+        await new Promise<void>((r) => { releaseSingle = r; });
+        order.push("single:end");
+        return afterSingle;
+      }
+      order.push(`batch:${String(body.item)}`);
+      return afterBatch;
+    },
+    savePreferences: async () => ({ preferences: prefs }),
+    assign: async () => ({ ok: true, message: "" }),
+  } as unknown as InboxApi;
+  const ctl = new InboxController(api, true);
+  new InboxPage(document.getElementById("root")!, ctl, api, en);
+  await ctl.load();
+
+  const cb2 = document.querySelector<HTMLInputElement>("input[data-select-key='Ticket:2']")!;
+  cb2.checked = true;
+  cb2.dispatchEvent(event("change", {}, { bubbles: true }));
+
+  // Start an in-flight ctl.act(), then click Mark selected -> batch MUST wait until single finishes.
+  const singleDone = ctl.act({ action: "read_tab", tab: "mine" });
+  document.querySelector<HTMLButtonElement>(".glpi-rt-mark-selected")!.click();
+  await tick();
+  assert.deepEqual(order, ["single:start"], "batch waits behind in-flight ctl.act()");
+  releaseSingle();
+  await singleDone;
+  await tick();
+  await tick();
+  assert.deepEqual(order, ["single:start", "single:end", "batch:Ticket:2"]);
+  assert.equal(ctl.list?.counts.all, 0, "final state reflects batch commit, not older single act()");
 });

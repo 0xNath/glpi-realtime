@@ -123,3 +123,73 @@ test("no Web Audio: silent, nothing thrown", () => {
   const broken = { AudioContext: function () { throw new Error("blocked"); }, addEventListener: (_: string, fn: () => void) => fn() } as unknown as Window;
   new Chime(broken).play();
 });
+
+test("Pass 3: Chime recovers after non-activating keydown (suspended) and later OS audio suspension", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  const registered: Array<{ type: string; fn: () => void; opts: AddEventListenerOptions | undefined }> = [];
+  let allowResume = false;
+  let ctxState = "suspended";
+  let resumeCalls = 0;
+  class SuspendedAC {
+    get state() {
+      return ctxState;
+    }
+    currentTime = 0;
+    destination = {};
+    resume() {
+      resumeCalls++;
+      if (allowResume) {
+        ctxState = "running";
+        return Promise.resolve();
+      }
+      return Promise.reject(new Error("no user activation"));
+    }
+    createOscillator() {
+      return { type: "", frequency: { value: 0 }, connect: (g: any) => g, start() {}, stop() {} } as any;
+    }
+    createGain() {
+      return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: () => ({}) } as any;
+    }
+  }
+  const win = {
+    AudioContext: SuspendedAC,
+    localStorage: { getItem: () => null, setItem() {} },
+    addEventListener: (type: string, fn: () => void, opts?: AddEventListenerOptions) => {
+      registered.push({ type, fn, opts });
+    },
+  } as unknown as Window;
+
+  const fire = (type: string) => {
+    for (let i = 0; i < registered.length; i++) {
+      const r = registered[i]!;
+      if (r.type !== type) continue;
+      if (r.opts?.once) registered.splice(i--, 1);
+      r.fn();
+    }
+  };
+
+  const chime = new Chime(win);
+  assert.ok(registered.some((r) => r.type === "pointerdown"), "listens to pointerdown too");
+  assert.equal(registered.every((r) => !r.opts?.once), true, "listeners are NOT once: true");
+
+  // Non-activating keydown (e.g. Alt/Shift/Escape): resume fails, AudioContext stays suspended.
+  fire("keydown");
+  assert.equal(chime.canPlay(), false);
+
+  // Subsequent real keydown unlocks audio.
+  allowResume = true;
+  fire("keydown");
+  assert.equal(chime.canPlay(), true, "recovers on next activating keydown");
+  assert.equal(chime.play(), true);
+
+  // Extra events while running must early-return without calling resume().
+  const before = resumeCalls;
+  fire("click");
+  assert.equal(resumeCalls, before, "early-returns while running");
+
+  // Later OS suspension recovers on next pointerdown.
+  ctxState = "suspended";
+  assert.equal(chime.canPlay(), false);
+  fire("pointerdown");
+  assert.equal(chime.canPlay(), true, "recovers from later OS audio suspension");
+});

@@ -51,11 +51,12 @@ export class EditorState {
 
   onLock(holder: Holder | null, nextConn: string | null = this.conn): void {
     const prevConn = this.conn;
-    const wasMine = this.mine();
+    const wasEditingFields = this.mine() && this.dirty && !this.holder?.reason;
     this.conn = nextConn;
     // Ignore our own previous connection ID replayed during a fast reconnect before the
     // server reaps the old socket; a genuine takeover from another user/tab has a new conn.
-    if (wasMine && holder !== null && holder.conn !== this.conn && holder.conn !== prevConn) {
+    // Only enter permanent "lost" lockout when we actually had unsaved field edits.
+    if (wasEditingFields && holder !== null && holder.conn !== this.conn && holder.conn !== prevConn) {
       this.lost = true;
     }
     this.holder = holder;
@@ -217,6 +218,7 @@ export interface EditorClient {
   lock(room: string, force?: boolean): number | null | void;
   unlock(room: string): void;
   lockOf(room: string): Holder | null;
+  presenceOf?(room: string): PresenceUser[] | null;
   on<K extends ServerMsg["t"]>(type: K, h: (msg: ServerMsgOf<K>) => void): () => void;
 }
 
@@ -231,6 +233,7 @@ export class FieldsEditor {
   /** "ce ticket", "this change"... */
   private readonly it: string;
   private readonly bar: HTMLElement;
+  private lastUsers: PresenceUser[] | null = null;
   private holderActive = true;
   private disabled: HTMLElement[] = [];
   /** The form the bar and disabled fields belong to (GLPI may reload it). */
@@ -250,9 +253,11 @@ export class FieldsEditor {
     this.t = TEXT[this.code];
     this.it = noun(itemtypeOf(room), this.code).this;
     this.bar = h("div", { class: "glpi-rt-editor", role: "status", hidden: true });
-    // The lock state may have arrived before the form did.
+    // The lock and presence state may have arrived before the form did.
+    this.lastUsers = client.presenceOf?.(room) ?? null;
     this.state.conn = client.conn;
     this.state.onLock(client.lockOf(room));
+    this.syncHolderActive();
     this.attach();
 
     for (const type of ["focusin", "mousedown", "keydown", "input", "change", "click", "paste"]) {
@@ -266,6 +271,7 @@ export class FieldsEditor {
         this.flash();
       }
       this.state.onLock(m.holder, this.client.conn);
+      this.syncHolderActive();
       this.apply();
     });
     client.on("error", (m) => {
@@ -288,8 +294,8 @@ export class FieldsEditor {
     });
     client.on("presence", (m) => {
       if (m.room !== this.room) return;
-      const u = (m.users as PresenceUser[]).find((x) => x.id === this.state.holder?.id);
-      this.holderActive = u ? u.active : false;
+      this.lastUsers = m.users as PresenceUser[];
+      this.syncHolderActive();
       this.apply();
     });
     // Reconnected or regranted: rights may have changed; re-request our lock if editing.
@@ -308,6 +314,16 @@ export class FieldsEditor {
       setTimeout(tick, Math.max(1, this.client.lockTtl / 3) * 1000);
     };
     setTimeout(tick, Math.max(1, this.client.lockTtl / 3) * 1000);
+  }
+
+  private syncHolderActive(): void {
+    const holder = this.state.holder;
+    if (!holder || this.lastUsers === null) {
+      this.holderActive = true;
+      return;
+    }
+    const u = this.lastUsers.find((x) => x.id === holder.id);
+    this.holderActive = u ? u.active : false;
   }
 
   private requestLock(force = false): void {

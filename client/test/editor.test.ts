@@ -30,6 +30,7 @@ test("free, mine, someone else's", () => {
 test("a takeover is reported as lost, never silently", () => {
   const s = state();
   s.onLock(me);
+  s.dirty = true;
   s.onLock(bob);
   assert.equal(s.mode(), "lost");
   assert.ok(!s.canEdit());
@@ -101,4 +102,20 @@ test("staleFields accumulates unique changed fields from item.update events", ()
   s.onEvent("actor.add", { id: 8, name: "Alice" });
   assert.deepEqual(s.staleFields, ["status", "priority", "urgency"]);
   assert.equal(s.staleBy, "Alice");
+});
+
+test("Pass 3: takeover without unsaved changes (dirty=false) or while held for solution/pending does not permanently lock out as lost", () => {
+  const clean = state();
+  clean.onLock(me);
+  assert.equal(clean.dirty, false);
+  clean.onLock(bob);
+  assert.equal(clean.mode(), "other", "clean focus takeover enters 'other', not permanent 'lost'");
+  clean.onLock(null);
+  assert.equal(clean.mode(), "free", "fields are free again once Bob releases without saving");
+
+  const forSolution = state();
+  forSolution.dirty = true;
+  forSolution.onLock({ ...me, reason: "solution" });
+  forSolution.onLock(bob);
+  assert.equal(forSolution.mode(), "other", "fields lock held for solution reason does not enter fields 'lost'");
 });

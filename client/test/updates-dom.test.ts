@@ -119,3 +119,29 @@ test("toasts: no link for a room that is not an item", () => {
   new Toasts(document, "").show({ nid: "x", kind: "inbox", room: "", by: BOB, alert: true } as any, 1);
   assert.equal(document.querySelector(".glpi-rt-toast a") === null, true);
 });
+
+test("Pass 3: hovered toast dismisses on mouseleave after expiry, and seen Set is bounded", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const document = itemPage();
+  const toasts = new Toasts(document, "/glpi", 5_000);
+  toasts.show({ nid: "hover-1", kind: "commented", room: "Ticket:42", by: BOB, alert: true } as any, 1);
+  const el = document.querySelector<HTMLElement>(".glpi-rt-toast")!;
+  let hovered = true;
+  (el as unknown as { matches: (sel: string) => boolean }).matches = (sel: string) => sel === ":hover" && hovered;
+
+  // Delay elapses while user hovers -> stays visible.
+  t.mock.timers.tick(5_000);
+  assert.equal(el.isConnected, true, "kept while hovered");
+
+  // Pointer leaves -> dismissed immediately!
+  hovered = false;
+  el.dispatchEvent(new (document.defaultView as any).Event("mouseleave"));
+  assert.equal(el.isConnected, false, "dismissed once mouse leaves after expiry");
+
+  // Seen set stays bounded (<= 500 entries).
+  for (let i = 0; i < 600; i++) {
+    toasts.show({ nid: `n-${i}`, kind: "commented", room: "Ticket:99", by: BOB, alert: true } as any, 1);
+  }
+  const seen = (toasts as unknown as { seen: Set<string> }).seen;
+  assert.ok(seen.size <= 500, `seen Set bounded (got ${seen.size})`);
+});
