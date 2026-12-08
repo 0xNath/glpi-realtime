@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - uses: anthropics/claude-code-action@f431adaf77e0fecf918431e75a2b5b45b85af002 # v1.0.283
+      - uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
         with:
           # One of the two: an API key, or a Claude subscription's token (claude setup-token).
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -75,7 +75,7 @@ jobs:
           gh label list --repo "$REPO" --json name,description > "$tmp_labels"
           jq -s '{issue: .[0], labels: .[1]}' "$tmp_issue" "$tmp_labels" > .triage-issue.json
       - id: claude
-        uses: anthropics/claude-code-action@f431adaf77e0fecf918431e75a2b5b45b85af002 # v1.0.283
+        uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
         with:
           # One of the two: an API key, or a Claude subscription's token (claude setup-token).
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -161,7 +161,7 @@ jobs:
       # mark the pull request red next to its real checks; it leaves a warning instead.
       - id: review
         continue-on-error: true
-        uses: anthropics/claude-code-action@f431adaf77e0fecf918431e75a2b5b45b85af002 # v1.0.283
+        uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
         with:
           # One of the two: an API key, or a Claude subscription's token (claude setup-token).
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
