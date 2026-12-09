@@ -14,8 +14,8 @@
     "@types/node": "22.20.5",
     "esbuild": "0.28.2",
     "linkedom": "0.18.15",
-    "oxlint": "1.94.0",
-    "oxlint-tsgolint": "7.0.2007",
+    "oxlint": "1.95.0",
+    "oxlint-tsgolint": "7.0.2008",
     "typescript": "7.0.2"
   }
 }
