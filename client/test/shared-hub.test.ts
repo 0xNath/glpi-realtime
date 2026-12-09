@@ -1132,3 +1132,169 @@ test("SharedHub preserves confirmed lock owner across failed in-flight force tak
   p2.close();
   p3.close();
 });
+
+test("SharedHub reconciles localLockOwner when a racing sibling non-force lock settles behind confirmed owner", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((u) => new FakeUpstream(u));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-rec1", ping_interval: 30, lock_ttl: 30 });
+  p2.open();
+
+  p1.send({ id: 1, t: "sub", room: "Ticket:81" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:81" });
+  p2.send({ id: 2, t: "sub", room: "Ticket:81" });
+
+  // Remote Bob holds lock -> p1 sends force:true -> Bob unlocks (holder:null) -> p2 sends force:false
+  // -> server confirms p1 (and treats p2 as renewal if forwarded). p1 MUST remain able to renew AND unlock upstream!
+  ws.serverSays({ t: "lock", room: "Ticket:81", scope: "fields", holder: { conn: "bob-1", id: 8, name: "Bob", since: 10 } });
+  p1.send({ id: 10, t: "lock", room: "Ticket:81", scope: "fields", force: true });
+  const p1ForceWire = ws.sent.at(-1)!.id!;
+  ws.serverSays({ t: "lock", room: "Ticket:81", scope: "fields", holder: null });
+  const locksBeforeP2 = ws.sent.filter((m) => m.t === "lock").length;
+  p2.send({ id: 20, t: "lock", room: "Ticket:81", scope: "fields", force: false });
+  const p2Wire = ws.sent.filter((m) => m.t === "lock").length > locksBeforeP2 ? ws.sent.at(-1)!.id! : undefined;
+
+  ws.serverSays({ id: p1ForceWire, t: "lock", room: "Ticket:81", scope: "fields", holder: { conn: "srv-rec1", id: 7, name: "Alice", since: 11 } });
+  if (p2Wire !== undefined) {
+    ws.serverSays({ id: p2Wire, t: "lock", room: "Ticket:81", scope: "fields", holder: { conn: "srv-rec1", id: 7, name: "Alice", since: 11 } });
+  }
+
+  const locksBeforeRenew = ws.sent.filter((m) => m.t === "lock").length;
+  p1.send({ id: 11, t: "lock", room: "Ticket:81", scope: "fields", force: false });
+  assert.equal(ws.sent.filter((m) => m.t === "lock").length, locksBeforeRenew + 1, "confirmed owner p1 must renew upstream after sibling lock race");
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "lock", room: "Ticket:81", scope: "fields", holder: { conn: "srv-rec1", id: 7, name: "Alice", since: 11 } });
+
+  const unlocksBeforeP1 = ws.sent.filter((m) => m.t === "unlock").length;
+  p1.send({ id: 12, t: "unlock", room: "Ticket:81", scope: "fields" });
+  assert.equal(ws.sent.filter((m) => m.t === "unlock").length, unlocksBeforeP1 + 1, "confirmed owner p1 must unlock upstream after sibling lock race");
+
+  p1.close();
+  p2.close();
+});
+
+test("SharedHub does not release confirmed owner lock when an unconfirmed force claimant unlocks or closes", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((u) => new FakeUpstream(u));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  const p3 = makePort(hub);
+  p1.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-rec2", ping_interval: 30, lock_ttl: 30 });
+  p2.open();
+  p3.open();
+
+  p1.send({ id: 1, t: "sub", room: "Ticket:82" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:82" });
+  p2.send({ id: 2, t: "sub", room: "Ticket:82" });
+  p3.send({ id: 3, t: "sub", room: "Ticket:82" });
+
+  p1.send({ id: 10, t: "lock", room: "Ticket:82", scope: "fields", force: false, reason: "solution" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "lock", room: "Ticket:82", scope: "fields", holder: { conn: "srv-rec2", id: 7, name: "Alice", since: 20, reason: "solution" } });
+
+  // 1. p2 sends force:true, then cancels with unlock before server replies.
+  p2.send({ id: 21, t: "lock", room: "Ticket:82", scope: "fields", force: true });
+  const cancelledForceWire = ws.sent.at(-1)!.id!;
+  const unlocksBeforeCancel = ws.sent.filter((m) => m.t === "unlock").length;
+  p2.send({ id: 22, t: "unlock", room: "Ticket:82", scope: "fields" });
+  assert.equal(ws.sent.filter((m) => m.t === "unlock").length, unlocksBeforeCancel, "cancelling unconfirmed force takeover must NOT send unlock upstream");
+  ws.serverSays({ id: cancelledForceWire, t: "lock", room: "Ticket:82", scope: "fields", holder: { conn: "srv-rec2", id: 7, name: "Alice", since: 20, reason: "solution" } });
+  assert.equal((p1.messages.at(-1) as { holder: Holder | null }).holder?.conn, `srv-rec2:${p1.id}`, "cancelled force reply must keep p1 as confirmed holder");
+
+  // 2. p3 sends force:true, then closes its tab before server replies.
+  p3.send({ id: 31, t: "lock", room: "Ticket:82", scope: "fields", force: true });
+  const closedForceWire = ws.sent.at(-1)!.id!;
+  const unlocksBeforeClose = ws.sent.filter((m) => m.t === "unlock").length;
+  p3.close();
+  assert.equal(ws.sent.filter((m) => m.t === "unlock").length, unlocksBeforeClose, "closing unconfirmed force claimant must NOT send unlock upstream");
+  ws.serverSays({ id: closedForceWire, t: "lock", room: "Ticket:82", scope: "fields", holder: { conn: "srv-rec2", id: 7, name: "Alice", since: 20, reason: "solution" } });
+  assert.equal((p1.messages.at(-1) as { holder: Holder | null }).holder?.conn, `srv-rec2:${p1.id}`, "closed force claimant reply must keep p1 as confirmed holder");
+
+  // p1 can still renew and unlock upstream cleanly.
+  const locksBeforeRenew = ws.sent.filter((m) => m.t === "lock").length;
+  p1.send({ id: 11, t: "lock", room: "Ticket:82", scope: "fields", force: false, reason: "solution" });
+  assert.equal(ws.sent.filter((m) => m.t === "lock").length, locksBeforeRenew + 1, "p1 must still renew upstream after cancelled/closed force claimants");
+
+  p1.close();
+  p2.close();
+});
+
+test("SharedHub never virtualizes unconfirmed force claimants after confirmed owner leaves", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((u) => new FakeUpstream(u));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-rec3", ping_interval: 30, lock_ttl: 30 });
+  p2.open();
+
+  p1.send({ id: 1, t: "sub", room: "Ticket:83" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:83" });
+  p2.send({ id: 2, t: "sub", room: "Ticket:83" });
+
+  // Departing confirmed owner while p2's force:true is in flight: late joiner p3 must NOT see unconfirmed p2 before server confirms.
+  p1.send({ id: 10, t: "lock", room: "Ticket:83", scope: "fields", force: false });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "lock", room: "Ticket:83", scope: "fields", holder: { conn: "srv-rec3", id: 7, name: "Alice", since: 30 } });
+  p2.send({ id: 20, t: "lock", room: "Ticket:83", scope: "fields", force: true });
+  const p2ForceWire = ws.sent.at(-1)!.id!;
+  p1.send({ id: 11, t: "unsub", room: "Ticket:83" });
+  const p3 = makePort(hub);
+  p3.open();
+  p3.send({ id: 30, t: "sub", room: "Ticket:83" });
+  const p3Replay = p3.messages.find((m) => m.t === "lock" && m.scope === "fields") as { holder: Holder | null } | undefined;
+  assert.notEqual(p3Replay?.holder?.conn, `srv-rec3:${p2.id}`, "late joiner must not see unconfirmed force claimant p2 before server confirms");
+  ws.serverSays({ id: p2ForceWire, t: "lock", room: "Ticket:83", scope: "fields", holder: { conn: "srv-rec3", id: 7, name: "Alice", since: 31 } });
+  assert.equal((p3.messages.at(-1) as { holder: Holder | null }).holder?.conn, `srv-rec3:${p2.id}`, "once server confirms p2, p3 sees p2");
+
+  p1.close();
+  p2.close();
+  p3.close();
+});
+
+test("SharedHub requires room membership for lock ownership when port unsubscribes while still attached to another room", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((u) => new FakeUpstream(u));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  p1.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-rec4", ping_interval: 30, lock_ttl: 30 });
+  p2.open();
+
+  p1.send({ id: 1, t: "sub", room: "Ticket:84" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:84" });
+  p2.send({ id: 2, t: "sub", room: "Ticket:84" });
+  p2.send({ id: 3, t: "sub", room: "Ticket:85" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:85" });
+
+  // p2 requests lock on Ticket:84, then unsubscribes from Ticket:84 while staying subscribed to Ticket:85.
+  p2.send({ id: 20, t: "lock", room: "Ticket:84", scope: "fields", force: false });
+  const staleP2LockWire = ws.sent.at(-1)!.id!;
+  const unlocksBeforeUnsub = ws.sent.filter((m) => m.t === "unlock" && m.room === "Ticket:84").length;
+  p2.send({ id: 21, t: "unsub", room: "Ticket:84" });
+  assert.equal(ws.sent.filter((m) => m.t === "unlock" && m.room === "Ticket:84").length, unlocksBeforeUnsub + 1, "unsubscribing sole claimant sends unlock upstream");
+  const unlockWire = ws.sent.at(-1)!.id!;
+
+  // Stale lock reply arrives before unlock reply: p2 is still in ports (on Ticket:85) but left Ticket:84!
+  ws.serverSays({ id: staleP2LockWire, t: "lock", room: "Ticket:84", scope: "fields", holder: { conn: "srv-rec4", id: 7, name: "Alice", since: 40 } });
+  assert.notEqual(
+    (p1.messages.at(-1) as { holder: Holder | null }).holder?.conn,
+    `srv-rec4:${p2.id}`,
+    "port that unsubscribed from Ticket:84 must never become holder while still attached to Ticket:85",
+  );
+  // p1 must NOT be blocked by departed p2 on Ticket:84.
+  const locksBeforeP1 = ws.sent.filter((m) => m.t === "lock" && m.room === "Ticket:84").length;
+  p1.send({ id: 10, t: "lock", room: "Ticket:84", scope: "fields", force: false });
+  assert.equal(ws.sent.filter((m) => m.t === "lock" && m.room === "Ticket:84").length, locksBeforeP1 + 1, "p1 must be allowed to request lock upstream after p2 left Ticket:84");
+  const p1LockWire = ws.sent.at(-1)!.id!;
+  ws.serverSays({ id: unlockWire, t: "lock", room: "Ticket:84", scope: "fields", holder: null });
+  ws.serverSays({ id: p1LockWire, t: "lock", room: "Ticket:84", scope: "fields", holder: { conn: "srv-rec4", id: 7, name: "Alice", since: 41 } });
+  assert.equal((p1.messages.at(-1) as { holder: Holder | null }).holder?.conn, `srv-rec4:${p1.id}`, "p1 acquires lock cleanly");
+
+  p1.close();
+  p2.close();
+});
