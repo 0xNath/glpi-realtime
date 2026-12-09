@@ -28,6 +28,7 @@ Two places, which must agree where they overlap (Valkey, key prefix, cookie name
 | `feature_timeline` | `1` (enabled) | live timeline updates, typing indicators, one-solution guard, and unread markers (`0` disables) |
 | `feature_drafts` | `1` (enabled) | shared answer drafts (`0` disables; requires `feature_timeline`) |
 | `feature_bell` | `1` (enabled) | notification bell, inbox page, desktop alerts, and self-service toasts (`0` disables) |
+| `tribunal_assign` | `0` (disabled) | lets the SLA Tribunal mini-game of the 3D hub really assign a ticket to the sentenced technician (`1` enables); `bin/console config:set --context=plugin:realtime tribunal_assign 1` |
 | `allowed_groups` | `[]` (all users with profile right) | optional JSON list of GLPI group IDs restricting plugin activation to their members (including recursive subgroups) |
 | `valkey_timeout` | `0.05` | how long GLPI waits for Valkey on each call, in seconds; command line only |
 

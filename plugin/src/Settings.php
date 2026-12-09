@@ -47,6 +47,9 @@ final class Settings
         'feature_timeline'   => '1',
         'feature_drafts'     => '1',
         'feature_bell'       => '1',
+        // Real assignment by the 3D hub's SLA Tribunal ('1' = a verdict assigns the ticket to
+        // the sentenced technician). Off by default.
+        'tribunal_assign'    => '0',
         // Optional allowlist of GLPI group IDs (JSON list of positive integers). Empty '[]'
         // allows all users whose profile has the plugin right; non-empty restricts the
         // plugin to members of those groups (including recursive subgroups).
@@ -119,6 +122,12 @@ final class Settings
             return 0;
         }
         return max(5, min(43200, $n));
+    }
+
+    /** Whether the SLA Tribunal of the 3D hub really assigns tickets (only when stored as exactly '1'). */
+    public static function tribunalAssign(): bool
+    {
+        return self::get('tribunal_assign') === '1';
     }
 
     /** Whether a module (short name like 'presence' or key like 'feature_presence') is enabled. */
