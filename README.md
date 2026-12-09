@@ -189,3 +189,26 @@ the GLPI ecosystem, re-implemented on top of `glpi-realtime`'s WebSocket push ar
   no code reused — the timeline *"New since your last visit"* unread separator and per-entry
   markers, unread row highlighting in search lists, and the per-entity *Shared reading* mode
   (**Administration > Entities > Realtime**, with inheritance and optional per-user opt-in).
+
+### AI Agents & Toolchain
+
+`glpi-realtime` is built with AI coding agents and an open-source development toolchain:
+
+- **AI coding agents**: **Claude Code** (Anthropic, Claude models — configured via
+  [`CLAUDE.md`](CLAUDE.md), [`.claude/skills/`](.claude/skills/), and automated PR review /
+  issue triage via `claude-code-action` in [`.github/workflows/claude.yml`](.github/workflows/claude.yml))
+  and **Google Antigravity** (Google DeepMind, Gemini models — configured via
+  [`AGENTS.md`](AGENTS.md) and [`.agents/skills/`](.agents/skills/), with fresh-session
+  review and multi-agent swarm workflows).
+- **Server** ([`server/`](server/)): Rust (Tokio, Axum, `fred`, Prometheus `metrics`),
+  `clippy`, `cargo-deny`, and `cargo-fuzz`.
+- **Plugin** ([`plugin/`](plugin/)): PHP ≥ 8.2 (`phpredis`), PHPStan (checked against
+  GLPI 11 and 12), and GNU `gettext`.
+- **Client** ([`client/`](client/)): TypeScript, `esbuild`, `oxlint`, the Node.js test
+  runner, and WebGL2.
+- **Testing, packaging & CI**: Playwright (Chromium + `axe-core` accessibility audits),
+  Podman / Docker Compose, Valkey, `nfpm` (`.deb`/`.rpm` packages via
+  [`packaging/nfpm.yaml`](packaging/nfpm.yaml)), GitHub Actions
+  ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), CodeQL, Dependabot
+  ([`.github/dependabot.yml`](.github/dependabot.yml)), and `promtool` alongside nginx,
+  Apache httpd, and Caddy configuration validation.
