@@ -104,9 +104,10 @@ test.describe("SLA Tribunal", () => {
       const { loser } = await playMatch(browser, SEED_FIRST_LOSES, ticket);
       await expect(loser.page.locator(".glpi-rt-trib-outcome")).toContainText(/assignment is off|attribution est désactivée/i);
       expect(await assignees(ticket), "nobody assigned while tribunal_assign is off").toBe("");
-      await console_("plugins:rtseed:item", "--purge", `Ticket:${ticket}`);
     } finally {
       await force("");
+      // Whatever the outcome: the ticket must not stay the group's most overdue.
+      await console_("plugins:rtseed:item", "--purge", `Ticket:${ticket}`);
     }
   });
 
@@ -126,10 +127,11 @@ test.describe("SLA Tribunal", () => {
       await expect(bob.page.locator(".glpi-rt-trib-panel.is-lobby")).toBeVisible();
       await expect(bob.page.locator(".glpi-rt-trib-verdict")).toBeHidden();
       expect(await tribunalNotifications(bob, ticket)).toBe(0);
-      await console_("plugins:rtseed:item", "--purge", `Ticket:${ticket}`);
     } finally {
       await force("");
       await assign(false);
+      // Whatever the outcome: the ticket must not stay the group's most overdue.
+      await console_("plugins:rtseed:item", "--purge", `Ticket:${ticket}`);
     }
   });
 });

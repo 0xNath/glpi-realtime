@@ -86,6 +86,8 @@ final class SeedCommand extends AbstractCommand
         $bob = $this->user('rt-bob', 'Bob', 'Durand', $passwords['bob'], ['Super-Admin', 'Technician']);
         $carol = $this->user('rt-carol', 'Carol', 'Petit', $passwords['carol'], ['Technician', 'Self-Service']);
         // Pilot group for allowed_groups E2E coverage: includes rt-alice and rt-bob, excludes rt-carol.
+        // tribunal.spec.ts relies on it having no overdue ticket assigned (rt-bob consents
+        // there and must stay out of rt-alice's match): never give it one.
         $group = new Group();
         if ($group->getFromDBByCrit(['name' => 'rt-pilot'])) {
             $pilotGroupId = (int) $group->getID();

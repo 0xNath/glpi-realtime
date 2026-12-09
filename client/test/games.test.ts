@@ -313,6 +313,22 @@ test("roulette: idle players pull every 2 s and every client finds the same lose
   }
 });
 
+test("roulette: the e2e's seeds (tribunal.spec.ts) keep their loser with two players", () => {
+  // Literal values, not rouletteExpected(): a change of the draw order must fail here
+  // before it breaks the end-to-end test that forces these seeds.
+  for (const [seed, loser] of [
+    [7, 10], // the first player (lowest id) loses at the first pull
+    [1, 20], // the second player loses at the first pull
+  ] as const) {
+    const players = [10, 20];
+    const games = players.map((id) => new RouletteGame(setup(players, id, seed)));
+    runTicks(games, START, START + PULL_INTERVAL_MS - 100);
+    for (const g of games) assert.equal(g.outcome(), null, `seed ${seed}: nobody loses before the first pull`);
+    runTicks(games, START + PULL_INTERVAL_MS, START + PULL_INTERVAL_MS);
+    for (const g of games) assert.equal(g.outcome(), loser, `seed ${seed}`);
+  }
+});
+
 test("roulette: the cylinder re-spins when everyone survives a round; E pulls early", () => {
   let seed = 0;
   while (rouletteExpected(seed, 2).rounds < 2) seed++;

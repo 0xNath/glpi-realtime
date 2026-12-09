@@ -516,6 +516,7 @@ check(
     'maybeStart: 9 consenting give 8 players in arrival order, referee the lowest id'
 );
 check(Tribunal::lobby(4013) === [19], 'maybeStart: the 9th stays in the lobby');
+check($admin->hGet($metaKey, 'pair_at') === false, 'maybeStart: the late arrival waits for a new pair');
 
 // The e2e tests' forced game and seed: only with the test plugin rtseed active, only from
 // its own configuration context, only a well-formed value.
@@ -559,7 +560,6 @@ check(Tribunal::forced() === null, 'forced: no database, nothing forced');
 Config::$fail = false;
 unset(Config::$values['tribunal_force']);
 Plugin::$active = [];
-check($admin->hGet($metaKey, 'pair_at') === false, 'maybeStart: the late arrival waits for a new pair');
 
 // Callers whose sessions see different tickets still agree on the group and its creator.
 // Disjoint groups 10 {1, 2} and 20 {3, 4}: user 1 can only read group 20's ticket, user 3
