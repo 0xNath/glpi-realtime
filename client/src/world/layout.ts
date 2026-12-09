@@ -122,7 +122,10 @@ function ringSpawn(cx: number, cz: number, r: number) {
   };
 }
 
-/** `n` chair positions on a circle in the chairs arena, at least 1.6 m apart. */
+/**
+ * `n` chair positions on a circle in the chairs arena, at least 1.6 m apart. The spacing
+ * holds up to about 24 chairs (radius cap 7 m); matches are at most 8 players.
+ */
 export function chairPositions(n: number): { x: number; z: number }[] {
   const count = Math.max(0, Math.floor(n));
   const c = ARENAS.chairs.box;

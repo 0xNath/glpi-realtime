@@ -42,7 +42,10 @@ void main() {
 }
 `;
 
-const FRAG_SRC = `#version 300 es
+/** Single source of truth for the shader light arrays/loop and the uniform uploads. */
+export const MAX_LIGHTS = 12;
+
+export const FRAG_SRC = `#version 300 es
 precision highp float;
 
 in vec3 vWorldPos;
@@ -60,9 +63,9 @@ uniform int uPulse;
 uniform float uHighlight;
 
 uniform int uLightCount;
-uniform vec3 uLightPos[12];
-uniform vec3 uLightColor[12];
-uniform vec2 uLightParams[12]; // x = intensity, y = radius
+uniform vec3 uLightPos[${MAX_LIGHTS}];
+uniform vec3 uLightColor[${MAX_LIGHTS}];
+uniform vec2 uLightParams[${MAX_LIGHTS}]; // x = intensity, y = radius
 
 out vec4 fragColor;
 
@@ -77,7 +80,7 @@ void main() {
   float hemi = N.y * 0.5 + 0.5;
   vec3 lit = base * mix(vec3(0.24, 0.28, 0.38), vec3(0.42, 0.48, 0.62), hemi);
 
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < ${MAX_LIGHTS}; i++) {
     if (i >= uLightCount) break;
     vec3 L = uLightPos[i] - vWorldPos;
     float d = length(L);
@@ -393,11 +396,11 @@ class WebGL2WorldRenderer implements WorldRenderer {
 
     // Upload static lights once
     gl.useProgram(prog);
-    const lights: PointLight[] = scene.lights.slice(0, 12);
+    const lights: PointLight[] = scene.lights.slice(0, MAX_LIGHTS);
     gl.uniform1i(gl.getUniformLocation(prog, "uLightCount"), lights.length);
-    const posArr = new Float32Array(36);
-    const colArr = new Float32Array(36);
-    const parArr = new Float32Array(24);
+    const posArr = new Float32Array(MAX_LIGHTS * 3);
+    const colArr = new Float32Array(MAX_LIGHTS * 3);
+    const parArr = new Float32Array(MAX_LIGHTS * 2);
     lights.forEach((l, i) => {
       posArr[i * 3] = l.x;
       posArr[i * 3 + 1] = l.y;

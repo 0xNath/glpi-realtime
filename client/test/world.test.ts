@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import { DOT_CLICK_COUNT, DOT_CLICK_WINDOW_MS, installEasterEgg, isEditableTarget, KONAMI_SEQUENCE, worldUrl } from "../src/easteregg.ts";
 import { SharedHub } from "../src/shared-hub.ts";
+import { FRAG_SRC, MAX_LIGHTS } from "../src/world/engine.ts";
 import { worldLabels } from "../src/world/i18n.ts";
 import { resolveWorldAction } from "../src/world/input.ts";
 import { ARENAS, buildWorldScene, chairPositions, EYE_HEIGHT, moveWithCollisions, pickInteractable, priorityAccent, wingAt, WORLD_COORD_LIMIT } from "../src/world/layout.ts";
@@ -636,4 +637,12 @@ test("arenas are sealed, inside world limits, and spawn/chair positions are well
     for (const c of ch) assert.ok(c.x > b.minX && c.x < b.maxX && c.z > b.minZ && c.z < b.maxZ);
     for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) assert.ok(Math.hypot(ch[i]!.x - ch[j]!.x, ch[i]!.z - ch[j]!.z) >= 1.6);
   }
+});
+
+test("light count fits the shader: scene lights <= MAX_LIGHTS and the shader loop/arrays use it", () => {
+  const scene = baseScene();
+  assert.ok(scene.lights.length > 6, "tribunal and arena lights exist");
+  assert.ok(scene.lights.length <= MAX_LIGHTS);
+  assert.ok(FRAG_SRC.includes(`i < ${MAX_LIGHTS}; i++`), "loop bound equals MAX_LIGHTS");
+  for (const u of ["uLightPos", "uLightColor", "uLightParams"]) assert.ok(FRAG_SRC.includes(`${u}[${MAX_LIGHTS}]`), u);
 });
