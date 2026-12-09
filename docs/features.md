@@ -149,3 +149,24 @@ item type).
 - **Inter-plugin PHP API**: `GlpiPlugin\Realtime\Api` lets other GLPI plugins push
   notifications into the bell without touching Valkey (see
   [docs/integrations.md](integrations.md)).
+
+## 7. Interactive 3D GLPI Tech Hub (Easter Egg)
+
+- **Hidden technician-only discovery**: in the central interface, enter the Konami Code
+  (`↑ ↑ ↓ ↓ ← → ← → B A`, ignored while typing in form fields) or click the presence
+  status dot 7 times rapidly to open the lazy-loaded 3D hub (`front/world.php`) — zero
+  3D code is loaded on regular GLPI pages.
+- **Live GLPI wings**: walk through the **Central Helpdesk Hall** (real GLPI tickets
+  color-coded by priority), **Datacenter Wing** (real computers, network switches,
+  printers, and monitors as blinking 3D racks), **War Room** (holographic table with real
+  changes and problems), **Project Lab** (Kanban boards with completion bars), and
+  **Break Corner** — all filtered strictly through GLPI's own `READ` rights and entity
+  scope.
+- **First-person controls & direct opening**: supports AZERTY (`ZQSD`), QWERTY (`WASD`),
+  arrow keys, pointer-lock or drag mouse look, wall/furniture collision detection, a live
+  radar minimap, quick wing shortcuts (`F1`–`F5`), and pressing `E` to open any targeted
+  ticket, asset, change, problem, or project directly in GLPI (with an automatic Canvas 2D
+  fallback when WebGL2 is unavailable).
+- **Real-time multiplayer (`World:0`)**: see colleagues walking through the hub live with
+  their GLPI initials and emotes (`1`–`4`), failing open to solo mode if the WebSocket is
+  unavailable.

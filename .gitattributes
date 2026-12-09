@@ -5,3 +5,6 @@ plugin/public/realtime.js.map linguist-generated=true
 plugin/public/realtime-worker.js linguist-generated=true
 plugin/public/realtime-worker.js.map linguist-generated=true
 plugin/public/realtime.css linguist-generated=true
+plugin/public/realtime-world.js linguist-generated=true
+plugin/public/realtime-world.js.map linguist-generated=true
+plugin/public/realtime-world.css linguist-generated=true

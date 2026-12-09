@@ -441,6 +441,8 @@ mkdir($tmpPub, 0700, true);
 try {
     file_put_contents("$tmpPub/realtime.js", '/* main */');
     file_put_contents("$tmpPub/realtime.css", '/* css */');
+    file_put_contents("$tmpPub/realtime-world.js", '/* world */');
+    file_put_contents("$tmpPub/realtime-world.css", '/* world css */');
     Health::$publicDir = $tmpPub;
     $res = results();
     check(
@@ -449,12 +451,14 @@ try {
     );
     file_put_contents("$tmpPub/realtime-worker.js", '/* worker */');
     $res = results();
-    check($res['bundle'][0] === Health::OK, 'bundle check passes when all three runtime assets exist');
+    check($res['bundle'][0] === Health::OK, 'bundle check passes when all runtime assets exist');
 } finally {
     Health::$publicDir = null;
     @unlink("$tmpPub/realtime.js");
     @unlink("$tmpPub/realtime-worker.js");
     @unlink("$tmpPub/realtime.css");
+    @unlink("$tmpPub/realtime-world.js");
+    @unlink("$tmpPub/realtime-world.css");
     @rmdir($tmpPub);
 }
 

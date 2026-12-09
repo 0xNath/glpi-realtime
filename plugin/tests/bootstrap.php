@@ -30,6 +30,13 @@ final class Session
         return self::$uid;
     }
 
+    public static function checkLoginUser(): void
+    {
+        if (!is_numeric(self::$uid) || (int) self::$uid <= 0) {
+            throw new \Glpi\Exception\Http\AccessDeniedHttpException('Not logged in');
+        }
+    }
+
     /** GLPI's getters, as GLPI 13 uses them instead of $_SESSION (same values). */
     public static function getActiveEntity(): int
     {

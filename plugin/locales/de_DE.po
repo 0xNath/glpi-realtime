@@ -356,6 +356,10 @@ msgstr ""
 msgid "GLPI"
 msgstr "GLPI"
 
+#: front/world.php:31
+msgid "GLPI Tech Hub"
+msgstr "GLPI Tech-Hub"
+
 #: src/Health.php:202
 msgid "GLPI's URL"
 msgstr "GLPI-URL"

@@ -4,6 +4,19 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+No configuration changes are required (`World:0` reuses existing session grant and
+presence Valkey key prefixes).
+
+- **3D GLPI Tech Hub / Datacenter Easter Egg**: hidden central-interface trigger (Konami
+  Code `↑ ↑ ↓ ↓ ← → ← → B A` or 7 rapid clicks on the presence status dot) opens a
+  lazy-loaded WebGL2 3D Tech Hub (`plugin/front/world.php`, separate `realtime-world.js`
+  and `realtime-world.css` bundle with Canvas 2D fallback) populated from the technician's
+  own GLPI tickets, assets, changes, problems, and projects (strictly filtered by GLPI
+  `READ` rights and entity scope), with live multiplayer avatars and emotes over the
+  ephemeral `"World:0"` WebSocket room (`world_move` / `world_peer`, fail-open solo mode).
+
 ## 1.1.1 (2026-12-08)
 
 Configuration: optional security hardening for existing Valkey deployments — restrict

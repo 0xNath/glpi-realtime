@@ -28,11 +28,14 @@ use crate::auth;
 use crate::events::Delivery;
 use crate::locks::{self, Holder};
 use crate::presence::Entry;
-use crate::protocol::{ErrorCode, Room, ServerMsg};
+use crate::protocol::{ErrorCode, Room, ServerMsg, WorldUser};
 use crate::registry::{RegisterError, Registration};
 use crate::server::AppState;
 use crate::store::{Grant, Session};
 use outbox::{Flow, Outbox};
+
+/// Minimum interval between broadcast `world_move` updates per connection (max 20 Hz).
+pub(super) const WORLD_MOVE_MIN_INTERVAL: Duration = Duration::from_millis(50);
 
 fn reject(status: StatusCode, reason: &'static str) -> Response {
     metrics::counter!("rt_handshakes_total", "result" => reason).increment(1);
@@ -178,6 +181,8 @@ struct Connection {
     violations: u32,
     /// Pending retry for a `resync` that failed to re-validate grants while Valkey was down.
     resync_retry: Option<(Instant, Duration)>,
+    /// Last time this connection broadcast a `world_move` frame (20 Hz throttle).
+    last_world_move: Option<Instant>,
 }
 
 impl Connection {
@@ -185,11 +190,27 @@ impl Connection {
         Room::parse(raw, &self.app.cfg.security.allowed_itemtypes)
     }
 
-    /// A joined room whose grant is current (no pending regrant).
+    /// A joined editable item room whose grant is current (no pending regrant).
     fn usable(&self, raw: &str) -> Option<(Room, Grant)> {
-        let r = self.parse_room(raw)?;
+        let r = self.parse_room(raw).filter(|r| !r.is_world())?;
         let j = self.rooms.get(&r).filter(|j| j.stale_until.is_none())?;
         Some((r, j.grant.clone()))
+    }
+
+    /// Identity broadcast in `world_peer`, pre-anonymized when the recipient has `anon_view`.
+    fn world_user(&self, anon_view: bool) -> WorldUser {
+        if anon_view && let Some(anon) = &self.session.anon {
+            return WorldUser {
+                id: self.session.uid,
+                name: anon.name.clone(),
+                avatar: anon.avatar.clone(),
+            };
+        }
+        WorldUser {
+            id: self.session.uid,
+            name: self.session.name.clone(),
+            avatar: self.session.avatar.clone(),
+        }
     }
 
     /// GLPI's grant for `r` if it allows reading the item.
