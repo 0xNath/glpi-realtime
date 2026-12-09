@@ -4,6 +4,60 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+Configuration: no changes required for valid deployments. The server now rejects `0` for
+`limits.max_message_bytes`, `limits.max_rooms_per_connection`, and `valkey.pool_size` at
+startup (`Config::validate()`); update any configuration that explicitly set them to `0`.
+
+- **Security** — Server authorization & startup validation:
+  - Immediately released unauthorized locks (including `fields` locks held with
+    `reason: "solution"` or `"pending"`) and opened unauthorized active shared drafts for
+    handoff (`away: true`) on partial right downgrades during `resync` or `sub`
+    resubscription, retrying cleanup automatically in the background across transient
+    Valkey errors so revoked editing or draft rights cannot linger after a Valkey blip.
+  - Rejected `0` for `limits.max_message_bytes`, `limits.max_rooms_per_connection`, and
+    `valkey.pool_size` during server startup validation.
+  - Pinned `serde` to unyanked `1.0.228` after crates.io yanked `1.0.229`.
+- **Performance & scalability**:
+  - Skipped `ConcurrencyGuard` baseline SQL capture on CLI/cron runs, unauthenticated or
+    denied users, non-POST HTTP methods, and form POSTs without `_glpi_rt_date_mod`,
+    eliminating redundant MariaDB reads on page views and non-form writes.
+  - Switched Rust WebSocket event fan-out (`events.rs`, `ws/outbox.rs`) to zero-copy
+    `Utf8Bytes` payloads.
+  - Automatically unwatched the new writer on `draft_take` (matching targeted
+    `draft_handoff`) to avoid echoing their own subsequent draft frames back as watcher
+    deliveries.
+  - Unified and chunked batch item-existence SQL lookups in `Grants::existingIds()`
+    (500 IDs per chunk).
+- **Reliability & browser client**:
+  - Fixed `SharedHub` lock, watch, and draft state races: separated confirmed lock
+    ownership (`confirmedLockOwner`) from in-flight optimistic claims so failed
+    `lock(force: true)` takeovers never corrupt confirmed ownership, mislead sibling tabs
+    or late joiners, or permanently latch `EditorState.lost`; fixed the remote-unlock
+    `srv:other` race, orphaned upstream lock release when a departing owner disconnects
+    during an in-flight `force: true`, sibling draft watcher preservation on `draft_take`
+    and remote handoff, and synthetic lock rollback.
+  - Preserved GLPI `@mention` attributes (`data-user-mention="true"`, numeric
+    `data-user-id`) in `sanitizeDraftHtml()`, prevented duplicate own drafts from opening,
+    seeded late-mounted `LiveTimeline` caches, and unified `RealtimeClient` connection
+    resets so `stop()` clears `joined` room state.
+  - Hardened `HealthValkey` HA checks and `Events`/`Reads` fail-open paths in the PHP
+    plugin.
+- **Code quality & maintainability**:
+  - Unified the Rust Valkey pub/sub reconnect and backoff loop across `events`, `presence`,
+    `locks`, and `drafts` into `store::Listener::run`, and deduplicated `ws::rooms` grant
+    refresh and snapshot replay.
+  - Deduplicated PHP batch existence, `InboxStore` candidate collection, and
+    `GlpiDirectory` active group-member SQL helpers.
+  - Isolated the browser draft HTML sanitizer, CSS filter, pasted-image placeholder
+    helpers, and sandboxed preview renderer into `client/src/draft-sanitizer.ts`.
+- **Documentation & Marketplace**:
+  - Expanded `README.md` with an architecture overview, documentation index, refreshed
+    screenshots, and inspiring-plugin credits; added the GLPI Marketplace logo and
+    metadata; updated `docs/protocol.md` and `docs/security.md` for partial right
+    downgrade retries, `draft_take` auto-unwatch, and `@mention` sanitization.
+
 ## 1.1.1 (2026-12-08)
 
 Configuration: optional security hardening for existing Valkey deployments — restrict

@@ -49,7 +49,7 @@ already prevents the cookie from being sent from another site).
 - Rights changes on an item (actor removed or demoted, entity moved) delete every grant on
   it. Members receive no further event, draft frame or watch notification until GLPI
   grants them again (`regrant`), and are removed from the item after 30 s otherwise. On `sub`, `watch`, and `resync`, the server also re-reads `rt:s:{hash}` so updated groups
-  and helpdesk anonymization take effect immediately without reconnecting; if a member keeps `read` but loses editing, solution, or draft rights, any unauthorized locks they hold are released and any unauthorized active drafts are immediately opened for handoff. `ajax/grant.php` deletes the
+  and helpdesk anonymization take effect immediately without reconnecting; if a member keeps `read` but loses editing, solution, or draft rights, any unauthorized locks they hold (including `fields` locks held for a solution or put-on-hold answer) are released and any unauthorized active drafts are immediately opened for handoff (`away: true`), retrying automatically in the background if Valkey fails transiently. `ajax/grant.php` deletes the
   grant when GLPI refuses `READ`.
 - Notifications are addressed by user id, chosen by the plugin among the item's actors
   (and technicians of its entity for unassigned items). The WebSocket frame carries the
@@ -102,11 +102,13 @@ A draft's HTML comes from another user's editor: followers render it in an
 `<iframe sandbox>` (no scripts, opaque origin) whose CSP forbids any load, so it can
 neither run code in their page nor reveal them to a remote host. Before a taken-over,
 handed-off or resumed draft is inserted into TinyMCE, the client passes its HTML through a
-strict allowlist sanitizer (`DOMParser` with a zero-regex character-level fallback) that
-strips dangerous elements, inline event handlers, CSS `url()`/`@import`, unsafe link
-schemes (`javascript:`, `data:`, protocol-relative `//`) in `<a href>`, and external or
-GET-CSRF `<img src>` URLs (allowing only safe inline image data URLs and GLPI document
-paths), defending against mutation XSS (mXSS).
+strict allowlist sanitizer (`client/src/draft-sanitizer.ts`: `DOMParser` with a zero-regex
+character-level fallback) that strips dangerous elements, inline event handlers, CSS
+`url()`/`@import`, unsafe link schemes (`javascript:`, `data:`, protocol-relative `//`) in
+`<a href>`, and external or GET-CSRF `<img src>` URLs (allowing only safe inline image
+data URLs, GLPI document paths, and GLPI `@mention` `<span>` attributes
+`data-user-mention="true"` and numeric `data-user-id`), defending against mutation XSS
+(mXSS).
 Browser-side draft backups, cross-tab channels (`localStorage`, `BroadcastChannel`), and
 the `SharedWorker` multiplexer name (`realtime-worker.js`) are scoped by the active GLPI
 user, interface, and profile (`<meta name="glpi-realtime-user">`, failing closed to direct

@@ -159,7 +159,10 @@ and `rt_pubsub_lagged_total`, a log line) and, once subscribed again:
   it already listed stays), marks a list page as possibly out of date, and reloads the
   bell;
 - reads each connection's grants again: a grant GLPI deleted meanwhile (a `regrant` that
-  was lost) is handled as a `regrant`.
+  was lost) is handled as a `regrant`, and if the user kept `read` but lost edit, solution,
+  or draft rights, any unauthorized locks they hold are released and any unauthorized
+  active drafts are opened for handoff (`away: true`), retrying automatically if Valkey
+  fails transiently.
 
 A client that does not know `resync` ignores it (unknown types are ignored).
 
@@ -248,15 +251,16 @@ checks `base_rev` atomically in Lua and rejects stale or misaligned patches with
   load).
 - `draft_take` makes the caller the writer when the writer's tab is inactive or gone, when
   handoff is open (`away: true` in `draft_info`), or when the caller is the same user
-  (reclaiming their own draft after a reload or from another tab); the reply carries the
-  text, which opens in the caller's own answer form. The former writer is told someone
-  took it over.
+  (reclaiming their own draft after a reload or from another tab); the server also
+  unwatches the caller on that draft so their subsequent edits are not echoed back as
+  watcher frames. The reply carries the text, which opens in the caller's own answer form,
+  and the former writer is told someone took it over.
 - `draft_request` lets an allowed member ask the active writer for the hand: the writer's
   connection receives `draft_request{room, kind, draft_id, by{id, name, conn}}`.
 - `draft_handoff` lets the active writer hand off voluntarily: with `to_conn` (an allowed
-  member in the room), ownership transfers atomically and the recipient receives `draft`;
-  without `to_conn`, `handoff_open` is set so `away` becomes `true` and any allowed
-  member may take over immediately.
+  member in the room), ownership transfers atomically, the recipient is unwatched on that
+  draft, and they receive `draft`; without `to_conn`, `handoff_open` is set so `away`
+  becomes `true` and any allowed member may take over immediately.
 - Submitting or closing the form sends `draft_end` (the same user may also discard their
   own abandoned draft when `away` is `true`). Drafts are stored in
   `rt:d:{room}:{kind}:{draft_id}` (and indexed in `rt:dl:{room}` with field TTL) for
