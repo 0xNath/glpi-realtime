@@ -162,14 +162,7 @@ final class GlpiDirectory implements Directory
 
             $expandedList = array_values($allExpanded);
             if (count($expandedList) === 1) {
-                $record($DB->request([
-                    'SELECT'     => ['gu.groups_id', 'gu.users_id'],
-                    'DISTINCT'   => true,
-                    'FROM'       => 'glpi_groups_users AS gu',
-                    'INNER JOIN' => ['glpi_users AS u' => ['ON' => ['u' => 'id', 'gu' => 'users_id']]],
-                    'WHERE'      => ['gu.groups_id' => $expandedList, 'u.is_active' => 1, 'u.is_deleted' => 0],
-                    'LIMIT'      => self::MAX,
-                ]));
+                $record($this->queryActiveGroupMembers($expandedList, self::MAX));
                 continue;
             }
 
@@ -218,23 +211,10 @@ final class GlpiDirectory implements Directory
             }
 
             foreach ($oversized as $gid) {
-                $record($DB->request([
-                    'SELECT'     => ['gu.groups_id', 'gu.users_id'],
-                    'DISTINCT'   => true,
-                    'FROM'       => 'glpi_groups_users AS gu',
-                    'INNER JOIN' => ['glpi_users AS u' => ['ON' => ['u' => 'id', 'gu' => 'users_id']]],
-                    'WHERE'      => ['gu.groups_id' => $gid, 'u.is_active' => 1, 'u.is_deleted' => 0],
-                    'LIMIT'      => self::MAX,
-                ]));
+                $record($this->queryActiveGroupMembers($gid, self::MAX));
             }
             foreach ($packedBatches as $batch) {
-                $record($DB->request([
-                    'SELECT'     => ['gu.groups_id', 'gu.users_id'],
-                    'DISTINCT'   => true,
-                    'FROM'       => 'glpi_groups_users AS gu',
-                    'INNER JOIN' => ['glpi_users AS u' => ['ON' => ['u' => 'id', 'gu' => 'users_id']]],
-                    'WHERE'      => ['gu.groups_id' => $batch, 'u.is_active' => 1, 'u.is_deleted' => 0],
-                ]));
+                $record($this->queryActiveGroupMembers($batch));
             }
         }
         return $byGroup;
@@ -264,26 +244,45 @@ final class GlpiDirectory implements Directory
     /** @param list<int> $groups @return list<int> */
     private function members(array $groups): array
     {
-        global $DB;
         $groups = $this->withSubgroups(array_values(array_filter($groups, static fn(int $g) => $g > 0)));
         if ($groups === []) {
             return [];
         }
         $out = [];
-        foreach ($DB->request([
-            'SELECT'     => ['gu.users_id'],
-            'DISTINCT'   => true,
-            'FROM'       => 'glpi_groups_users AS gu',
-            'INNER JOIN' => ['glpi_users AS u' => ['ON' => ['u' => 'id', 'gu' => 'users_id']]],
-            'WHERE'      => ['gu.groups_id' => $groups, 'u.is_active' => 1, 'u.is_deleted' => 0],
-            'LIMIT'      => self::MAX,
-        ]) as $row) {
+        foreach ($this->queryActiveGroupMembers($groups, self::MAX, false) as $row) {
             $out[] = (int) $row['users_id'];
         }
         return $out;
     }
 
-    /** Groups with recursive membership include the members of their subgroups. */
+    /**
+     * Queries active, non-deleted users belonging to one or more GLPI groups.
+     *
+     * @param int|list<int> $groups
+     * @return iterable<array<string, mixed>>
+     */
+    private function queryActiveGroupMembers(int|array $groups, ?int $limit = null, bool $includeGroupId = true): iterable
+    {
+        global $DB;
+        $criteria = [
+            'SELECT'     => $includeGroupId ? ['gu.groups_id', 'gu.users_id'] : ['gu.users_id'],
+            'DISTINCT'   => true,
+            'FROM'       => 'glpi_groups_users AS gu',
+            'INNER JOIN' => ['glpi_users AS u' => ['ON' => ['u' => 'id', 'gu' => 'users_id']]],
+            'WHERE'      => ['gu.groups_id' => $groups, 'u.is_active' => 1, 'u.is_deleted' => 0],
+        ];
+        if ($limit !== null) {
+            $criteria['LIMIT'] = $limit;
+        }
+        return $DB->request($criteria);
+    }
+
+    /**
+     * Groups with recursive membership include the members of their subgroups.
+     *
+     * @param list<int> $groups
+     * @return list<int>
+     */
     private function withSubgroups(array $groups): array
     {
         global $DB;

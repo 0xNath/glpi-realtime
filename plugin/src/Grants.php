@@ -312,10 +312,10 @@ final class Grants
      * Batch-checks which candidate IDs exist and are not deleted, skipping types without `canView()`.
      * Returns null when `$DB` is not initialized (standalone unit tests without a DB stub).
      *
-     * @param array<class-string<CommonDBTM>, list<int>> $byType
-     * @return array<class-string<CommonDBTM>, array<int, true>>|null
+     * @param array<string, list<int>> $byType
+     * @return array<string, array<int, true>>|null
      */
-    private static function existingIds(array $byType): ?array
+    public static function existingIds(array $byType): ?array
     {
         global $DB;
         if (!$DB instanceof \DBmysql) {
@@ -323,17 +323,20 @@ final class Grants
         }
         $alive = [];
         foreach ($byType as $type => $ids) {
-            if ($ids === [] || !$type::canView()) {
+            if ($ids === [] || !is_a($type, CommonDBTM::class, true) || !$type::canView()) {
                 continue;
             }
             $table = $type::getTable();
-            $where = ['id' => array_values(array_unique($ids))];
-            if ($DB->fieldExists($table, 'is_deleted')) {
-                $where['is_deleted'] = 0;
-            }
-            foreach ($DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => $where]) as $row) {
-                if (is_array($row) && is_numeric($row['id'] ?? null)) {
-                    $alive[$type][(int) $row['id']] = true;
+            $hasDeleted = $DB->fieldExists($table, 'is_deleted');
+            foreach (array_chunk(array_values(array_unique($ids)), 500) as $chunk) {
+                $where = ['id' => $chunk];
+                if ($hasDeleted) {
+                    $where['is_deleted'] = 0;
+                }
+                foreach ($DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => $where]) as $row) {
+                    if (is_array($row) && is_numeric($row['id'] ?? null)) {
+                        $alive[$type][(int) $row['id']] = true;
+                    }
                 }
             }
         }

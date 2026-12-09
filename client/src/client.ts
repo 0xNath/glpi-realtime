@@ -173,21 +173,31 @@ export class RealtimeClient {
 
   stop(): void {
     this.state = "stopped";
-    if (this.timer !== null) this.o.clearTimeout(this.timer);
-    this.timer = null;
+    this.resetConnectionState(true);
+    this.ws?.close(1000);
+    this.ws = null;
+    this.diagnostics.setState("closed");
+  }
+
+  /** Clears per-connection runtime state consistently across stop, revocation, close, and fresh hello. */
+  private resetConnectionState(clearTimers = false): void {
+    if (clearTimers) {
+      if (this.timer !== null) this.o.clearTimeout(this.timer);
+      this.timer = null;
+      for (const h of this.timers) this.o.clearTimeout(h);
+      this.timers.clear();
+    }
     this.clearPingTimer();
     this.missedPings = 0;
     this.pendingPings.clear();
+    this.joined.clear();
+    this.pendingSubs.clear();
+    this.subFailures.clear();
     this.regranted.clear();
     this.regrantRetries.clear();
     this.locks.clear();
     this.presences.clear();
-    for (const h of this.timers) this.o.clearTimeout(h);
-    this.timers.clear();
-    this.ws?.close(1000);
-    this.ws = null;
     this.diagnostics.clearRooms();
-    this.diagnostics.setState("closed");
   }
 
   /** Message type ("hello", "subscribed", "error", ...) or "*" for all. */
@@ -456,14 +466,7 @@ export class RealtimeClient {
       case "hello":
         if (this.pinnedUserId !== null && msg.user.id !== this.pinnedUserId) {
           this.ws = null;
-          this.clearPingTimer();
-          this.pendingPings.clear();
-          this.joined.clear();
-          this.pendingSubs.clear();
-          this.subFailures.clear();
-          this.locks.clear();
-          this.presences.clear();
-          this.diagnostics.clearRooms();
+          this.resetConnectionState(true);
           this.state = "revoked";
           this.diagnostics.setState("closed");
           try {
@@ -480,16 +483,7 @@ export class RealtimeClient {
         this.user = msg.user;
         this.conn = msg.conn;
         if (msg.lock_ttl) this.lockTtl = msg.lock_ttl;
-        this.joined.clear();
-        this.pendingSubs.clear();
-        this.subFailures.clear();
-        this.regranted.clear();
-        this.regrantRetries.clear();
-        this.locks.clear();
-        this.presences.clear();
-        this.missedPings = 0;
-        this.pendingPings.clear();
-        this.diagnostics.clearRooms();
+        this.resetConnectionState(false);
         this.diagnostics.setState("open");
         if (this.o.heartbeat && msg.ping_interval > 0) {
           this.pingIntervalMs = Math.max(5_000, msg.ping_interval * 1000);
@@ -593,16 +587,7 @@ export class RealtimeClient {
     if (ws !== this.ws) return; // a previous socket
     const greeted = this.state === "open";
     this.ws = null;
-    this.clearPingTimer();
-    this.missedPings = 0;
-    this.pendingPings.clear();
-    this.regranted.clear();
-    this.regrantRetries.clear();
-    this.locks.clear();
-    this.presences.clear();
-    this.joined.clear();
-    this.pendingSubs.clear();
-    this.diagnostics.clearRooms();
+    this.resetConnectionState(false);
     if (this.state === "stopped") return;
     if (code === CLOSE_REVOKED) {
       // GLPI session ended or changed, or Valkey lost it: GLPI decides.

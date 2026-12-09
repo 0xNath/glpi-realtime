@@ -256,6 +256,14 @@ abstract class CommonDBTM
         return $this->getID() <= 0;
     }
 
+    /** @var array<string, bool> */
+    public static array $canViewByClass = [];
+
+    public static function canView(): bool
+    {
+        return self::$canViewByClass[static::class] ?? true;
+    }
+
     public function can($id, $right): bool
     {
         return $this->readable;

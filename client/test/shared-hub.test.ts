@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { EditorState } from "../src/editor.ts";
+import type { Holder } from "../src/protocol.ts";
 import { type PortLike, SharedHub, type UpstreamSocket, type WorkerToPort } from "../src/shared-hub.ts";
 import { createWebSocketFactory, type TransportKind } from "../src/transport.ts";
 
@@ -1008,4 +1010,125 @@ test("SharedHub lock/draft edge cases: remote holder not masked, failed lock unl
   );
   p1.close();
   p2.close();
+});
+
+test("SharedHub preserves confirmed lock owner across failed in-flight force takeover, overlapping force takeovers, remote unlock races, and orphaned owner leave", () => {
+  FakeUpstream.all = [];
+  const hub = new SharedHub((u) => new FakeUpstream(u));
+  const p1 = makePort(hub);
+  const p2 = makePort(hub);
+  const p3 = makePort(hub);
+  p1.open();
+  const ws = FakeUpstream.all[0]!;
+  ws.serverSays({ t: "hello", user: { id: 7, name: "Alice" }, conn: "srv-lk", ping_interval: 30, lock_ttl: 30 });
+  p2.open();
+  p3.open();
+
+  p1.send({ id: 1, t: "sub", room: "Ticket:80" });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "subscribed", room: "Ticket:80" });
+  p2.send({ id: 2, t: "sub", room: "Ticket:80" });
+  p3.send({ id: 3, t: "sub", room: "Ticket:80" });
+
+  // Track p1's EditorState (dirty fields!) to verify an in-flight failed force takeover never latches `lost`.
+  const p1Editor = new EditorState();
+  p1Editor.conn = `srv-lk:${p1.id}`;
+
+  // 1. p1 acquires and confirms the fields lock, then starts editing (dirty = true).
+  p1.send({ id: 10, t: "lock", room: "Ticket:80", scope: "fields", force: false });
+  const p1LockWireId = ws.sent.at(-1)!.id!;
+  ws.serverSays({
+    id: p1LockWireId,
+    t: "lock",
+    room: "Ticket:80",
+    scope: "fields",
+    holder: { conn: "srv-lk", id: 7, name: "Alice", since: 100 },
+  });
+  const p1InitialLock = p1.messages.at(-1) as { holder: Holder | null };
+  assert.equal(p1InitialLock.holder?.conn, `srv-lk:${p1.id}`);
+  p1Editor.onLock(p1InitialLock.holder, p1Editor.conn);
+  p1Editor.dirty = true;
+  assert.equal(p1Editor.mine(), true);
+
+  // 2. p2 sends an in-flight lock(force: true).
+  p2.send({ id: 20, t: "lock", room: "Ticket:80", scope: "fields", force: true });
+  const p2ForceWireId = ws.sent.at(-1)!.id!;
+
+  // 3. While p2's force takeover is in flight:
+  //    - p1 renews with lock(force: false)
+  //    - p3 tries lock(force: false)
+  //    - late tab p4 joins and receives replayRoomState
+  //    All three must see the server-confirmed owner (p1), never unconfirmed p2!
+  p1.send({ id: 11, t: "lock", room: "Ticket:80", scope: "fields", force: false });
+  const p1RenewReply = p1.messages.at(-1) as { id?: number; t?: string; holder: Holder | null };
+  assert.equal(p1RenewReply.t, "lock");
+  assert.equal(p1RenewReply.id, 11);
+  p1Editor.onLock(p1RenewReply.holder, p1Editor.conn);
+
+  p3.send({ id: 30, t: "lock", room: "Ticket:80", scope: "fields", force: false });
+  const p3Reply = p3.messages.at(-1) as { id?: number; t?: string; holder: Holder | null };
+  assert.equal(p3Reply.holder?.conn, `srv-lk:${p1.id}`, "sibling must see confirmed owner p1 while p2 force takeover is in flight");
+
+  const p4 = makePort(hub);
+  p4.open();
+  p4.send({ id: 40, t: "sub", room: "Ticket:80" });
+  const p4ReplayLock = p4.messages.find((m) => m.t === "lock" && m.scope === "fields") as { holder: Holder | null } | undefined;
+  assert.equal(p4ReplayLock?.holder?.conn, `srv-lk:${p1.id}`, "late-joining tab must see confirmed owner p1");
+  p4.close();
+
+  // 4. Now p2's force takeover FAILS upstream (e.g. forbidden / rate_limited).
+  ws.serverSays({ id: p2ForceWireId, t: "error", code: "forbidden", message: "cannot take over" });
+  assert.equal(p1Editor.lost, false, "failed force takeover must never permanently latch p1 EditorState.lost");
+  const p1LatestLock = [...p1.messages].reverse().find((m) => m.t === "lock" && m.scope === "fields") as { holder: Holder | null };
+  assert.equal(p1LatestLock.holder?.conn, `srv-lk:${p1.id}`, "p1 must still see itself as lock holder after p2 force takeover fails");
+
+  // 5. Overlapping force takeovers (p2 then p3 both fail): rollback must restore confirmed owner p1, NOT already-failed p2!
+  p2.send({ id: 21, t: "lock", room: "Ticket:80", scope: "fields", force: true });
+  const overlapP2 = ws.sent.at(-1)!.id!;
+  p3.send({ id: 31, t: "lock", room: "Ticket:80", scope: "fields", force: true });
+  const overlapP3 = ws.sent.at(-1)!.id!;
+  ws.serverSays({ id: overlapP2, t: "error", code: "internal", message: "transient" });
+  ws.serverSays({ id: overlapP3, t: "error", code: "internal", message: "transient" });
+  // p1 must still be recognized as localLockOwner and able to unlock upstream.
+  const unlocksBefore = ws.sent.filter((m) => m.t === "unlock").length;
+  p1.send({ id: 12, t: "unlock", room: "Ticket:80", scope: "fields" });
+  assert.equal(ws.sent.filter((m) => m.t === "unlock").length, unlocksBefore + 1, "p1 must remain owner and unlock upstream after overlapping failed force takeovers");
+  ws.serverSays({ t: "lock", room: "Ticket:80", scope: "fields", holder: null });
+
+  // 6. When a force takeover SUCCEEDS, confirmed owner transfers to p2 and broadcasts srv-lk:p2 to all tabs.
+  p1.send({ id: 13, t: "lock", room: "Ticket:80", scope: "fields", force: false });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "lock", room: "Ticket:80", scope: "fields", holder: { conn: "srv-lk", id: 7, name: "Alice", since: 110 } });
+  p2.send({ id: 22, t: "lock", room: "Ticket:80", scope: "fields", force: true });
+  ws.serverSays({ id: ws.sent.at(-1)!.id, t: "lock", room: "Ticket:80", scope: "fields", holder: { conn: "srv-lk", id: 7, name: "Alice", since: 111 } });
+  assert.equal((p1.messages.at(-1) as { holder: Holder | null }).holder?.conn, `srv-lk:${p2.id}`, "confirmed force takeover updates p1 to p2");
+  assert.equal((p2.messages.at(-1) as { holder: Holder | null }).holder?.conn, `srv-lk:${p2.id}`, "confirmed force takeover updates p2 to p2");
+
+  // 7. Remote unlock race: remote Bob holds lock, p1 sends force lock, Bob unlocks (holder: null) in flight,
+  //    then server confirms p1's lock -> p1 MUST see srv-lk:p1 (not srv-lk:other) and be able to unlock!
+  ws.serverSays({ t: "lock", room: "Ticket:80", scope: "fields", holder: { conn: "bob-1", id: 8, name: "Bob", since: 120 } });
+  p1.send({ id: 14, t: "lock", room: "Ticket:80", scope: "fields", force: true });
+  const raceWireId = ws.sent.at(-1)!.id!;
+  ws.serverSays({ t: "lock", room: "Ticket:80", scope: "fields", holder: null });
+  ws.serverSays({ id: raceWireId, t: "lock", room: "Ticket:80", scope: "fields", holder: { conn: "srv-lk", id: 7, name: "Alice", since: 121 } });
+  assert.equal(
+    (p1.messages.at(-1) as { holder: Holder | null }).holder?.conn,
+    `srv-lk:${p1.id}`,
+    "lock reply after transient remote unlock must restore p1 ownership instead of virtualizing as srv-lk:other",
+  );
+
+  // 8. Confirmed owner p1 closes while p2's force takeover is in flight, and p2 then fails upstream ->
+  //    SharedHub must unlock the orphaned upstream lock so it is not stranded until TTL expiry.
+  p2.send({ id: 23, t: "lock", room: "Ticket:80", scope: "fields", force: true });
+  const orphanForceId = ws.sent.at(-1)!.id!;
+  const unlocksBeforeLeave = ws.sent.filter((m) => m.t === "unlock").length;
+  p1.close();
+  assert.equal(ws.sent.filter((m) => m.t === "unlock").length, unlocksBeforeLeave, "departing p1 must not race an unlock ahead of in-flight p2 force takeover");
+  ws.serverSays({ id: orphanForceId, t: "error", code: "forbidden", message: "denied" });
+  assert.equal(
+    ws.sent.filter((m) => m.t === "unlock").length,
+    unlocksBeforeLeave + 1,
+    "failed force takeover after confirmed owner left must release orphaned server lock upstream",
+  );
+
+  p2.close();
+  p3.close();
 });
