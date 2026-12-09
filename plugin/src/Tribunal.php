@@ -483,10 +483,11 @@ final class Tribunal
         $ticket = self::worstTicket($gid);
 
         $players = $shared[$gid];
+        $forced = self::forced();
         $match = [
             'id'        => bin2hex(random_bytes(8)),
-            'game'      => self::GAMES[random_int(0, count(self::GAMES) - 1)],
-            'seed'      => random_int(0, 0xFFFFFFFF),
+            'game'      => $forced['game'] ?? self::GAMES[random_int(0, count(self::GAMES) - 1)],
+            'seed'      => $forced['seed'] ?? random_int(0, 0xFFFFFFFF),
             'players'   => array_map(static fn(int $p): array => ['id' => $p, 'name' => self::userName($p)], $players),
             'referee'   => min($players),
             'group'     => ['id' => $gid, 'name' => self::groupName($gid)],
@@ -513,6 +514,36 @@ final class Tribunal
             return is_array($res);
         }, false);
         return $ok ? $match['id'] : null;
+    }
+
+    /**
+     * The game and seed the end-to-end tests impose (`<game>:<seed>`, e.g. `roulette:7`), so
+     * that they know the loser in advance. Read only when the test plugin `rtseed`
+     * (e2e/env/rtseed, never installed by deploy/install.sh nor shipped in a release) is
+     * active, and from that plugin's own configuration context (`plugin:rtseed`), never from
+     * this plugin's settings: on any other GLPI the game and the seed are always drawn.
+     *
+     * @internal e2e
+     * @return array{game: string, seed: int}|null
+     */
+    public static function forced(): ?array
+    {
+        try {
+            if (!method_exists(\Plugin::class, 'isPluginActive') || !\Plugin::isPluginActive('rtseed')) {
+                return null;
+            }
+            $raw = \Config::getConfigurationValues('plugin:rtseed', ['tribunal_force'])['tribunal_force'] ?? null;
+        } catch (\Throwable) {
+            return null;
+        }
+        if (
+            !is_string($raw)
+            || preg_match('/^(potato|chairs|phone|roulette):(\d{1,10})$/', $raw, $m) !== 1
+            || (int) $m[2] > 0xFFFFFFFF
+        ) {
+            return null;
+        }
+        return ['game' => $m[1], 'seed' => (int) $m[2]];
     }
 
     /**

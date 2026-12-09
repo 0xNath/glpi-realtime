@@ -182,6 +182,41 @@ selector-like strings, keeps the last report per feature a week in Valkey (`rt:a
 and shows it as a warning of its checks. A user can thus put a misleading warning there,
 nothing more.
 
+## SLA Tribunal (3D hub)
+
+The hub's mini-game gives no right a technician does not already have.
+
+- **GLPI decides the group, the ticket and the match** (`ajax/tribunal.php`, central
+  interface, logged-in users with the plugin's access). The group is one tickets can be
+  assigned to, shared by the players through direct membership. The ticket is chosen in
+  the session of the player whose request creates the match: open, overdue, its group
+  assigned, no technician assigned, and readable there. In every other player's `state`,
+  a ticket that player cannot read has no title ("classified"). The match lives in
+  Valkey with a short TTL.
+- **Nobody can assign a ticket to someone else.** Only the loser GLPI recorded may
+  accept, once. The assignment then happens in the clicking user's own session, with
+  `assign.php`'s rules: `can(READ)`, `canAssignToMe()`, access to the ticket's entity,
+  and the ticket still eligible. It happens only when the administrator turned
+  `tribunal_assign` on; that setting is off by default. Off, accepting only gives the
+  ticket's link. The comic notification goes to the group's members through the
+  plugin's bell, never as a GLPI followup, so requesters never see it.
+- **The game itself is played by the browsers and can be cheated.** The server only
+  relays bounded, rate-limited and ephemeral `world_game` frames among `"World:0"`
+  subscribers, with the same anonymised identity as `world_peer`. It stores nothing and
+  runs no game logic.
+- **The verdict is the referee's word.** The referee is the lowest user id among the
+  players, or the next one when the referee is gone. GLPI accepts a verdict only from a
+  player of the match, naming a player, and only from the lowest id once the `absent`
+  players are left out. That absence is asserted by the client: a dishonest client can
+  claim the referee is gone and send the verdict itself. At most, it names a loser, who
+  still has to click "I accept my mission" in their own session. Nobody can assign a
+  ticket to someone else.
+- **Test-only hook.** The end-to-end tests impose the game and the seed with
+  `tribunal_force`. That value is read only when the test plugin `rtseed` is active
+  (`e2e/env/rtseed`, which neither `deploy/install.sh` nor a release archive contains),
+  and only from that plugin's own configuration context (`plugin:rtseed`). On any other
+  GLPI, the game and the seed are always drawn with `random_int()`.
+
 ## Abuse limits (per instance)
 
 Connections per user and per instance, message size, rooms per connection, watched drafts

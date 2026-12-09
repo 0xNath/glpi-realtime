@@ -170,3 +170,27 @@ item type).
 - **Real-time multiplayer (`World:0`)**: see colleagues walking through the hub live with
   their GLPI initials and emotes (`1`–`4`), failing open to solo mode if the WebSocket is
   unavailable.
+- **SLA Tribunal**: a room south of the Break Corner (`F6`). Technicians who share a
+  GLPI group step up to the lectern and consent ("I play, I accept the verdict"). Five
+  seconds after the first pair consents, GLPI starts a match for them, up to 8 players.
+  The game is drawn among four:
+  - **hot potato**: the overdue ticket burns in someone's hands, and touching a colleague
+    passes it on;
+  - **musical chairs**: one chair fewer than players;
+  - **the phone rings**: the slowest to answer with `E` loses;
+  - **SLA roulette**: pure luck.
+
+  The players are teleported to the game's arena. The loser is "sentenced" to the group's
+  most overdue ticket with no technician assigned. The verdict comes with dimmed lights,
+  a spotlight, a drum roll, a holographic scroll and confetti. If nothing is overdue,
+  the Tribunal acquits everyone. The loser clicks **I accept my mission**, which opens
+  the ticket. A loser who walks away without clicking wears a dunce cap in the hub until
+  midnight.
+
+  Real assignment is off by default. With `tribunal_assign` on
+  ([configuration](configuration.md)), accepting assigns the ticket to the loser, in
+  their own session and with GLPI's own "assign to me" rules. The group's members then
+  get a bell notification, "Sentenced by the SLA Tribunal". Nothing is visible to
+  requesters, and nobody can assign a ticket to someone else (see
+  [security](security.md#sla-tribunal-3d-hub)). The Tribunal needs Valkey: without it,
+  the room says it is closed.

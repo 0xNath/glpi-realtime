@@ -16,7 +16,15 @@ require_once __DIR__ . '/glpi_hooks.php';
 
 final class Plugin
 {
+    /** @var list<string> active plugins' directories */
+    public static array $active = [];
+
     public static function registerClass(string $class, array $params = []): void {}
+
+    public static function isPluginActive(string $directory): bool
+    {
+        return in_array($directory, self::$active, true);
+    }
 }
 
 final class Session
@@ -87,6 +95,8 @@ final class Session
 final class Config
 {
     public static array $values = [];
+    /** Values of contexts other than the plugin's (`plugin:rtseed`...): context => values. */
+    public static array $contexts = [];
     /** GLPI not installed yet, or its database gone. */
     public static bool $fail = false;
 
@@ -94,6 +104,9 @@ final class Config
     {
         if (self::$fail) {
             throw new RuntimeException('no database');
+        }
+        if ($context !== 'plugin:realtime') {
+            return self::$contexts[$context] ?? [];
         }
         return self::$values;
     }

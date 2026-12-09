@@ -516,6 +516,49 @@ check(
     'maybeStart: 9 consenting give 8 players in arrival order, referee the lowest id'
 );
 check(Tribunal::lobby(4013) === [19], 'maybeStart: the 9th stays in the lobby');
+
+// The e2e tests' forced game and seed: only with the test plugin rtseed active, only from
+// its own configuration context, only a well-formed value.
+$forceMatch = static function (int $t) use ($resetAll, $rt, $withOverrides, &$groups, &$tickets): ?array {
+    $resetAll();
+    Valkey::$override = $rt;
+    $withOverrides();
+    $groups = [1 => [10], 2 => [10]];
+    $tickets = [];
+    Tribunal::join(1, $t);
+    Tribunal::join(2, $t);
+    Tribunal::maybeStart(1, $t);
+    return Tribunal::match((string) Tribunal::maybeStart(1, $t + Tribunal::GATHER_SECONDS));
+};
+Config::$contexts['plugin:rtseed'] = ['tribunal_force' => 'roulette:7'];
+Plugin::$active = [];
+$seeds = [];
+$games = [];
+for ($i = 0; $i < 6; $i++) {
+    $mf = $forceMatch(6000 + 10 * $i);
+    $seeds[] = $mf['seed'] ?? -1;
+    $games[$mf['game'] ?? ''] = true;
+}
+check(Tribunal::forced() === null, 'forced: ignored when rtseed is not active (any production GLPI)');
+check(!in_array(7, $seeds, true) && count(array_unique($seeds)) > 1, 'forced: without rtseed, seeds stay drawn');
+Plugin::$active = ['rtseed'];
+check(Tribunal::forced() === ['game' => 'roulette', 'seed' => 7], 'forced: read from plugin:rtseed when rtseed is active');
+$mf = $forceMatch(7000);
+check($mf !== null && $mf['game'] === 'roulette' && $mf['seed'] === 7, 'forced: the match gets the forced game and seed');
+$badForce = true;
+foreach (['', 'roulette', 'bowling:7', 'roulette:-1', 'roulette:4294967296', 'roulette:7 ', 'chairs:1:2'] as $bad) {
+    Config::$contexts['plugin:rtseed'] = ['tribunal_force' => $bad];
+    $badForce = $badForce && Tribunal::forced() === null;
+}
+check($badForce, 'forced: a malformed value is ignored');
+Config::$contexts = [];
+Config::$values['tribunal_force'] = 'roulette:7';
+check(Tribunal::forced() === null, "forced: never read from the plugin's own settings");
+Config::$fail = true;
+check(Tribunal::forced() === null, 'forced: no database, nothing forced');
+Config::$fail = false;
+unset(Config::$values['tribunal_force']);
+Plugin::$active = [];
 check($admin->hGet($metaKey, 'pair_at') === false, 'maybeStart: the late arrival waits for a new pair');
 
 // Callers whose sessions see different tickets still agree on the group and its creator.
