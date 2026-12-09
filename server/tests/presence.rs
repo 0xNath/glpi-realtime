@@ -68,15 +68,16 @@ async fn several_tabs_count_once_and_unsub_leaves() {
             .is_none(),
         "no broadcast when the list does not change"
     );
-    // One tab leaves: Bob is still there.
-    send(&mut b1, json!({"v":1,"t":"unsub","room":"Ticket:6"})).await;
+    // One tab leaves: Bob is still there. Unsubscribe the newer tab (b2) first so
+    // `min(since)` stays anchored to b1 even when b1 and b2 joined across a 1-second boundary.
+    send(&mut b2, json!({"v":1,"t":"unsub","room":"Ticket:6"})).await;
     assert!(
         recv_matching(&mut a, Duration::from_millis(500), |m| m["t"] == "presence")
             .await
             .is_none()
     );
     // Last tab leaves.
-    send(&mut b2, json!({"v":1,"t":"unsub","room":"Ticket:6"})).await;
+    send(&mut b1, json!({"v":1,"t":"unsub","room":"Ticket:6"})).await;
     assert_eq!(present(&recv_presence(&mut a, "Ticket:6").await), [20]);
     srv.stop().await.unwrap();
 }
