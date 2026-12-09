@@ -36,7 +36,7 @@ needed (e.g. whether a change is breaking).
 scripts/test-all.sh
 python3 scripts/i18n.py --check
 (cd server && cargo fmt --check)
-(cd client && npm run build) && git diff --exit-code -- plugin/public/realtime.js plugin/public/realtime.js.map plugin/public/realtime-worker.js plugin/public/realtime-worker.js.map plugin/public/realtime.css
+(cd client && npm run build) && git diff --exit-code -- plugin/public/realtime.js plugin/public/realtime.js.map plugin/public/realtime-worker.js plugin/public/realtime-worker.js.map plugin/public/realtime.css plugin/public/realtime-world.js plugin/public/realtime-world.js.map plugin/public/realtime-world.css
 scripts/check-examples.sh
 ```
 

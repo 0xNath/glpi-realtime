@@ -79,7 +79,7 @@ fi
 
 [[ $EUID -eq 0 ]] || die "run as root (sudo)"
 [[ "$SERVER" == 0 || -x "$BIN" ]] || die "missing $BIN: run 'cargo build --release' in server/ first"
-[[ -f "$ROOT/plugin/public/realtime.js" && -f "$ROOT/plugin/public/realtime-worker.js" && -f "$ROOT/plugin/public/realtime.css" ]] || die "missing client bundle: run 'npm run build' in client/ first"
+[[ -f "$ROOT/plugin/public/realtime.js" && -f "$ROOT/plugin/public/realtime-worker.js" && -f "$ROOT/plugin/public/realtime.css" && -f "$ROOT/plugin/public/realtime-world.js" && -f "$ROOT/plugin/public/realtime-world.css" ]] || die "missing client bundle: run 'npm run build' in client/ first"
 [[ -f "$GLPI_DIR/bin/console" ]] || die "no GLPI in $GLPI_DIR (set GLPI_DIR)"
 if [[ "$SKIP_PLUGIN_UPGRADE" != 1 ]]; then
     # Resolve the GLPI system user before modifying any binary or plugin files.
@@ -93,9 +93,11 @@ fi
 if [[ -d "$ROOT/client/src" ]] && {
     [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime.js" -print -quit)" ]] ||
     [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime-worker.js" -print -quit)" ]] ||
-    [[ -n "$(find "$ROOT/client/src" -name '*.css' -newer "$ROOT/plugin/public/realtime.css" -print -quit)" ]]
+    [[ -n "$(find "$ROOT/client/src" -newer "$ROOT/plugin/public/realtime-world.js" -print -quit)" ]] ||
+    [[ -n "$(find "$ROOT/client/src" -name '*.css' -newer "$ROOT/plugin/public/realtime.css" -print -quit)" ]] ||
+    [[ -n "$(find "$ROOT/client/src" -name '*.css' -newer "$ROOT/plugin/public/realtime-world.css" -print -quit)" ]]
 }; then
-    die "plugin/public/realtime.{js,css} or realtime-worker.js is older than client/src: run 'npm run build' in client/ first"
+    die "plugin/public/realtime*.{js,css} is older than client/src: run 'npm run build' in client/ first"
 fi
 
 TODO=() # what is left for the user to do, said at the end

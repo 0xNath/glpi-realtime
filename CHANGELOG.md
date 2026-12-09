@@ -6,10 +6,18 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
-Configuration: no changes required for valid deployments. The server now rejects `0` for
+Configuration: no changes required for valid deployments (`World:0` reuses existing session
+grant and presence Valkey key prefixes). The server now rejects `0` for
 `limits.max_message_bytes`, `limits.max_rooms_per_connection`, and `valkey.pool_size` at
 startup (`Config::validate()`); update any configuration that explicitly set them to `0`.
 
+- **3D GLPI Tech Hub / Datacenter Easter Egg**: hidden central-interface trigger (Konami
+  Code `↑ ↑ ↓ ↓ ← → ← → B A` or 7 rapid clicks on the presence status dot) opens a
+  lazy-loaded WebGL2 3D Tech Hub (`plugin/front/world.php`, separate `realtime-world.js`
+  and `realtime-world.css` bundle with Canvas 2D fallback) populated from the technician's
+  own GLPI tickets, assets, changes, problems, and projects (strictly filtered by GLPI
+  `READ` rights and entity scope), with live multiplayer avatars and emotes over the
+  ephemeral `"World:0"` WebSocket room (`world_move` / `world_peer`, fail-open solo mode).
 - **Security** — Server authorization & startup validation:
   - Immediately released unauthorized locks (including `fields` locks held with
     `reason: "solution"` or `"pending"`) and opened unauthorized active shared drafts for

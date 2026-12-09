@@ -44,6 +44,7 @@ Every message carries `"v": 1`. A client may add an integer `"id"`, echoed in th
 | `draft_image_get` | `room`, `kind`, `draft_id?`, `image_id` | `draft_image` (`mime`/`data` or `null`) or `error` |
 | `watch` | `rooms` (list of items, replaces the previous set) | `watching{rooms}`: those with a `read` grant (max `limits.max_watched_rooms`) |
 | `compose` | `room`, `kind` (`followup`, `task`, `solution`, `validation`, `document`) or `null` | none; presence lists change |
+| `world_move` | `x`, `y`, `z`, `yaw`, `emote?` (`wave`, `coffee`, `alert`, `celebrate`) | none; broadcasts `world_peer` to other `"World:0"` subscribers (min 50 ms throttle) |
 
 A `sub` succeeds only if GLPI wrote a grant `rt:g:{hash}:{room}` with `read=1` for this
 session (the plugin does it when the item is displayed, or through `ajax/grant.php`).
@@ -71,6 +72,7 @@ grant is gone, removes the connection from the room and answers `forbidden`.
 | `draft_image_ok` | `room`, `kind`, `draft_id`, `image_id` | reply to `draft_image_put` |
 | `draft_image` | `room`, `kind`, `draft_id`, `image_id`, `mime` or `null`, `data` or `null` | reply to `draft_image_get` |
 | `notification` | `nid`, `kind`, `room`, `by{id,name}`, `alert` | the user's notifications changed |
+| `world_peer` | `conn`, `user{id,name,avatar?}`, `x`, `y`, `z`, `yaw`, `emote?` | another subscriber moved or emoted in `"World:0"` (ephemeral, never echoed back) |
 | `resync` | — | events, list changes or notifications may have been lost (see [Lost messages](#lost-messages)) |
 
 Self-service sessions of entities that anonymize support agents receive agents' names
@@ -374,6 +376,25 @@ and the timeline's "new since your last visit".
 The self-service interface shows a single-tab ("All") bell (without queues, "Assume", or
 shared reading), and falls back to live toast notifications for each `alert` if the bell
 cannot load.
+
+## 3D Tech Hub (`World:0`)
+
+The interactive 3D Tech Hub (`plugin/front/world.php`) uses the dedicated virtual room
+`"World:0"` (exact key only; any other `World:<id>` is rejected with `bad_request`). It is
+authorized identically to item rooms via a session grant `rt:g:{hash}:World:0` (`read=1`)
+written by GLPI for central-interface technicians and revoked automatically on logout or
+profile switch.
+
+- Subscribing to `"World:0"` is allowed regardless of `security.allowed_itemtypes`, emits
+  standard `presence` updates (`rt:p:World:0`) on join/leave/disconnect, and rejects
+  item-editing operations (`lock`, `unlock`, `compose`, `draft*`) and `watch`.
+- Subscribers send ephemeral `world_move` frames (`x`, `z` finite in `[-64, 64]`, `y`
+  finite in `[0, 16]`, finite `yaw`, optional `emote` in `wave` / `coffee` / `alert` /
+  `celebrate`). The server enforces a minimum 50 ms broadcast interval (20 Hz max) in
+  addition to normal inbound rate limiting and fans out a pre-encoded `world_peer` frame
+  to every other `"World:0"` subscriber without writing anything to Valkey.
+- Clients degrade cleanly to solo exploration when the WebSocket is unavailable or an
+  older server rejects `"World:0"` / `world_move`.
 
 ## Closing
 

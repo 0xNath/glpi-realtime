@@ -16,6 +16,8 @@ export type ByeReason = "revoked" | "shutdown" | "policy" | "slow" | "idle";
 
 export type DraftKind = "followup" | "task" | "solution";
 
+export type WorldEmote = "wave" | "coffee" | "alert" | "celebrate";
+
 export type ServerMsg =
   | { v: 1; id?: number; t: "hello"; conn: string; user: { id: number; name: string }; ping_interval: number; lock_ttl?: number }
   | { v: 1; id?: number; t: "subscribed"; room: string }
@@ -45,7 +47,9 @@ export type ServerMsg =
   /** Acknowledgement that a pasted image was stored for a shared draft. */
   | { v: 1; id?: number; t: "draft_image_ok"; room: string; kind: string; draft_id: string; image_id: string }
   /** Reply to `draft_image_get`: image MIME and base64 data, or null when missing/expired. */
-  | { v: 1; id?: number; t: "draft_image"; room: string; kind: string; draft_id: string; image_id: string; mime: string | null; data: string | null };
+  | { v: 1; id?: number; t: "draft_image"; room: string; kind: string; draft_id: string; image_id: string; mime: string | null; data: string | null }
+  /** Another technician's ephemeral position/emote in the 3D Tech Hub (`World:0`). */
+  | { v: 1; id?: number; t: "world_peer"; conn: string; user: { id: number; name: string; avatar?: Avatar }; x: number; y: number; z: number; yaw: number; emote?: WorldEmote };
 
 export interface DraftPayload {
   writer: Holder;
@@ -126,7 +130,8 @@ export type ClientMsg =
   | { t: "draft_request"; room: string; kind: string; draft_id: string }
   | { t: "draft_handoff"; room: string; kind: string; draft_id: string; to_conn?: string }
   | { t: "draft_image_put"; room: string; kind: string; draft_id: string; image_id: string; mime: string; data: string }
-  | { t: "draft_image_get"; room: string; kind: string; draft_id: string; image_id: string };
+  | { t: "draft_image_get"; room: string; kind: string; draft_id: string; image_id: string }
+  | { t: "world_move"; x: number; y: number; z: number; yaw: number; emote?: WorldEmote };
 
 /** Close code meaning "session revoked": do not reconnect before a new GLPI page load. */
 export const CLOSE_REVOKED = 4001;

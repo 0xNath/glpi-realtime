@@ -98,6 +98,14 @@ impl Outbox {
         self.push(Message::Text(text.into()))
     }
 
+    /// Best-effort send of an already encoded ephemeral frame (`world_peer`): drops if the
+    /// outbound queue is full instead of disconnecting the peer as slow.
+    pub(super) fn try_text(&self, text: impl Into<Utf8Bytes>) {
+        if self.tx.try_send(Message::Text(text.into())).is_ok() {
+            metrics::counter!("rt_messages_out_total").increment(1);
+        }
+    }
+
     /// `msg`, answering the client's request `id` if any.
     pub(super) fn send(&self, msg: &ServerMsg, id: Option<u32>) -> Flow {
         self.text(protocol::encode(msg, id))

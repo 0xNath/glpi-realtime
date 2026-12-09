@@ -14,6 +14,7 @@ import {
   type ErrorCode,
   type LockScope,
   type ServerMsg,
+  type WorldEmote,
 } from "../src/protocol.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -96,6 +97,17 @@ const SERVER_SAMPLES: ServerMsg[] = [
     by: { id: 5, name: "Alice" },
     alert: true,
   },
+  {
+    v: 1,
+    t: "world_peer",
+    conn: "conn-2",
+    user: { id: 6, name: "Bob", avatar: { picture: "", initials: "BO", color: "#5a7f9e", fg: "#ffffff" } },
+    x: 2.5,
+    y: 1.6,
+    z: -4.25,
+    yaw: 1.2,
+    emote: "wave",
+  },
 ];
 
 const CLIENT_SAMPLES: ClientMsg[] = [
@@ -124,6 +136,7 @@ const CLIENT_SAMPLES: ClientMsg[] = [
     data: "iVBORw0KGgo=",
   },
   { t: "draft_image_get", room: "Ticket:1", kind: "followup", draft_id: "d-1", image_id: "img-1" },
+  { t: "world_move", x: 1.25, y: 1.6, z: -3.5, yaw: 0.75, emote: "coffee" },
 ];
 
 /** Exhaustive compile-time check: adding a ServerMsg variant fails tsc until handled here. */
@@ -148,6 +161,7 @@ function tagOfServer(m: ServerMsg): ServerMsg["t"] {
     case "draft_image":
     case "lock":
     case "notification":
+    case "world_peer":
       return m.t;
     default: {
       const _exhaustive: never = m;
@@ -176,6 +190,7 @@ function tagOfClient(m: ClientMsg): ClientMsg["t"] {
     case "draft_handoff":
     case "draft_image_put":
     case "draft_image_get":
+    case "world_move":
       return m.t;
     default: {
       const _exhaustive: never = m;
@@ -238,9 +253,11 @@ test("ErrorCode, ByeReason, LockScope, DraftKind unions are exhaustive", () => {
   };
   const scopes: Record<LockScope, true> = { fields: true, solution: true };
   const kinds: Record<DraftKind, true> = { followup: true, task: true, solution: true };
+  const emotes: Record<WorldEmote, true> = { wave: true, coffee: true, alert: true, celebrate: true };
 
   assert.equal(Object.keys(errorCodes).length, 9);
   assert.equal(Object.keys(byeReasons).length, 5);
   assert.equal(Object.keys(scopes).length, 2);
   assert.equal(Object.keys(kinds).length, 3);
+  assert.equal(Object.keys(emotes).length, 4);
 });

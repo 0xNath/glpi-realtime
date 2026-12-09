@@ -403,6 +403,15 @@ table.search-results tr.glpi-rt-row-unread td[data-searchopt-content-id='1'] { f
   outline-color: var(--tblr-primary, #5ea0f0);
 }
 
+/* --- Hidden 3D Tech Hub portal toast --------------------------------------------------- */
+.glpi-rt-portal-toast {
+  position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); z-index: 1080;
+  padding: .65rem 1.25rem; border-radius: 999px; font-size: .875rem; font-weight: 600;
+  color: #e2f5ff; background: linear-gradient(135deg, #0f172a, #1d4ed8);
+  border: 1px solid rgba(56, 189, 248, .55); box-shadow: 0 10px 30px rgba(2, 6, 23, .45);
+  letter-spacing: .01em; pointer-events: none;
+}
+
 /* --- Reduced motion -------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   [class*="glpi-rt-"],
