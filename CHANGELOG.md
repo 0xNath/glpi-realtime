@@ -4,12 +4,13 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 1.2.0 (2026-12-09)
 
-Configuration: no changes required for valid deployments (`World:0` reuses existing session
-grant and presence Valkey key prefixes). The server now rejects `0` for
-`limits.max_message_bytes`, `limits.max_rooms_per_connection`, and `valkey.pool_size` at
-startup (`Config::validate()`); update any configuration that explicitly set them to `0`.
+Configuration: only if you explicitly set `limits.max_message_bytes`,
+`limits.max_rooms_per_connection`, or `valkey.pool_size` to `0` in `config.toml` — the
+server now rejects `0` at startup (`Config::validate()`), so raise them above `0` before
+restarting. No changes are required for valid deployments (`World:0` reuses existing
+session, grant, and presence Valkey key prefixes).
 
 - **3D GLPI Tech Hub / Datacenter Easter Egg**: hidden central-interface trigger (Konami
   Code `↑ ↑ ↓ ↓ ← → ← → B A` or 7 rapid clicks on the presence status dot) opens a
@@ -26,7 +27,6 @@ startup (`Config::validate()`); update any configuration that explicitly set the
     Valkey errors so revoked editing or draft rights cannot linger after a Valkey blip.
   - Rejected `0` for `limits.max_message_bytes`, `limits.max_rooms_per_connection`, and
     `valkey.pool_size` during server startup validation.
-  - Pinned `serde` to unyanked `1.0.228` after crates.io yanked `1.0.229`.
 - **Performance & scalability**:
   - Skipped `ConcurrencyGuard` baseline SQL capture on CLI/cron runs, unauthenticated or
     denied users, non-POST HTTP methods, and form POSTs without `_glpi_rt_date_mod`,
@@ -40,12 +40,14 @@ startup (`Config::validate()`); update any configuration that explicitly set the
     (500 IDs per chunk).
 - **Reliability & browser client**:
   - Fixed `SharedHub` lock, watch, and draft state races: separated confirmed lock
-    ownership (`confirmedLockOwner`) from in-flight optimistic claims so failed
-    `lock(force: true)` takeovers never corrupt confirmed ownership, mislead sibling tabs
-    or late joiners, or permanently latch `EditorState.lost`; fixed the remote-unlock
-    `srv:other` race, orphaned upstream lock release when a departing owner disconnects
-    during an in-flight `force: true`, sibling draft watcher preservation on `draft_take`
-    and remote handoff, and synthetic lock rollback.
+    ownership (`confirmedLockOwner`) from in-flight optimistic claims and reconciled lock
+    ownership across racing non-force sibling locks, cancelled/departing force claimants,
+    room exits, and failed `lock(force: true)` takeovers so confirmed ownership is never
+    corrupted, sibling tabs or late joiners are never misled, and `EditorState.lost` never
+    permanently latches; fixed the remote-unlock `srv:other` race, orphaned upstream lock
+    release when a departing owner disconnects during an in-flight `force: true`, sibling
+    draft watcher preservation on `draft_take` and remote handoff, and synthetic lock
+    rollback.
   - Preserved GLPI `@mention` attributes (`data-user-mention="true"`, numeric
     `data-user-id`) in `sanitizeDraftHtml()`, prevented duplicate own drafts from opening,
     seeded late-mounted `LiveTimeline` caches, and unified `RealtimeClient` connection
@@ -60,11 +62,13 @@ startup (`Config::validate()`); update any configuration that explicitly set the
     `GlpiDirectory` active group-member SQL helpers.
   - Isolated the browser draft HTML sanitizer, CSS filter, pasted-image placeholder
     helpers, and sandboxed preview renderer into `client/src/draft-sanitizer.ts`.
+  - Pinned `serde` to unyanked `1.0.228` after crates.io yanked `1.0.229`.
 - **Documentation & Marketplace**:
   - Expanded `README.md` with an architecture overview, documentation index, refreshed
-    screenshots, and inspiring-plugin credits; added the GLPI Marketplace logo and
-    metadata; updated `docs/protocol.md` and `docs/security.md` for partial right
-    downgrade retries, `draft_take` auto-unwatch, and `@mention` sanitization.
+    screenshots, AI agents/development toolchain overview, and inspiring-plugin credits;
+    added the GLPI Marketplace logo and metadata; updated `docs/protocol.md` and
+    `docs/security.md` for partial right downgrade retries, `draft_take` auto-unwatch,
+    and `@mention` sanitization.
 
 ## 1.1.1 (2026-12-08)
 
