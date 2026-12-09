@@ -173,32 +173,9 @@ final class InboxStore
         // `invalidateAll()` during DB queries is never overwritten by stale results.
         $genBeforeQuery = InboxCache::$lastGen;
 
-        global $DB;
         $prefs = InboxPreferences::get($uid);
-        $unreadRows = [];
-        foreach ($DB->request([
-            'FROM'  => Inbox::TABLE,
-            'WHERE' => ['users_id' => $uid, 'is_read' => 0],
-            'ORDER' => ['date_creation DESC', 'id DESC'],
-            'LIMIT' => self::MAX_ROWS,
-        ]) as $r) {
-            if (InboxView::wanted($r, $prefs)) {
-                $unreadRows[] = $r;
-            }
-        }
-        $readRows = [];
-        if ($withRead) {
-            foreach ($DB->request([
-                'FROM'  => Inbox::TABLE,
-                'WHERE' => ['users_id' => $uid, 'is_read' => 1],
-                'ORDER' => ['date_creation DESC', 'id DESC'],
-                'LIMIT' => self::MAX_ROWS,
-            ]) as $r) {
-                if (InboxView::wanted($r, $prefs)) {
-                    $readRows[] = $r;
-                }
-            }
-        }
+        $unreadRows = self::fetchRows($uid, false, $prefs);
+        $readRows = $withRead ? self::fetchRows($uid, true, $prefs) : [];
 
         // Collect unique (itemtype, id) candidates up to MAX_ITEMS: prioritize unread rows
         // and unassigned tickets before read history so read items never crowd out unread
@@ -209,19 +186,7 @@ final class InboxStore
         $byType = [];
         /** @var list<array<string, mixed>> $rows */
         $rows = [];
-        foreach ($unreadRows as $r) {
-            $type = (string) $r['itemtype'];
-            $id = (int) $r['items_id'];
-            $key = $type . ':' . $id;
-            if (!isset($candidates[$key])) {
-                if (count($candidates) >= self::MAX_ITEMS) {
-                    continue;
-                }
-                $candidates[$key] = [$type, $id];
-                $byType[$type][] = $id;
-            }
-            $rows[] = $r;
-        }
+        self::appendCandidates($unreadRows, $candidates, $byType, $rows);
         foreach (self::unassigned($uid) as $t) {
             $id = $t['id'];
             $key = 'Ticket:' . $id;
@@ -236,20 +201,8 @@ final class InboxStore
                 'date_creation' => $t['date_creation'],
             ];
         }
-        foreach ($readRows as $r) {
-            $type = (string) $r['itemtype'];
-            $id = (int) $r['items_id'];
-            $key = $type . ':' . $id;
-            if (!isset($candidates[$key])) {
-                if (count($candidates) >= self::MAX_ITEMS) {
-                    continue;
-                }
-                $candidates[$key] = [$type, $id];
-                $byType[$type][] = $id;
-            }
-            $rows[] = $r;
-        }
-        $alive = self::existingIds($byType);
+        self::appendCandidates($readRows, $candidates, $byType, $rows);
+        $alive = Grants::existingIds($byType) ?? [];
         $entityNames = [];
         $objects = [];
         foreach ($candidates as $key => [$type, $id]) {
@@ -373,30 +326,51 @@ final class InboxStore
     }
 
     /**
-     * Batch-checks which candidate IDs exist and are not deleted, skipping entire item types
-     * the session cannot view (`canView()`). One query per itemtype instead of one per item.
+     * Fetches up to MAX_ROWS unread or read notification rows filtered by user preferences.
      *
-     * @param array<string, list<int>> $byType
-     * @return array<string, array<int, true>>
+     * @param array<string, mixed> $prefs
+     * @return list<array<string, mixed>>
      */
-    private static function existingIds(array $byType): array
+    private static function fetchRows(int $uid, bool $read, array $prefs): array
     {
         global $DB;
-        $alive = [];
-        foreach ($byType as $type => $ids) {
-            if ($ids === [] || !is_a($type, CommonDBTM::class, true) || !$type::canView()) {
-                continue;
-            }
-            $table = $type::getTable();
-            $where = ['id' => array_values(array_unique($ids))];
-            if ($DB->fieldExists($table, 'is_deleted')) {
-                $where['is_deleted'] = 0;
-            }
-            foreach ($DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => $where]) as $row) {
-                $alive[$type][(int) $row['id']] = true;
+        $out = [];
+        foreach ($DB->request([
+            'FROM'  => Inbox::TABLE,
+            'WHERE' => ['users_id' => $uid, 'is_read' => $read ? 1 : 0],
+            'ORDER' => ['date_creation DESC', 'id DESC'],
+            'LIMIT' => self::MAX_ROWS,
+        ]) as $r) {
+            if (InboxView::wanted($r, $prefs)) {
+                $out[] = $r;
             }
         }
-        return $alive;
+        return $out;
+    }
+
+    /**
+     * Appends inbox rows whose item fits within the MAX_ITEMS candidate budget.
+     *
+     * @param list<array<string, mixed>> $source
+     * @param array<string, array{0: string, 1: int}> $candidates
+     * @param array<string, list<int>> $byType
+     * @param list<array<string, mixed>> $rows
+     */
+    private static function appendCandidates(array $source, array &$candidates, array &$byType, array &$rows): void
+    {
+        foreach ($source as $r) {
+            $type = (string) $r['itemtype'];
+            $id = (int) $r['items_id'];
+            $key = $type . ':' . $id;
+            if (!isset($candidates[$key])) {
+                if (count($candidates) >= self::MAX_ITEMS) {
+                    continue;
+                }
+                $candidates[$key] = [$type, $id];
+                $byType[$type][] = $id;
+            }
+            $rows[] = $r;
+        }
     }
 
     /**
