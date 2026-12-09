@@ -39,5 +39,6 @@ sleep 0.3
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/draft_purge_test.php" "$PORT"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/api_test.php" "$PORT"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/world_test.php"
+"$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/tribunal_test.php"
 "$PHP" "${PHPX[@]}" "$ROOT/plugin/tests/acl_test.php"
 "$PHP" "$ROOT/plugin/tests/docs_test.php"

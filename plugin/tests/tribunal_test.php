@@ -1,0 +1,604 @@
+<?php
+
+/**
+ * SLA Tribunal core (Tribunal.php): shared groups, group choice, the Valkey lobby, match
+ * creation and the overdue ticket choice. Runs against a valkey-server that enforces the
+ * exact `user rt-glpi` ACL line of deploy/examples/valkey.conf.example.
+ *
+ * php -d extension=igbinary -d extension=redis plugin/tests/tribunal_test.php
+ *
+ * @license GPL-3.0-or-later
+ */
+
+declare(strict_types=1);
+
+// --- The rt-glpi ACL line, and a valkey-server enforcing it ------------------------------
+
+$root = dirname(__DIR__, 2);
+$rtGlpiLine = null;
+foreach (explode("\n", (string) file_get_contents("$root/deploy/examples/valkey.conf.example")) as $line) {
+    if (str_starts_with(trim($line), 'user rt-glpi ')) {
+        $rtGlpiLine = trim($line);
+        break;
+    }
+}
+if ($rtGlpiLine === null || !extension_loaded('redis')) {
+    fwrite(STDERR, "FAIL tribunal_test needs the rt-glpi ACL line and the redis extension\n");
+    exit(1);
+}
+$aclTokens = array_slice(preg_split('/\s+/', $rtGlpiLine) ?: [], 1);
+$aclAllowed = [];
+foreach ($aclTokens as $tok) {
+    if (str_starts_with($tok, '+')) {
+        $aclAllowed[strtolower(explode('|', substr($tok, 1), 2)[0])] = true;
+    }
+}
+
+$valkeyBin = trim((string) shell_exec('command -v valkey-server 2>/dev/null || true'));
+if ($valkeyBin === '') {
+    fwrite(STDERR, "FAIL tribunal_test needs valkey-server\n");
+    exit(1);
+}
+$dir = sys_get_temp_dir() . '/glpi-rt-trib-' . getmypid();
+@mkdir($dir, 0700);
+$sock = $dir . '/v.sock';
+$aclArgs = array_map(static fn(string $t): string => str_starts_with($t, '>') ? '>test-trib-pass' : $t, $aclTokens);
+$proc = proc_open(
+    array_merge(
+        [$valkeyBin, '--port', '0', '--unixsocket', $sock, '--save', '', '--appendonly', 'no', '--user', 'default', 'off', '--user'],
+        $aclArgs,
+        ['--user', 'testadmin', 'on', '>test-admin-pw', '~*', '&*', '+@all']
+    ),
+    [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+    $pipes
+);
+for ($i = 0; $i < 200 && !file_exists($sock); $i++) {
+    usleep(10_000);
+}
+register_shutdown_function(static function () use ($proc, $sock, $dir): void {
+    if (is_resource($proc)) {
+        proc_terminate($proc);
+        proc_close($proc);
+    }
+    @unlink($sock);
+    @rmdir($dir);
+});
+
+require __DIR__ . '/bootstrap.php';
+
+use GlpiPlugin\Realtime\Tribunal;
+use GlpiPlugin\Realtime\Valkey;
+
+$rt = new Redis();
+$rt->connect($sock);
+$rt->auth(['rt-glpi', 'test-trib-pass']);
+$rt->select(6);
+$admin = new Redis();
+$admin->connect($sock);
+$admin->auth(['testadmin', 'test-admin-pw']);
+$admin->select(6);
+
+if (!function_exists('getEntitiesRestrictCriteria')) {
+    /** @return array<mixed> active entities only, like GLPI without recursion */
+    function getEntitiesRestrictCriteria(string $table = '', string $field = '', mixed $value = '', bool|string $is_recursive = false): array
+    {
+        $ids = array_map('intval', (array) ($_SESSION['glpiactiveentities'] ?? [0]));
+        return [($table !== '' ? "$table." : '') . ($field !== '' ? $field : 'entities_id') => $ids];
+    }
+}
+
+if (!class_exists('DBmysql', false)) {
+    class DBmysql {}
+}
+
+/**
+ * A small DBmysql iterator double: FROM/INNER JOIN/LEFT JOIN with aliases, WHERE (=, IN,
+ * NULL, comparison operators, NOT, OR, AND, nested), ORDER, LIMIT, SELECT aliasing. An
+ * unknown column in WHERE throws, so typos in the code under test do not pass silently.
+ */
+final class TribunalFakeDB extends DBmysql
+{
+    /** @var array<string, list<array<string, mixed>>> */
+    public array $tables = [];
+    /** @var array<string, list<string>> */
+    public array $schema = [
+        'glpi_tickets'        => ['id', 'name', 'status', 'entities_id', 'is_deleted', 'time_to_resolve'],
+        'glpi_groups_tickets' => ['id', 'tickets_id', 'groups_id', 'type'],
+        'glpi_tickets_users'  => ['id', 'tickets_id', 'users_id', 'type'],
+        'glpi_groups_users'   => ['id', 'users_id', 'groups_id'],
+        'glpi_groups'         => ['id', 'name', 'is_assign'],
+    ];
+    /** @var list<array<string, mixed>> */
+    public array $log = [];
+
+    public function fieldExists(string $table, string $field): bool
+    {
+        return in_array($field, $this->schema[$table] ?? [], true);
+    }
+
+    /** @return array{0: string, 1: string} table, alias */
+    private static function split(string $spec): array
+    {
+        if (preg_match('/^(\S+)\s+AS\s+(\w+)$/i', $spec, $m)) {
+            return [$m[1], $m[2]];
+        }
+        return [$spec, $spec];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function prefixed(string $table, string $alias, array $row): array
+    {
+        $out = [];
+        foreach ($this->schema[$table] as $col) {
+            $out["$alias.$col"] = $row[$col] ?? null;
+            $out["$table.$col"] = $row[$col] ?? null;
+        }
+        return $out;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @param array<mixed> $where
+     */
+    private function matches(array $row, array $where, string $base): bool
+    {
+        foreach ($where as $k => $v) {
+            if ($k === 'NOT') {
+                if ($this->matches($row, (array) $v, $base)) {
+                    return false;
+                }
+                continue;
+            }
+            if ($k === 'OR') {
+                $any = false;
+                foreach ((array) $v as $sk => $sv) {
+                    if ($this->matches($row, is_int($sk) ? (array) $sv : [$sk => $sv], $base)) {
+                        $any = true;
+                        break;
+                    }
+                }
+                if (!$any) {
+                    return false;
+                }
+                continue;
+            }
+            if ($k === 'AND' || is_int($k)) {
+                if (!$this->matches($row, (array) $v, $base)) {
+                    return false;
+                }
+                continue;
+            }
+            $col = str_contains((string) $k, '.') ? (string) $k : "$base.$k";
+            if (!array_key_exists($col, $row)) {
+                throw new RuntimeException("Unknown column $k");
+            }
+            $val = $row[$col];
+            if ($v === null) {
+                $ok = $val === null;
+            } elseif (is_array($v) && isset($v[0]) && in_array($v[0], ['<', '<=', '>', '>=', '<>'], true)) {
+                $ok = $val !== null && match ($v[0]) {
+                    '<' => $val < $v[1],
+                    '<=' => $val <= $v[1],
+                    '>' => $val > $v[1],
+                    '>=' => $val >= $v[1],
+                    '<>' => $val != $v[1],
+                };
+            } elseif (is_array($v)) {
+                if ($v === []) {
+                    throw new RuntimeException('Empty IN');
+                }
+                $ok = $val !== null && in_array($val, $v, false);
+            } else {
+                $ok = $val !== null && $val == $v;
+            }
+            if (!$ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @param array<string, mixed> $joins
+     * @return list<array<string, mixed>>
+     */
+    private function join(array $rows, array $joins, bool $left, string $base): array
+    {
+        foreach ($joins as $spec => $def) {
+            [$jt, $ja] = self::split((string) $spec);
+            $on = (array) $def['ON'];
+            $pairs = [];
+            $extra = [];
+            foreach ($on as $k => $v) {
+                if (is_int($k)) {
+                    $extra[] = $v;
+                } else {
+                    $pairs[(string) $k] = (string) $v;
+                }
+            }
+            $other = array_values(array_diff(array_keys($pairs), [$ja]))[0];
+            $out = [];
+            foreach ($rows as $row) {
+                $found = false;
+                foreach ($this->tables[$jt] ?? [] as $jr) {
+                    $merged = $row + $this->prefixed($jt, $ja, $jr);
+                    if ($merged["$ja.{$pairs[$ja]}"] != $row["$other.{$pairs[$other]}"]) {
+                        continue;
+                    }
+                    if ($extra !== [] && !$this->matches($merged, $extra, $base)) {
+                        continue;
+                    }
+                    $found = true;
+                    $out[] = $merged;
+                }
+                if (!$found && $left) {
+                    $out[] = $row + $this->prefixed($jt, $ja, []);
+                }
+            }
+            $rows = $out;
+        }
+        return $rows;
+    }
+
+    /**
+     * @param array<string, mixed> $req
+     * @return ArrayIterator<int, array<string, mixed>>
+     */
+    public function request(array $req): ArrayIterator
+    {
+        $this->log[] = $req;
+        [$table, $alias] = self::split((string) $req['FROM']);
+        $rows = array_map(fn(array $r): array => $this->prefixed($table, $alias, $r), $this->tables[$table] ?? []);
+        $rows = $this->join($rows, (array) ($req['INNER JOIN'] ?? []), false, $alias);
+        $rows = $this->join($rows, (array) ($req['LEFT JOIN'] ?? []), true, $alias);
+        $rows = array_values(array_filter($rows, fn(array $r): bool => $this->matches($r, (array) ($req['WHERE'] ?? []), $alias)));
+        $orders = (array) ($req['ORDER'] ?? []);
+        usort($rows, static function (array $a, array $b) use ($orders, $alias): int {
+            foreach ($orders as $o) {
+                [$c, $d] = array_pad(preg_split('/\s+/', trim((string) $o)) ?: [], 2, 'ASC');
+                $c = str_contains($c, '.') ? $c : "$alias.$c";
+                $cmp = ($a[$c] <=> $b[$c]) * (strtoupper($d) === 'DESC' ? -1 : 1);
+                if ($cmp !== 0) {
+                    return $cmp;
+                }
+            }
+            return 0;
+        });
+        if (isset($req['LIMIT'])) {
+            $rows = array_slice($rows, 0, (int) $req['LIMIT']);
+        }
+        $out = [];
+        foreach ($rows as $r) {
+            $o = [];
+            foreach ((array) ($req['SELECT'] ?? []) as $s) {
+                $s = (string) $s;
+                $full = str_contains($s, '.') ? $s : "$alias.$s";
+                $o[str_contains($s, '.') ? substr($s, strrpos($s, '.') + 1) : $s] = $r[$full];
+            }
+            $out[] = $o;
+        }
+        return new ArrayIterator($out);
+    }
+}
+
+/** A ticket whose `can(READ)` the test decides, with GLPI's link URL. */
+final class TribunalFakeTicket extends CommonDBTM
+{
+    /** @var array<int, true> */
+    public static array $unreadable = [];
+
+    public function can($id, $right): bool
+    {
+        $this->fields = ['id' => (int) $id];
+        return $right === READ && !isset(self::$unreadable[(int) $id]);
+    }
+
+    public function getLinkURL(): string
+    {
+        return '/glpi/front/ticket.form.php?id=' . $this->getID();
+    }
+}
+
+$resetAll = static function () use ($admin): void {
+    $admin->flushDB();
+    Tribunal::reset();
+    Valkey::reset();
+    Toolbox::$logs = [];
+};
+
+$_SESSION['glpiactiveentities'] = [0, 1];
+User::$db = [];
+for ($u = 1; $u <= 60; $u++) {
+    User::$db[$u] = ['name' => "Tech $u", 'picture' => null];
+}
+
+// --- 1. sharedGroups ---------------------------------------------------------------------
+
+$shared = Tribunal::sharedGroups([1, 2, 3, 4], [1 => [20, 10], 2 => [10], 3 => [20, 30], 4 => []]);
+check($shared === [10 => [1, 2], 20 => [1, 3]], 'sharedGroups: pairs sharing different groups, singletons and groupless users left out');
+check(
+    Tribunal::sharedGroups([3, 1, 2], [1 => [10], 2 => [10], 3 => [10]]) === [10 => [3, 1, 2]],
+    'sharedGroups: members keep the order of $uids'
+);
+check(Tribunal::sharedGroups([1, 2], [1 => [10], 2 => [20]]) === [], 'sharedGroups: nothing in common gives []');
+check(Tribunal::sharedGroups([1, 1], [1 => [10]]) === [], 'sharedGroups: a user counted twice is still one member');
+
+// --- 2. chooseGroup ----------------------------------------------------------------------
+
+$three = [10 => [1, 2], 20 => [1, 3], 30 => [2, 3]];
+check(Tribunal::chooseGroup($three, [10 => 5000, 20 => 1000, 30 => null]) === 20, 'chooseGroup: the most overdue ticket wins');
+check(Tribunal::chooseGroup($three, [10 => 1000, 20 => 1000, 30 => 2000]) === 10, 'chooseGroup: tie goes to the lowest group id');
+check(Tribunal::chooseGroup($three, [10 => null, 20 => null]) === 10, 'chooseGroup: no overdue ticket anywhere goes to the lowest group id');
+check(Tribunal::chooseGroup([], []) === null, 'chooseGroup: no shared group gives null');
+
+// --- 3. Lobby ----------------------------------------------------------------------------
+
+$resetAll();
+Valkey::$override = $rt;
+$lobbyKey = Valkey::key('trib:lobby');
+Tribunal::join(1, 1000);
+Tribunal::join(1, 1001); // the same technician from a second tab
+check(Tribunal::lobby(1001) === [1], 'lobby: two tabs of one user give one entry');
+$entry = json_decode((string) $admin->hGet($lobbyKey, '1'), true);
+check($entry === ['since' => 1000, 'seen' => 1001], 'lobby: a second join keeps since and refreshes seen');
+check($admin->ttl($lobbyKey) > 0, 'lobby: the hash has a TTL');
+Tribunal::join(2, 1002);
+check(Tribunal::lobby(1002) === [1, 2], 'lobby: members ordered by arrival');
+check(Tribunal::lobby(1016) === [2], 'lobby: an entry not seen for 15 s is dropped');
+check($admin->hExists($lobbyKey, '1') === false, 'lobby: the stale entry is removed from Valkey');
+Tribunal::leave(2);
+check(Tribunal::lobby(1016) === [], 'lobby: leave removes the user');
+
+// --- 4. maybeStart -----------------------------------------------------------------------
+
+$groups = [];
+$tickets = [];
+$DB = new TribunalFakeDB();
+$DB->tables['glpi_groups'] = [
+    ['id' => 10, 'name' => 'Network', 'is_assign' => 1],
+    ['id' => 20, 'name' => 'Servers', 'is_assign' => 1],
+    ['id' => 40, 'name' => 'Desk', 'is_assign' => 1],
+    ['id' => 60, 'name' => 'Lonely', 'is_assign' => 1],
+];
+$withOverrides = static function () use (&$groups, &$tickets): void {
+    Tribunal::$groupsOverride = static function (array $uids) use (&$groups): array {
+        $out = [];
+        foreach ($uids as $u) {
+            if (isset($groups[$u])) {
+                $out[$u] = $groups[$u];
+            }
+        }
+        return $out;
+    };
+    Tribunal::$ticketOverride = static function (int $g) use (&$tickets): ?array {
+        return $tickets[$g] ?? null;
+    };
+};
+
+$resetAll();
+Valkey::$override = $rt;
+$withOverrides();
+$metaKey = Valkey::key('trib:meta');
+$groups = [1 => [10, 20], 2 => [10, 20], 50 => [60]];
+$tickets = [
+    10 => ['id' => 7, 'name' => 'Printer on fire', 'ttr' => 1500, 'url' => '/t/7'],
+    20 => ['id' => 8, 'name' => 'Disk full', 'ttr' => 1200, 'url' => '/t/8'],
+];
+Tribunal::join(50, 1999);
+Tribunal::join(1, 2000);
+check(Tribunal::maybeStart(1, 2000) === null, 'maybeStart: a single user does not start');
+check($admin->hGet($metaKey, 'pair_at') === false, 'maybeStart: no eligible pair, no pair_at');
+Tribunal::join(2, 2001);
+check(Tribunal::maybeStart(2, 2001) === null, 'maybeStart: the first eligible pair does not start at once');
+check($admin->hGet($metaKey, 'pair_at') === '2001', 'maybeStart: pair_at set when the first eligible pair is found');
+check(Tribunal::maybeStart(1, 2005) === null, 'maybeStart: no start before 5 s after pair_at');
+check(Tribunal::maybeStart(2, 2006) === null, 'maybeStart: only the lowest uid of the group creates the match');
+check(Tribunal::lobby(2006) === [50, 1, 2], 'maybeStart: the lobby is untouched until the match starts');
+$mid = Tribunal::maybeStart(1, 2006);
+check(is_string($mid) && preg_match('/^[0-9a-f]{16}$/', $mid) === 1, 'maybeStart: starts at 5 s with a 16-hex match id');
+$m = Tribunal::match((string) $mid);
+check(is_array($m), 'match: the stored match is readable');
+check(
+    $m !== null
+        && $m['id'] === $mid
+        && in_array($m['game'], Tribunal::GAMES, true)
+        && is_int($m['seed']) && $m['seed'] >= 0 && $m['seed'] <= 0xFFFFFFFF
+        && $m['players'] === [['id' => 1, 'name' => 'Tech 1'], ['id' => 2, 'name' => 'Tech 2']]
+        && $m['referee'] === 1
+        && $m['starts_at'] === 2009000,
+    'match: id, game, seed, players with names, referee = lowest id, starts_at = now + 3 s in ms'
+);
+check(
+    $m !== null && $m['group'] === ['id' => 20, 'name' => 'Servers'] && $m['ticket'] === $tickets[20],
+    'match: of several shared groups, the one with the most overdue ticket, and its ticket'
+);
+check(array_keys($m ?? []) === ['id', 'game', 'seed', 'players', 'referee', 'group', 'starts_at', 'ticket'], 'match: exactly the documented keys');
+check(Tribunal::currentMatchOf(1) === $mid && Tribunal::currentMatchOf(2) === $mid, 'currentMatchOf: each player points to the match');
+check(Tribunal::currentMatchOf(50) === null, 'currentMatchOf: null for a user in no match');
+$curTtl = $admin->ttl(Valkey::key('trib:cur:1'));
+$mTtl = $admin->ttl(Valkey::key("trib:m:$mid"));
+check($curTtl > 0 && $curTtl <= Tribunal::MATCH_TTL && $mTtl > 0 && $mTtl <= Tribunal::MATCH_TTL, 'match and trib:cur keys expire after MATCH_TTL');
+check(Tribunal::lobby(2006) === [50], 'maybeStart: players leave the lobby, a user without a shared group stays');
+check($admin->hGet($metaKey, 'pair_at') === false, 'maybeStart: pair_at cleared once the match is created');
+check(Tribunal::match('0123456789abcdef') === null && Tribunal::match('../x') === null, 'match: unknown or malformed id gives null');
+
+// A second creation from another tab of the creator, which read the lobby before the match removed it.
+$admin->hSet($lobbyKey, '1', json_encode(['since' => 2000, 'seen' => 2010]));
+$admin->hSet($lobbyKey, '2', json_encode(['since' => 2001, 'seen' => 2010]));
+Tribunal::maybeStart(1, 2010);
+check(Tribunal::maybeStart(1, 2016) === null, 'maybeStart: users already in a match are not matched again (other tab)');
+check(Tribunal::currentMatchOf(1) === $mid, 'maybeStart: the first match stays current');
+
+// Joining again after a match is a new consent: the old match is forgotten.
+Tribunal::join(1, 2100);
+check(Tribunal::currentMatchOf(1) === null, 'join: a new consent leaves the previous match');
+
+// pair_at is reset when the lobby no longer holds an eligible pair.
+$resetAll();
+Valkey::$override = $rt;
+$withOverrides();
+$groups = [1 => [10], 2 => [10]];
+$tickets = [];
+Tribunal::join(1, 3000);
+Tribunal::join(2, 3000);
+Tribunal::maybeStart(1, 3000);
+check($admin->hGet($metaKey, 'pair_at') === '3000', 'pair_at set for the pair');
+Tribunal::leave(2);
+Tribunal::maybeStart(1, 3002);
+check($admin->hGet($metaKey, 'pair_at') === false, 'pair_at reset when the pair breaks up');
+Tribunal::join(2, 3003);
+check(Tribunal::maybeStart(1, 3003) === null && Tribunal::maybeStart(1, 3007) === null, 'a pair formed later gets its own 5 s window');
+$mid2 = Tribunal::maybeStart(1, 3008);
+$m2 = Tribunal::match((string) $mid2);
+check(
+    $m2 !== null && $m2['group'] === ['id' => 10, 'name' => 'Network'] && $m2['ticket'] === null,
+    'match: no overdue ticket gives ticket null (acquittal)'
+);
+
+// 9 consenting users of one group: 8 players by arrival, the 9th waits.
+$resetAll();
+Valkey::$override = $rt;
+$withOverrides();
+$groups = array_fill_keys(range(11, 19), [40]);
+// Arrival order differs from id order: 11, the lowest id, arrives eighth.
+$order = [12, 13, 14, 15, 16, 17, 18, 11, 19];
+foreach ($order as $i => $u) {
+    Tribunal::join($u, 4000 + $i);
+}
+Tribunal::maybeStart(12, 4008);
+check(Tribunal::maybeStart(12, 4013) === null, 'maybeStart: the creator is the lowest uid among the players, not the first arrival');
+$mid3 = Tribunal::maybeStart(11, 4013);
+$m3 = Tribunal::match((string) $mid3);
+check(
+    $m3 !== null && array_column($m3['players'], 'id') === [12, 13, 14, 15, 16, 17, 18, 11] && $m3['referee'] === 11,
+    'maybeStart: 9 consenting give 8 players in arrival order, referee the lowest id'
+);
+check(Tribunal::lobby(4013) === [19], 'maybeStart: the 9th stays in the lobby');
+check($admin->hGet($metaKey, 'pair_at') === false, 'maybeStart: the late arrival waits for a new pair');
+
+// --- 5. DB queries: assignGroupsOf, worstTicket, a match built from the database ----------
+
+$resetAll();
+Valkey::$override = $rt;
+$now = time();
+$at = static fn(int $delta): string => date('Y-m-d H:i:s', $now + $delta);
+$DB->tables['glpi_groups'][] = ['id' => 70, 'name' => 'Watchers', 'is_assign' => 0];
+$DB->tables['glpi_groups_users'] = [
+    ['id' => 1, 'users_id' => 1, 'groups_id' => 10],
+    ['id' => 2, 'users_id' => 1, 'groups_id' => 70],
+    ['id' => 3, 'users_id' => 2, 'groups_id' => 10],
+    ['id' => 4, 'users_id' => 2, 'groups_id' => 70],
+    ['id' => 5, 'users_id' => 4, 'groups_id' => 20],
+];
+check(Tribunal::assignGroupsOf([1, 2, 3]) === [1 => [10], 2 => [10]], 'assignGroupsOf: direct memberships of groups with is_assign = 1');
+$queries = count($DB->log);
+check(Tribunal::assignGroupsOf([]) === [] && count($DB->log) === $queries, 'assignGroupsOf: no query for no user');
+
+$ticket = static function (int $id, ?string $ttr, array $extra = []) use ($DB): void {
+    $DB->tables['glpi_tickets'][] = $extra + ['id' => $id, 'name' => "Ticket $id", 'status' => 2, 'entities_id' => 0, 'is_deleted' => 0, 'time_to_resolve' => $ttr];
+};
+$groupLink = static function (int $tid, int $gid, int $type = CommonITILActor::ASSIGN) use ($DB): void {
+    $DB->tables['glpi_groups_tickets'][] = ['id' => count($DB->tables['glpi_groups_tickets'] ?? []) + 1, 'tickets_id' => $tid, 'groups_id' => $gid, 'type' => $type];
+};
+$userLink = static function (int $tid, int $uid, int $type) use ($DB): void {
+    $DB->tables['glpi_tickets_users'][] = ['id' => count($DB->tables['glpi_tickets_users'] ?? []) + 1, 'tickets_id' => $tid, 'users_id' => $uid, 'type' => $type];
+};
+$DB->tables['glpi_tickets'] = [];
+$DB->tables['glpi_groups_tickets'] = [];
+$DB->tables['glpi_tickets_users'] = [];
+$ticket(101, $at(-3600));                 // eligible
+$groupLink(101, 10);
+$ticket(102, $at(-7200));                 // a technician is assigned
+$groupLink(102, 10);
+$userLink(102, 9, CommonITILActor::ASSIGN);
+$ticket(103, $at(-9000), ['status' => CommonITILObject::SOLVED]);
+$groupLink(103, 10);
+$ticket(104, $at(3600));                  // not overdue yet
+$groupLink(104, 10);
+$ticket(105, null);                       // no time to resolve
+$groupLink(105, 10);
+$ticket(106, $at(-8000));                 // group only observer
+$groupLink(106, 10, CommonITILActor::OBSERVER);
+$ticket(107, $at(-8500), ['is_deleted' => 1]);
+$groupLink(107, 10);
+$ticket(108, $at(-8600), ['entities_id' => 99]);
+$groupLink(108, 10);
+$ticket(109, $at(-8700));                 // not readable in this session
+$groupLink(109, 10);
+TribunalFakeTicket::$unreadable = [109 => true];
+$ticket(110, $at(-9900));                 // another group
+$groupLink(110, 20);
+$ticket(111, $at(-4000));                 // a requester, no technician: eligible, most overdue
+$groupLink(111, 10);
+$userLink(111, 3, CommonITILActor::REQUESTER);
+$ticket(112, $at(-9500), ['status' => CommonITILObject::CLOSED]);
+$groupLink(112, 10);
+Tribunal::$itemFactory = static fn(): CommonDBTM => new TribunalFakeTicket();
+
+check(
+    Tribunal::worstTicket(10) === ['id' => 111, 'name' => 'Ticket 111', 'ttr' => strtotime($at(-4000)), 'url' => '/glpi/front/ticket.form.php?id=111'],
+    'worstTicket: the most overdue eligible ticket (assigned technician, solved, closed, not overdue, no TTR, observer group, deleted, other entity, unreadable excluded)'
+);
+check(Tribunal::worstTicket(30) === null, 'worstTicket: no eligible ticket gives null');
+$last = end($DB->log);
+check(is_array($last) && ($last['LIMIT'] ?? null) === 10, 'worstTicket: looks at the 10 oldest time_to_resolve at most');
+
+Tribunal::join(1, $now);
+Tribunal::join(2, $now);
+Tribunal::join(3, $now);
+Tribunal::maybeStart(1, $now);
+$mid4 = Tribunal::maybeStart(1, $now + Tribunal::GATHER_SECONDS);
+$m4 = Tribunal::match((string) $mid4);
+check(
+    $m4 !== null
+        && array_column($m4['players'], 'id') === [1, 2]
+        && $m4['group'] === ['id' => 10, 'name' => 'Network']
+        && ($m4['ticket']['id'] ?? null) === 111,
+    'maybeStart from the database: assign group, its name and its most overdue ticket'
+);
+
+// --- 6. Only rt-glpi ACL commands --------------------------------------------------------
+
+check(Toolbox::$logs === [], 'every Valkey command ran under the rt-glpi ACL without error');
+$src = (string) file_get_contents("$root/plugin/src/Tribunal.php");
+preg_match_all('/\$r->(\w+)\(/', $src, $calls);
+$used = array_unique(array_map('strtolower', $calls[1]));
+$refused = array_values(array_filter($used, static fn(string $c): bool => !isset($aclAllowed[$c])));
+check($used !== [] && $refused === [], 'Tribunal.php only calls commands of the rt-glpi ACL' . ($refused !== [] ? ': ' . implode(', ', $refused) : ''));
+
+// --- 7. Valkey down: fail-open -------------------------------------------------------------
+
+$resetAll();
+// A client whose connection failed (a never-connected phpredis 6 client would lazily
+// connect to 127.0.0.1:6379, possibly a real Valkey on the machine).
+$broken = new Redis();
+try {
+    $broken->connect("$dir/absent.sock");
+} catch (Throwable) {
+}
+Valkey::$override = $broken;
+$threw = false;
+$lobbyDown = $startDown = $curDown = 'not run';
+try {
+    Tribunal::join(1, 5000);
+    $lobbyDown = Tribunal::lobby(5000);
+    $startDown = Tribunal::maybeStart(1, 5010);
+    $curDown = Tribunal::currentMatchOf(1);
+    Tribunal::leave(1);
+} catch (Throwable) {
+    $threw = true;
+}
+check(!$threw, 'Valkey down: no exception');
+check($lobbyDown === [] && $startDown === null && $curDown === null, 'Valkey down: join is a no-op, lobby() is [], no match');
+Valkey::$override = $rt;
+Valkey::reset();
+check(Tribunal::lobby(5000) === [], 'Valkey down: nothing was written');
+
+Tribunal::reset();
+$rt->close();
+$admin->close();
+exit($GLOBALS['failures'] === 0 ? 0 : 1);
