@@ -66,6 +66,7 @@ interface PendingWireReq {
   readonly kind?: string | undefined;
   readonly key?: string | undefined;
   readonly scope?: LockScope | undefined;
+  readonly force?: boolean | undefined;
   readonly prevOwner?: string | undefined;
   readonly prevReason?: "solution" | "pending" | undefined;
   readonly wasWatcher?: boolean | undefined;
@@ -113,6 +114,9 @@ export class SharedHub {
   private readonly pendingWire = new Map<number, PendingWireReq>();
   private readonly presenceCache = new Map<string, ServerMsgOf<"presence">>();
   private readonly lockCache = new Map<LockKey, ServerMsgOf<"lock">>();
+  /** Server-confirmed local owner of `lockCache` when `holder.conn === hello.conn`. */
+  private readonly confirmedLockOwner = new Map<LockKey, string>();
+  /** Confirmed or optimistic in-flight local lock claimant. */
   private readonly localLockOwner = new Map<LockKey, string>();
   private readonly localLockReason = new Map<LockKey, "solution" | "pending">();
   /** Sibling ports that received a synthetic in-flight lock holder and need rollback on upstream error. */
@@ -395,6 +399,7 @@ export class SharedHub {
           kind: "lock",
           key,
           scope,
+          force: Boolean(wire.force),
           prevOwner: currentOwner,
           prevReason,
         });
@@ -403,6 +408,9 @@ export class SharedHub {
       case "unlock": {
         const scope = wire.scope ?? "fields";
         const key = lockKey(wire.room, scope);
+        if (this.confirmedLockOwner.get(key) === p.id) {
+          this.confirmedLockOwner.delete(key);
+        }
         if (this.localLockOwner.get(key) !== p.id) return;
         this.localLockOwner.delete(key);
         this.localLockReason.delete(key);
@@ -576,24 +584,7 @@ export class SharedHub {
       case "hello": {
         this.hello = msg;
         this.upstreamPingIntervalMs = msg.ping_interval > 0 ? Math.max(5_000, msg.ping_interval * 1000) : 0;
-        this.joinedRooms.clear();
-        this.watchedRooms.clear();
-        this.subInFlight.clear();
-        this.presenceCache.clear();
-        this.lockCache.clear();
-        this.localLockOwner.clear();
-        this.localLockReason.clear();
-        this.syntheticLockPorts.clear();
-        this.draftInfos.clear();
-        this.localDraftOwner.clear();
-        this.pendingDraftRequesters.clear();
-        this.pendingHandoffDelivery.clear();
-        this.draftWatchers.clear();
-        this.roomComposers.clear();
-        this.regrantPending.clear();
-        this.regrantPort.clear();
-        this.lastSentActive = true;
-        this.lastSentWatchKey = "";
+        this.clearSessionState();
         for (const p of this.ports.values()) {
           p.rooms.clear();
           p.waitingSubs.clear();
@@ -664,13 +655,30 @@ export class SharedHub {
         this.lockCache.set(key, withClientId(msg, undefined));
         this.syntheticLockPorts.delete(key);
         if (!msg.holder || (this.hello && msg.holder.conn !== this.hello.conn)) {
+          this.confirmedLockOwner.delete(key);
           this.localLockOwner.delete(key);
           this.localLockReason.delete(key);
-        } else if (msg.scope === "fields") {
-          if (msg.holder.reason === "solution" || msg.holder.reason === "pending") {
-            this.localLockReason.set(key, msg.holder.reason);
-          } else {
-            this.localLockReason.delete(key);
+        } else {
+          if (pending?.kind === "lock" && this.ports.has(pending.portId)) {
+            const prevConfirmed = this.confirmedLockOwner.get(key);
+            if (pending.force || !prevConfirmed || !this.ports.has(prevConfirmed) || prevConfirmed === pending.portId) {
+              this.confirmedLockOwner.set(key, pending.portId);
+            }
+            if (!this.localLockOwner.has(key) || this.localLockOwner.get(key) === pending.portId) {
+              this.localLockOwner.set(key, pending.portId);
+            }
+          } else if (!this.confirmedLockOwner.has(key)) {
+            const cur = this.localLockOwner.get(key);
+            if (cur && this.ports.has(cur)) {
+              this.confirmedLockOwner.set(key, cur);
+            }
+          }
+          if (msg.scope === "fields") {
+            if (msg.holder.reason === "solution" || msg.holder.reason === "pending") {
+              this.localLockReason.set(key, msg.holder.reason);
+            } else {
+              this.localLockReason.delete(key);
+            }
           }
         }
         for (const pid of this.roomPorts.get(msg.room) ?? []) {
@@ -791,16 +799,41 @@ export class SharedHub {
           if (pending.kind === "lock" && pending.key) {
             const rolledBack = this.localLockOwner.get(pending.key) === pending.portId;
             if (rolledBack) {
-              if (pending.prevOwner && this.ports.has(pending.prevOwner)) {
-                this.localLockOwner.set(pending.key, pending.prevOwner);
-                if (pending.prevReason) {
-                  this.localLockReason.set(pending.key, pending.prevReason);
+              const confirmed = this.confirmedLockOwner.get(pending.key);
+              if (confirmed && this.ports.has(confirmed)) {
+                this.localLockOwner.set(pending.key, confirmed);
+                const cachedReason = this.lockCache.get(pending.key)?.holder?.reason;
+                const nextReason =
+                  confirmed === pending.portId
+                    ? pending.prevReason
+                    : pending.scope === "fields" && (cachedReason === "solution" || cachedReason === "pending")
+                      ? cachedReason
+                      : undefined;
+                if (nextReason) {
+                  this.localLockReason.set(pending.key, nextReason);
                 } else {
                   this.localLockReason.delete(pending.key);
                 }
               } else {
                 this.localLockOwner.delete(pending.key);
                 this.localLockReason.delete(pending.key);
+                const cached = this.lockCache.get(pending.key);
+                if (
+                  cached?.holder &&
+                  this.hello &&
+                  cached.holder.conn === this.hello.conn &&
+                  pending.room &&
+                  pending.scope &&
+                  this.ws &&
+                  this.joinedRooms.has(pending.room)
+                ) {
+                  // Confirmed owner left or unlocked while a failed forced takeover was in flight:
+                  // release the orphaned upstream lock instead of stranding it until TTL expiry.
+                  this.sendUpstream(
+                    { t: "unlock", room: pending.room, ...(pending.scope !== "fields" ? { scope: pending.scope } : {}) },
+                    { portId: "", clientId: undefined, room: pending.room },
+                  );
+                }
               }
             }
             const synth = this.syntheticLockPorts.get(pending.key);
@@ -994,12 +1027,17 @@ export class SharedHub {
     this.hello = null;
     this.lastUpstreamAt = 0;
     this.upstreamPingIntervalMs = 0;
+    this.clearSessionState();
+  }
+
+  private clearSessionState(): void {
     this.joinedRooms.clear();
     this.watchedRooms.clear();
     this.subInFlight.clear();
     this.pendingWire.clear();
     this.presenceCache.clear();
     this.lockCache.clear();
+    this.confirmedLockOwner.clear();
     this.localLockOwner.clear();
     this.localLockReason.clear();
     this.syntheticLockPorts.clear();
@@ -1027,6 +1065,9 @@ export class SharedHub {
       if (synth) {
         synth.delete(portId);
         if (synth.size === 0) this.syntheticLockPorts.delete(key);
+      }
+      if (this.confirmedLockOwner.get(key) === portId) {
+        this.confirmedLockOwner.delete(key);
       }
       if (this.localLockOwner.get(key) === portId) {
         this.localLockOwner.delete(key);
@@ -1127,6 +1168,8 @@ export class SharedHub {
     if (!this.watchedRooms.has(room)) this.presenceCache.delete(room);
     this.lockCache.delete(lockKey(room, "fields"));
     this.lockCache.delete(lockKey(room, "solution"));
+    this.confirmedLockOwner.delete(lockKey(room, "fields"));
+    this.confirmedLockOwner.delete(lockKey(room, "solution"));
     this.localLockOwner.delete(lockKey(room, "fields"));
     this.localLockOwner.delete(lockKey(room, "solution"));
     this.localLockReason.delete(lockKey(room, "fields"));
@@ -1225,7 +1268,8 @@ export class SharedHub {
       return { ...msg, conn: `${realConn}:${portId}` };
     }
     if (msg.t === "lock" && msg.holder && msg.holder.conn === realConn) {
-      const owner = this.localLockOwner.get(lockKey(msg.room, msg.scope)) ?? "other";
+      const key = lockKey(msg.room, msg.scope);
+      const owner = this.confirmedLockOwner.get(key) ?? this.localLockOwner.get(key) ?? "other";
       return { ...msg, holder: { ...msg.holder, conn: `${realConn}:${owner}` } };
     }
     if (msg.t === "draft_info" && msg.writer && msg.writer.conn === realConn) {

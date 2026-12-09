@@ -554,4 +554,20 @@ test("RealtimeClient caches both fields and solution locks and clears them on un
   ws.serverCloses(1006);
   assert.equal(c.lockOf("Ticket:10", "fields"), null, "onClose must clear stale cached fields lock");
   assert.equal(c.lockOf("Ticket:10", "solution"), null, "onClose must clear stale cached solution lock");
+
+  // stop() must clear joined state cleanly so isJoined() never stays true after stopping.
+  const c2 = new RealtimeClient({
+    url: "wss://x/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  c2.start();
+  const ws2 = FakeWs.all.at(-1)!;
+  ws2.serverSays({ t: "hello", conn: "c2", user: { id: 1, name: "Alice" }, ping_interval: 30, lock_ttl: 30 });
+  c2.subscribe("Ticket:10");
+  ws2.serverSays({ t: "subscribed", room: "Ticket:10", id: ws2.sent.at(-1)!.id });
+  assert.equal(c2.isJoined("Ticket:10"), true);
+  c2.stop();
+  assert.equal(c2.isJoined("Ticket:10"), false, "stop() must clear joined room state");
 });
