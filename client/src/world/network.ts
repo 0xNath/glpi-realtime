@@ -140,10 +140,7 @@ export class WorldNetwork {
   private flushGame(): void {
     this.gameTimer = null;
     if (this.gameQueue.length === 0) return;
-    if (!this.isLive) {
-      this.gameQueue.length = 0;
-      return;
-    }
+    if (!this.isLive) return; // keep the queue; "subscribed" flushes it after a reconnect
     const wait = this.lastGameMs + GAME_SEND_INTERVAL_MS - this.now();
     if (wait > 0) {
       if (this.gameTimer === null) this.gameTimer = this.setTimer(() => this.flushGame(), wait);
@@ -193,7 +190,6 @@ export class WorldNetwork {
       this.subscribed = false;
       this.peers.clear();
       this.presenceUsers = [];
-      this.gameQueue.length = 0;
       this.lastSeenMs.clear();
       this.setStatus("solo");
     };
@@ -331,6 +327,7 @@ export class WorldNetwork {
           this.subscribed = true;
           this.moveRejected = false;
           this.setStatus("live");
+          this.flushGame();
         }
         return;
       }

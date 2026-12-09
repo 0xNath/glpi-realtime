@@ -148,3 +148,107 @@ test("network: presentUserIds forgets a peer after 5 s", () => {
   assert.deepEqual(h.n.presentUserIds(4_000).sort((a, b) => a - b), [1, 7]);
   assert.deepEqual(h.n.presentUserIds(5_001), [1]);
 });
+
+function timerHarness() {
+  const timers: Array<{ fn: () => void; ms: number; id: number; live: boolean }> = [];
+  return {
+    timers,
+    setTimer: (fn: () => void, ms: number) => {
+      const t = { fn, ms, id: timers.length + 1, live: true };
+      timers.push(t);
+      return t.id;
+    },
+    clearTimer: (id: unknown) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.live = false;
+    },
+    pending: () => timers.filter((t) => t.live),
+  };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+};
+
+test("tribunal: stop during an in-flight poll suppresses onState", async () => {
+  const h = timerHarness();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const states: TribunalState[] = [];
+  const c = new TribunalClient({
+    rootDoc: "/",
+    fetch: async () => (await gate, reply({ available: true })),
+    onState: (s) => states.push(s),
+    setTimer: h.setTimer,
+    clearTimer: h.clearTimer,
+  });
+  c.start();
+  c.stop();
+  release();
+  await flush();
+  assert.equal(states.length, 0);
+  assert.equal(h.pending().length, 0);
+});
+
+test("tribunal: stop+start during an in-flight poll leaves exactly one loop", async () => {
+  const h = timerHarness();
+  const gates: Array<() => void> = [];
+  const c = new TribunalClient({
+    rootDoc: "/",
+    fetch: () => new Promise<Response>((r) => gates.push(() => r(reply({ available: true })))),
+    onState: () => {},
+    setTimer: h.setTimer,
+    clearTimer: h.clearTimer,
+  });
+  c.start();
+  c.stop();
+  c.start();
+  gates.forEach((g) => g());
+  await flush();
+  assert.equal(h.pending().length, 1);
+});
+
+test("tribunal: cadence is 1000 ms inside the room, 3000 ms elsewhere", async () => {
+  const h = timerHarness();
+  const c = new TribunalClient({ rootDoc: "/", fetch: async () => reply({ available: true }), onState: () => {}, setTimer: h.setTimer, clearTimer: h.clearTimer });
+  c.start();
+  await flush();
+  assert.equal(h.pending()[0]!.ms, 3_000);
+  c.setInside(true);
+  h.pending()[0]!.live = false;
+  h.timers[h.timers.length - 1]!.fn();
+  await flush();
+  assert.equal(h.pending()[0]!.ms, 1_000);
+  c.stop();
+});
+
+test("tribunal: malformed bodies keep the last state", async () => {
+  const bodies: unknown[] = [{ available: true, caps: [1] }, { available: true, match: { players: "x" } }, { available: true, caps: ["a"] }, { available: true, lobby: {} }];
+  let i = 0;
+  const states: TribunalState[] = [];
+  const c = client(async () => reply(bodies[i++]), states);
+  const first = await c.poll();
+  for (let j = 0; j < 3; j++) assert.equal(await c.poll(), first);
+  assert.equal(states.length, 1);
+});
+
+test("tribunal: join rejects on a non-OK reply", async () => {
+  const c = client(async () => reply({}, false));
+  await assert.rejects(c.join());
+});
+
+test("network: queued game events survive a reconnect and flush spaced", () => {
+  const h = net();
+  live(h);
+  h.n.sendGame("ab", "tag", [1]);
+  h.n.sendGame("ab", "seat", [2]);
+  const first = h.ws();
+  (first as any).readyState = 3;
+  (first as any).onclose?.({ code: 1006 });
+  h.advance(GAME_SEND_INTERVAL_MS);
+  live(h);
+  const second = h.ws();
+  assert.notEqual(second, first);
+  h.advance(GAME_SEND_INTERVAL_MS);
+  assert.deepEqual(second.sent.filter((f) => f.t === "world_game").map((f) => f.k), ["seat"]);
+});

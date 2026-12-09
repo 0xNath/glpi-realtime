@@ -57,6 +57,31 @@ export interface TribunalOptions {
   clearTimer?: (handle: unknown) => void;
 }
 
+const isInt = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
+const isPlayer = (v: unknown): boolean => !!v && typeof v === "object" && isInt((v as TribunalPlayer).id) && typeof (v as TribunalPlayer).name === "string";
+
+/** Light shape check so a malformed body can never reach the renderer. */
+function validState(b: unknown): b is TribunalState {
+  if (!b || typeof b !== "object") return false;
+  const s = b as Record<string, unknown>;
+  if (typeof s.available !== "boolean") return false;
+  if (!s.available) return true;
+  if (s.lobby !== undefined && !(Array.isArray(s.lobby) && s.lobby.every(isPlayer))) return false;
+  if (s.caps !== undefined && !(Array.isArray(s.caps) && s.caps.every(isInt))) return false;
+  if (s.starts_in_ms != null && !isInt(s.starts_in_ms)) return false;
+  const m = s.match as Record<string, unknown> | null | undefined;
+  if (m != null) {
+    if (typeof m !== "object" || typeof m.id !== "string" || typeof m.game !== "string") return false;
+    if (!isInt(m.seed) || !isInt(m.referee) || !isInt(m.starts_at)) return false;
+    if (!Array.isArray(m.players) || !m.players.every(isPlayer)) return false;
+    if (!m.group || !isInt((m.group as { id: unknown }).id)) return false;
+  }
+  const v = s.verdict as { loser?: unknown } | null | undefined;
+  if (v != null && !isInt(v.loser)) return false;
+  return true;
+}
+
+/** `join`/`leave`/`verdict` reject on a non-OK reply or network failure; `accept` never rejects. */
 export class TribunalClient {
   private readonly url: string;
   private readonly fetchFn: typeof fetch;
@@ -66,6 +91,7 @@ export class TribunalClient {
   private last: TribunalState = { available: false };
   private timer: unknown = null;
   private running = false;
+  private gen = 0;
   private inside = false;
 
   constructor(opts: TribunalOptions) {
@@ -80,11 +106,13 @@ export class TribunalClient {
   start(): void {
     if (this.running) return;
     this.running = true;
-    void this.tick();
+    this.gen++;
+    void this.tick(this.gen);
   }
 
   stop(): void {
     this.running = false;
+    this.gen++;
     if (this.timer !== null) this.clearTimer(this.timer);
     this.timer = null;
   }
@@ -93,21 +121,22 @@ export class TribunalClient {
     this.inside = inside;
   }
 
-  private async tick(): Promise<void> {
+  private async tick(gen: number): Promise<void> {
     this.timer = null;
     await this.poll();
-    if (this.running && this.timer === null) {
-      this.timer = this.setTimer(() => void this.tick(), this.inside ? POLL_IN_ROOM_MS : POLL_ELSEWHERE_MS);
+    if (this.running && gen === this.gen) {
+      this.timer = this.setTimer(() => void this.tick(gen), this.inside ? POLL_IN_ROOM_MS : POLL_ELSEWHERE_MS);
     }
   }
 
   /** Fetches the state; on any failure keeps (and returns) the last known one. */
   async poll(): Promise<TribunalState> {
+    const gen = this.gen;
     try {
       const r = await this.fetchFn(`${this.url}?action=state`, { credentials: "same-origin", headers: glpiHeaders() });
       if (!r.ok) return this.last;
       const body = (await r.json()) as TribunalState | null;
-      if (!body || typeof body !== "object" || typeof body.available !== "boolean") return this.last;
+      if (gen !== this.gen || !validState(body)) return this.last;
       this.last = body;
       this.onState(body);
     } catch {
