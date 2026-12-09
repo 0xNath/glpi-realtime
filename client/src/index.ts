@@ -242,6 +242,7 @@ function boot(): void {
         headers: { "X-Requested-With": "XMLHttpRequest" },
         redirect: "manual", // logged out: GLPI redirects to its login page
       });
+      if (resp.status >= 500 || resp.status === 429) return "retry";
       if (!resp.ok) return false;
       const data = (await resp.json().catch(() => null)) as { ok?: unknown; scope?: unknown } | null;
       if (data?.ok !== true) return false;

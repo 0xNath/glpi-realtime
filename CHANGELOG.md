@@ -50,8 +50,10 @@ session, grant, and presence Valkey key prefixes).
     rollback.
   - Preserved GLPI `@mention` attributes (`data-user-mention="true"`, numeric
     `data-user-id`) in `sanitizeDraftHtml()`, prevented duplicate own drafts from opening,
-    seeded late-mounted `LiveTimeline` caches, and unified `RealtimeClient` connection
-    resets so `stop()` clears `joined` room state.
+    seeded late-mounted `LiveTimeline` caches, unified `RealtimeClient` connection resets
+    so `stop()` clears `joined` room state, and retried `ajax/session.php` with backoff on
+    transient network/`5xx`/`429` errors after `CLOSE_REVOKED` instead of permanently
+    revoking the tab.
   - Hardened `HealthValkey` HA checks and `Events`/`Reads` fail-open paths in the PHP
     plugin.
 - **Code quality & maintainability**:

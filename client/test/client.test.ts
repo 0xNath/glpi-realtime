@@ -571,3 +571,182 @@ test("RealtimeClient caches both fields and solution locks and clears them on un
   c2.stop();
   assert.equal(c2.isJoined("Ticket:10"), false, "stop() must clear joined room state");
 });
+
+test("CLOSE_REVOKED retries ajax/session.php on transient network error instead of permanently revoking", async () => {
+  FakeWs.all = [];
+  const timers: { id: number; fn: () => void; ms: number; cleared?: boolean }[] = [];
+  let nextId = 1;
+  let nowMs = 100_000;
+  let calls = 0;
+  const startedAts: (number | undefined)[] = [];
+  const c = new RealtimeClient({
+    url: "wss://glpi/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    refreshJitterMs: 0,
+    random: () => 0.5,
+    now: () => nowMs,
+    setTimeout: (fn, ms) => {
+      const t = { id: nextId++, fn, ms };
+      timers.push(t);
+      return t.id;
+    },
+    clearTimeout: (id) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+    refreshSession: async (startedAt) => {
+      calls++;
+      startedAts.push(startedAt);
+      if (calls === 1) throw new TypeError("Failed to fetch"); // e.g. net::ERR_NETWORK_CHANGED
+      return true;
+    },
+  });
+  c.start();
+  FakeWs.all[0]!.serverSays({ t: "hello", conn: "c1", user: { id: 1, name: "Alice" }, ping_interval: 30, lock_ttl: 30 });
+  FakeWs.all[0]!.serverCloses(4001); // CLOSE_REVOKED
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+
+  assert.equal(calls, 1, "initial refreshSession attempted");
+  assert.equal(c.state, "waiting", "transient network error must keep state=waiting, not permanently revoke");
+  const pending = timers.filter((t) => !t.cleared);
+  assert.equal(pending.length, 1, "backoff retry timer scheduled for refreshSession");
+
+  // Fire retry 1s later: refreshSession succeeds, client reconnects.
+  nowMs += 1_000;
+  pending[0]!.fn();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(calls, 2, "refreshSession retried after backoff");
+  assert.equal(startedAts[1], startedAts[0], "retry preserves original disconnect timestamp for cross-tab lease");
+  const reconnectTimer = timers.filter((t) => !t.cleared).at(-1)!;
+  reconnectTimer.fn();
+  assert.equal(FakeWs.all.length, 2, "WebSocket reconnected after transient refreshSession recovery");
+  FakeWs.all[1]!.serverSays({ t: "hello", conn: "c2", user: { id: 1, name: "Alice" }, ping_interval: 30, lock_ttl: 30 });
+  assert.equal(c.state, "open", "client recovered to open state");
+
+  // Consecutive CLOSE_REVOKED within 30s of the successful retry hits the refresh cooldown and revokes.
+  nowMs += 5_000;
+  FakeWs.all[1]!.serverCloses(4001);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(calls, 2, "cooldown prevents immediate second refreshSession");
+  assert.equal(c.state, "revoked", "subsequent CLOSE_REVOKED inside cooldown still revokes");
+});
+
+test("CLOSE_REVOKED retries on 'retry' (5xx/429) and still revokes once GLPI definitively rejects (false) or on stop()", async () => {
+  FakeWs.all = [];
+  const timers: { id: number; fn: () => void; ms: number; cleared?: boolean }[] = [];
+  let nextId = 1;
+  let calls = 0;
+  const c = new RealtimeClient({
+    url: "wss://glpi/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    refreshJitterMs: 0,
+    random: () => 0.5,
+    setTimeout: (fn, ms) => {
+      const t = { id: nextId++, fn, ms };
+      timers.push(t);
+      return t.id;
+    },
+    clearTimeout: (id) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+    refreshSession: async () => {
+      calls++;
+      return calls === 1 ? "retry" : false;
+    },
+  });
+  c.start();
+  FakeWs.all[0]!.serverSays({ t: "hello", conn: "c1", user: { id: 1, name: "Alice" }, ping_interval: 30, lock_ttl: 30 });
+  FakeWs.all[0]!.serverCloses(4001);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(c.state, "waiting", "transient 'retry' keeps client waiting");
+  assert.equal(timers.filter((t) => !t.cleared).length, 1);
+
+  // Second attempt returns false (logged out / 401): permanently revoked.
+  timers[0]!.fn();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(calls, 2);
+  assert.equal(c.state, "revoked", "definitive rejection after transient retry transitions to revoked");
+
+  // stop() cancels a pending transient refresh retry timer cleanly.
+  FakeWs.all = [];
+  const timers2: { id: number; fn: () => void; ms: number; cleared?: boolean }[] = [];
+  let id2 = 1;
+  const c2 = new RealtimeClient({
+    url: "wss://glpi/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    refreshJitterMs: 0,
+    random: () => 0.5,
+    setTimeout: (fn, ms) => {
+      const t = { id: id2++, fn, ms };
+      timers2.push(t);
+      return t.id;
+    },
+    clearTimeout: (id) => {
+      const t = timers2.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+    refreshSession: async () => {
+      throw new TypeError("Failed to fetch");
+    },
+  });
+  c2.start();
+  FakeWs.all[0]!.serverSays({ t: "hello", conn: "c3", user: { id: 1, name: "Alice" }, ping_interval: 30, lock_ttl: 30 });
+  FakeWs.all[0]!.serverCloses(4001);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(timers2.filter((t) => !t.cleared).length, 1);
+  c2.stop();
+  assert.equal(c2.state, "stopped");
+  assert.equal(timers2.filter((t) => !t.cleared).length, 0, "stop() cancels pending refresh retry timer");
+
+  // stop() -> start() while a refreshSession call is still in flight invalidates the stale
+  // refresh (refreshGen) and restores lastRefresh so the restarted client can refresh immediately.
+  FakeWs.all = [];
+  const timers3: { id: number; fn: () => void; ms: number; cleared?: boolean }[] = [];
+  let id3 = 1;
+  let calls3 = 0;
+  let resolveFirst!: (v: boolean | "retry") => void;
+  const c3 = new RealtimeClient({
+    url: "wss://glpi/ws",
+    WebSocket: FakeWs as unknown as typeof WebSocket,
+    refreshJitterMs: 0,
+    now: () => 50_000,
+    random: () => 0.5,
+    setTimeout: (fn, ms) => {
+      const t = { id: id3++, fn, ms };
+      timers3.push(t);
+      return t.id;
+    },
+    clearTimeout: (id) => {
+      const t = timers3.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+    refreshSession: async () => {
+      calls3++;
+      if (calls3 === 1) {
+        return new Promise<boolean | "retry">((r) => {
+          resolveFirst = r;
+        });
+      }
+      return true;
+    },
+  });
+  c3.start();
+  FakeWs.all[0]!.serverSays({ t: "hello", conn: "c4", user: { id: 1, name: "Alice" }, ping_interval: 30, lock_ttl: 30 });
+  FakeWs.all[0]!.serverCloses(4001);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(calls3, 1);
+  // Stop and restart before the first refresh settles.
+  c3.stop();
+  c3.start();
+  FakeWs.all[1]!.serverSays({ t: "hello", conn: "c5", user: { id: 1, name: "Alice" }, ping_interval: 30, lock_ttl: 30 });
+  // Stale first refresh settles with false: must be ignored and restore cooldown.
+  resolveFirst(false);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(c3.state, "open", "stale refresh settlement ignored after stop()/start()");
+  // A fresh CLOSE_REVOKED on the restarted client must not be blocked by the aborted refresh's cooldown.
+  FakeWs.all[1]!.serverCloses(4001);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(calls3, 2, "restarted client is not blocked by aborted refresh cooldown");
+  assert.equal(c3.state, "waiting");
+});
