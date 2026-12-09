@@ -25,7 +25,7 @@ use crate::config::Config;
 use crate::locks::RefreshLocks;
 use crate::protocol::{self, ByeReason, Room, ServerMsg};
 use crate::registry::Registry;
-use crate::store::{Listener, ListenerOpen, Received, Store};
+use crate::store::{Listener, ListenerEvent, Store};
 
 /// Stored in Valkey, one per connection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -842,49 +842,22 @@ impl Presence {
             let notify = Arc::clone(&notify);
             async move {
                 let channel = this.store.presence_channel();
-                let mut retry_delay = Duration::from_millis(250);
-                let mut reopened = false;
-                loop {
-                    let mut sub =
-                        match Listener::open(&cfg.valkey, "presence", channel.clone(), &mut stop)
-                            .await
-                        {
-                            ListenerOpen::Connected(sub) => sub,
-                            ListenerOpen::Stopped | ListenerOpen::NoPerm => break,
-                        };
-                    let connected_at = std::time::Instant::now();
-                    if reopened {
-                        metrics::counter!("rt_pubsub_reconnects_total", "listener" => "presence")
-                            .increment(1);
+                Listener::run_sync(&cfg.valkey, "presence", channel, &mut stop, |ev| match ev {
+                    ListenerEvent::Connected { reopened: false } => {}
+                    ListenerEvent::Connected { reopened: true } | ListenerEvent::Gap => {
                         gap.store(true, Ordering::Release);
                         notify.notify_one();
                     }
-                    let mut closed = false;
-                    loop {
-                        let text = tokio::select! {
-                            _ = stop.changed() => break,
-                            m = sub.recv() => match m {
-                                Received::Message(text) => text,
-                                Received::Gap => {
-                                    gap.store(true, Ordering::Release);
-                                    notify.notify_one();
-                                    continue;
-                                }
-                                Received::Closed => {
-                                    closed = true;
-                                    break;
-                                }
-                            },
-                        };
+                    ListenerEvent::Message(text) => {
                         let Ok(c) = serde_json::from_str::<Changed>(&text) else {
-                            continue;
+                            return;
                         };
                         if c.from == this.instance {
-                            continue;
+                            return;
                         }
                         let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes)
                         else {
-                            continue;
+                            return;
                         };
                         if this.has_room(&room) {
                             debug!(%room, "presence: remote change");
@@ -892,24 +865,8 @@ impl Presence {
                             notify.notify_one();
                         }
                     }
-                    sub.quit().await;
-                    if !closed || *stop.borrow() {
-                        break;
-                    }
-                    reopened = true;
-                    if connected_at.elapsed() >= Duration::from_secs(5) {
-                        retry_delay = Duration::from_millis(250);
-                    }
-                    warn!(
-                        retry_in_ms = retry_delay.as_millis() as u64,
-                        "presence listener closed, reconnecting"
-                    );
-                    tokio::select! {
-                        _ = stop.changed() => break,
-                        _ = tokio::time::sleep(retry_delay) => {}
-                    }
-                    retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
-                }
+                })
+                .await;
                 done.store(true, Ordering::Release);
                 notify.notify_one();
             }

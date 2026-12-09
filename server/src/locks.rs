@@ -31,7 +31,7 @@ use crate::config::Config;
 use crate::events::Hub;
 use crate::presence::{Entry, now};
 use crate::protocol::{self, Room, ServerMsg};
-use crate::store::{Grant, Listener, ListenerOpen, Received, Store};
+use crate::store::{Grant, Listener, ListenerEvent, Store};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
@@ -557,92 +557,48 @@ impl Locks {
         let done = Arc::new(AtomicBool::new(false));
         let notify = Arc::new(Notify::new());
 
-        let reader =
-            {
-                let this = Arc::clone(&self);
-                let cfg = Arc::clone(&cfg);
-                let mut stop = stop.clone();
-                let dirty = Arc::clone(&dirty);
-                let gap = Arc::clone(&gap);
-                let done = Arc::clone(&done);
-                let notify = Arc::clone(&notify);
-                async move {
-                    let channel = this.channel();
-                    let mut retry_delay = Duration::from_millis(250);
-                    let mut reopened = false;
-                    loop {
-                        let mut sub =
-                            match Listener::open(&cfg.valkey, "locks", channel.clone(), &mut stop)
-                                .await
-                            {
-                                ListenerOpen::Connected(sub) => sub,
-                                ListenerOpen::Stopped | ListenerOpen::NoPerm => break,
-                            };
-                        let connected_at = std::time::Instant::now();
-                        if reopened {
-                            metrics::counter!("rt_pubsub_reconnects_total", "listener" => "locks")
-                                .increment(1);
-                            gap.store(true, Ordering::Release);
+        let reader = {
+            let this = Arc::clone(&self);
+            let cfg = Arc::clone(&cfg);
+            let mut stop = stop.clone();
+            let dirty = Arc::clone(&dirty);
+            let gap = Arc::clone(&gap);
+            let done = Arc::clone(&done);
+            let notify = Arc::clone(&notify);
+            async move {
+                let channel = this.channel();
+                Listener::run_sync(&cfg.valkey, "locks", channel, &mut stop, |ev| match ev {
+                    ListenerEvent::Connected { reopened: false } => {}
+                    ListenerEvent::Connected { reopened: true } | ListenerEvent::Gap => {
+                        gap.store(true, Ordering::Release);
+                        notify.notify_one();
+                    }
+                    ListenerEvent::Message(text) => {
+                        let Ok(c) = serde_json::from_str::<Changed>(&text) else {
+                            return;
+                        };
+                        if c.from == this.instance {
+                            return;
+                        }
+                        let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes)
+                        else {
+                            return;
+                        };
+                        if this.hub.has_room(&room) {
+                            debug!(%room, "locks: remote change");
+                            dirty
+                                .lock()
+                                .expect("locks dirty poisoned")
+                                .insert((room, c.scope));
                             notify.notify_one();
                         }
-                        let mut closed = false;
-                        loop {
-                            let text = tokio::select! {
-                                _ = stop.changed() => break,
-                                m = sub.recv() => match m {
-                                    Received::Message(text) => text,
-                                    Received::Gap => {
-                                        gap.store(true, Ordering::Release);
-                                        notify.notify_one();
-                                        continue;
-                                    }
-                                    Received::Closed => {
-                                        closed = true;
-                                        break;
-                                    }
-                                },
-                            };
-                            let Ok(c) = serde_json::from_str::<Changed>(&text) else {
-                                continue;
-                            };
-                            if c.from == this.instance {
-                                continue;
-                            }
-                            let Some(room) = Room::parse(&c.room, &cfg.security.allowed_itemtypes)
-                            else {
-                                continue;
-                            };
-                            if this.hub.has_room(&room) {
-                                debug!(%room, "locks: remote change");
-                                dirty
-                                    .lock()
-                                    .expect("locks dirty poisoned")
-                                    .insert((room, c.scope));
-                                notify.notify_one();
-                            }
-                        }
-                        sub.quit().await;
-                        if !closed || *stop.borrow() {
-                            break;
-                        }
-                        reopened = true;
-                        if connected_at.elapsed() >= Duration::from_secs(5) {
-                            retry_delay = Duration::from_millis(250);
-                        }
-                        warn!(
-                            retry_in_ms = retry_delay.as_millis() as u64,
-                            "locks listener closed, reconnecting"
-                        );
-                        tokio::select! {
-                            _ = stop.changed() => break,
-                            _ = tokio::time::sleep(retry_delay) => {}
-                        }
-                        retry_delay = (retry_delay * 2).min(Duration::from_secs(5));
                     }
-                    done.store(true, Ordering::Release);
-                    notify.notify_one();
-                }
-            };
+                })
+                .await;
+                done.store(true, Ordering::Release);
+                notify.notify_one();
+            }
+        };
 
         let worker = {
             let this = Arc::clone(&self);
