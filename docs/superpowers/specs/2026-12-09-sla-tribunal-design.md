@@ -163,7 +163,7 @@ updated; listed as a protocol change in the pull request and the CHANGELOG.
 - **Matching.** A match gathers every consenting user in the room who shares one group.
   The group must be one tickets can be assigned to. Only direct membership counts, not
   subgroups. When the players share several groups, GLPI takes the one whose overdue
-  ticket is the most overdue (lowest id on a tie). A match starts 10 seconds after the
+  ticket is the most overdue (lowest id on a tie). A match starts 5 seconds after the
   first eligible pair is found, so others can still join; it takes 8 players at most.
   Anyone who arrives later waits for the next match.
 - **Ticket visibility.** GLPI picks the ticket in the session of the user whose request
