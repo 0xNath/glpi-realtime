@@ -10,7 +10,9 @@ namespace GlpiPlugin\Realtime;
 
 use CommonDBTM;
 use CommonITILActor;
+use CommonITILObject;
 use Redis;
+use Session;
 use Ticket;
 
 /**
@@ -22,7 +24,8 @@ use Ticket;
  * Keys (under `key_prefix`):
  * - `trib:lobby`  hash uid => {"since": int, "seen": int}
  * - `trib:meta`   hash `pair_at` (unix time the first eligible pair was seen)
- * - `trib:m:{id}` hash `json` (the match), later `verdict`, `accepted`; TTL MATCH_TTL
+ * - `trib:m:{id}` hash `json` (the match), later `verdict` (the loser's uid), `accepted`
+ *   (unix time); TTL MATCH_TTL
  * - `trib:cur:{uid}` hash `m` => match id; TTL MATCH_TTL
  * - `trib:caps`   hash uid => unix expiry of the dunce cap
  *
@@ -39,6 +42,8 @@ use Ticket;
  *     starts_at: int,
  *     ticket: TribunalTicket|null,
  * }
+ * @phpstan-type TribunalRecord array{match: TribunalMatch, loser: int|null, accepted: bool}
+ * @phpstan-type TribunalAccept array{outcome: 'assigned'|'open_only'|'no_jurisdiction'|'acquitted', url: string}
  */
 final class Tribunal
 {
@@ -565,5 +570,266 @@ final class Tribunal
             $id = is_array($h) && is_string($h['m'] ?? null) ? $h['m'] : '';
             return $id !== '' ? $id : null;
         });
+    }
+
+    // --- Endpoint (ajax/tribunal.php) -----------------------------------------------------
+
+    /** Whether Valkey answers: without it the tribunal is closed. */
+    public static function available(): bool
+    {
+        return Valkey::run(static fn(Redis $r): bool => $r->ping() !== false, false);
+    }
+
+    /**
+     * What the user's hub shows: the lobby, the countdown, the user's match with its verdict,
+     * and the capped users. The ticket's name is null when the user cannot read it.
+     *
+     * @return array{
+     *     available: true,
+     *     assign_enabled: bool,
+     *     lobby: list<array{id: int, name: string}>,
+     *     starts_in_ms: int|null,
+     *     match: array<string, mixed>|null,
+     *     verdict: array{loser: int}|null,
+     *     accepted: bool,
+     *     caps: list<int>,
+     * }
+     */
+    public static function state(int $uid, int $now): array
+    {
+        $lobby = self::lobby($now);
+        $startsIn = null;
+        if (in_array($uid, $lobby, true)) {
+            $pairAt = Valkey::run(static function (Redis $r): ?int {
+                $v = $r->hGetAll(self::key('meta'));
+                return is_array($v) && is_numeric($v['pair_at'] ?? null) ? (int) $v['pair_at'] : null;
+            });
+            if ($pairAt !== null) {
+                $startsIn = max(0, $pairAt + self::GATHER_SECONDS - $now) * 1000;
+            }
+        }
+        $cur = self::currentMatchOf($uid);
+        $record = $cur !== null ? self::record($cur) : null;
+        $match = null;
+        if ($record !== null && self::isPlayer($record['match'], $uid)) {
+            $match = $record['match'];
+            if ($match['ticket'] !== null && !self::newTicket()->can($match['ticket']['id'], READ)) {
+                $match['ticket']['name'] = null;
+            }
+        } else {
+            $record = null;
+        }
+        return [
+            'available'      => true,
+            'assign_enabled' => Settings::tribunalAssign(),
+            'lobby'          => array_map(static fn(int $u): array => ['id' => $u, 'name' => self::userName($u)], $lobby),
+            'starts_in_ms'   => $startsIn,
+            'match'          => $match,
+            'verdict'        => $record !== null && $record['loser'] !== null ? ['loser' => $record['loser']] : null,
+            'accepted'       => $record !== null && $record['accepted'],
+            'caps'           => self::caps($now),
+        ];
+    }
+
+    /**
+     * The match with its verdict and acceptance.
+     *
+     * @return TribunalRecord|null
+     */
+    public static function record(string $id): ?array
+    {
+        if (preg_match('/^[0-9a-f]{16}$/', $id) !== 1) {
+            return null;
+        }
+        return Valkey::run(static function (Redis $r) use ($id): ?array {
+            return self::decodeRecord($r->hGetAll(self::key("m:$id")));
+        });
+    }
+
+    /**
+     * @param mixed $h an HGETALL reply of `trib:m:{id}`
+     * @return TribunalRecord|null
+     */
+    private static function decodeRecord(mixed $h): ?array
+    {
+        $m = is_array($h) && is_string($h['json'] ?? null) ? json_decode($h['json'], true) : null;
+        if (!is_array($m) || !is_array($m['players'] ?? null) || !is_array($m['group'] ?? null)) {
+            return null;
+        }
+        /** @var TribunalMatch $match written by maybeStart() */
+        $match = $m;
+        $loser = is_string($h['verdict'] ?? null) && ctype_digit($h['verdict']) ? (int) $h['verdict'] : null;
+        return ['match' => $match, 'loser' => $loser, 'accepted' => isset($h['accepted'])];
+    }
+
+    /** @param TribunalMatch $match */
+    private static function isPlayer(array $match, int $uid): bool
+    {
+        return in_array($uid, self::playerIds($match), true);
+    }
+
+    /**
+     * @param TribunalMatch $match
+     * @return list<int>
+     */
+    private static function playerIds(array $match): array
+    {
+        return array_map(static fn(array $p): int => $p['id'], $match['players']);
+    }
+
+    /**
+     * Records the referee's verdict: $caller must be a player, $loser a player, and $caller
+     * the lowest id once the $absent players (never the caller) are left out: the referee,
+     * or its successor when the referee is gone. The first verdict wins (two tabs of the
+     * referee may race: either verdict is the referee's own). The loser wears the cap until
+     * midnight.
+     *
+     * @param list<int> $absent
+     * @return 'recorded'|'ignored'|'forbidden'
+     */
+    public static function recordVerdict(string $id, int $caller, int $loser, array $absent, int $now): string
+    {
+        if (preg_match('/^[0-9a-f]{16}$/', $id) !== 1) {
+            return 'forbidden';
+        }
+        return Valkey::run(static function (Redis $r) use ($id, $caller, $loser, $absent, $now): string {
+            $mKey = self::key("m:$id");
+            $record = self::decodeRecord($r->hGetAll($mKey));
+            if ($record === null) {
+                return 'forbidden';
+            }
+            $players = self::playerIds($record['match']);
+            if (
+                !in_array($caller, $players, true)
+                || !in_array($loser, $players, true)
+                || in_array($caller, $absent, true)
+                || array_diff($absent, $players) !== []
+                || min(array_diff($players, $absent)) !== $caller
+            ) {
+                return 'forbidden';
+            }
+            if ($record['loser'] !== null) {
+                return 'ignored';
+            }
+            $until = (int) strtotime('tomorrow', $now);
+            $caps = self::key('caps');
+            $r->multi();
+            $r->hSet($mKey, 'verdict', (string) $loser);
+            $r->expire($mKey, self::MATCH_TTL); // time to accept; never a key without TTL
+            $r->hSet($caps, (string) $loser, (string) $until);
+            $r->expire($caps, max(1, $until - $now));
+            $r->exec();
+            return 'recorded';
+        }, 'forbidden');
+    }
+
+    /**
+     * Users wearing the dunce cap (expired ones are dropped).
+     *
+     * @return list<int>
+     */
+    public static function caps(int $now): array
+    {
+        return Valkey::run(static function (Redis $r) use ($now): array {
+            $caps = self::key('caps');
+            $h = $r->hGetAll($caps);
+            $out = [];
+            $expired = [];
+            foreach (is_array($h) ? $h : [] as $uid => $until) {
+                if ((int) $uid <= 0) {
+                    continue;
+                }
+                if (is_numeric($until) && (int) $until > $now) {
+                    $out[] = (int) $uid;
+                } else {
+                    $expired[] = (string) $uid;
+                }
+            }
+            if ($expired !== []) {
+                $r->hDel($caps, ...$expired);
+            }
+            sort($out);
+            return $out;
+        }, []);
+    }
+
+    /**
+     * The recorded loser accepts the mission. With `tribunal_assign` on and the ticket still
+     * eligible and assignable by the user in their own session (assign.php's checks), the
+     * user is assigned and the group's members are told through the bell. Accepting takes
+     * the cap off. A second accept after an assignment is refused.
+     *
+     * @return TribunalAccept|null null: not the recorded loser of the match, or already accepted
+     */
+    public static function accept(string $id, int $uid, int $now): ?array
+    {
+        $record = self::record($id);
+        if ($record === null || $record['loser'] !== $uid || $record['accepted'] || !self::isPlayer($record['match'], $uid)) {
+            return null;
+        }
+        self::clearCap($uid);
+        $ticket = $record['match']['ticket'];
+        if ($ticket === null) {
+            return ['outcome' => 'acquitted', 'url' => ''];
+        }
+        $url = $ticket['url'];
+        if (!Settings::tribunalAssign()) {
+            return ['outcome' => 'open_only', 'url' => $url];
+        }
+        // Claimed before assigning, released on refusal: the notification goes out once.
+        $mKey = self::key("m:$id");
+        $claimed = Valkey::run(static function (Redis $r) use ($mKey, $now): bool {
+            $r->multi();
+            $r->hSet($mKey, 'accepted', (string) $now);
+            $r->expire($mKey, self::MATCH_TTL);
+            return is_array($r->exec());
+        }, false);
+        if (!$claimed) {
+            return null;
+        }
+        $tid = $ticket['id'];
+        $gid = $record['match']['group']['id'];
+        $item = self::newTicket();
+        if (
+            !$item instanceof CommonITILObject
+            || !self::stillEligible($tid, $gid)
+            || !$item->getFromDB($tid)
+            || !$item->can($tid, READ)
+            || !$item->canAssignToMe()
+            || !Session::haveAccessToEntity($item->getEntityID())
+            || !GlpiDirectory::assignSelf($item, $uid)
+        ) {
+            Valkey::run(static fn(Redis $r): mixed => $r->hDel($mKey, 'accepted'));
+            return ['outcome' => 'no_jurisdiction', 'url' => $url];
+        }
+        if (Settings::featureEnabled('bell')) {
+            Api::notify('Ticket', $tid, Inbox::TRIBUNAL, Inbox::dir()->groupMembers($gid), [
+                'channel' => 'group',
+                'detail'  => ['loser' => $uid],
+            ]);
+        }
+        return ['outcome' => 'assigned', 'url' => $url];
+    }
+
+    private static function clearCap(int $uid): void
+    {
+        Valkey::run(static fn(Redis $r): mixed => $r->hDel(self::key('caps'), (string) $uid));
+    }
+
+    /** The ticket is still one the tribunal may assign: same rules as when it was chosen. */
+    private static function stillEligible(int $ticketId, int $groupsId): bool
+    {
+        global $DB;
+        if (!$DB instanceof \DBmysql) {
+            return false;
+        }
+        $criteria = self::eligibleCriteria([$groupsId]);
+        $criteria['WHERE'][] = ['glpi_tickets.id' => $ticketId];
+        foreach ($DB->request(['SELECT' => ['glpi_tickets.id'], 'LIMIT' => 1] + $criteria) as $row) {
+            if (is_array($row) && is_numeric($row['id'] ?? null) && (int) $row['id'] === $ticketId) {
+                return true;
+            }
+        }
+        return false;
     }
 }

@@ -241,6 +241,12 @@ abstract class CommonDBTM
         return (int) ($this->fields['id'] ?? 0);
     }
 
+    /** GLPI's CommonGLPI::getType(). */
+    public static function getType(): string
+    {
+        return static::class;
+    }
+
     public static function getIndexName(): string
     {
         return 'id';
@@ -413,6 +419,33 @@ abstract class CommonITILActor extends CommonDBTM
     public const REQUESTER = 1;
     public const ASSIGN    = 2;
     public const OBSERVER  = 3;
+
+    /** @var list<array{0: string, 1: array<string, mixed>}> links added through add(): class, input */
+    public static array $added = [];
+
+    /** @param array<string, mixed> $input */
+    public function add(array $input, array $options = [], bool $history = true): int|false
+    {
+        self::$added[] = [static::class, $input];
+        return count(self::$added);
+    }
+
+    /**
+     * Links added through add() matching every criterion.
+     *
+     * @param array<string, mixed> $crit
+     * @return array<int, array<string, mixed>>
+     */
+    public function find(array $crit = [], array|string $order = [], ?int $limit = null): array
+    {
+        $out = [];
+        foreach (self::$added as $i => [$class, $input]) {
+            if ($class === static::class && array_intersect_key($input, $crit) == $crit) {
+                $out[$i + 1] = $input;
+            }
+        }
+        return $out;
+    }
 }
 
 final class Ticket_User extends CommonITILActor {}

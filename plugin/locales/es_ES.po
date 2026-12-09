@@ -512,7 +512,9 @@ msgstr ""
 #: front/config.php:174
 msgid ""
 "Let the SLA Tribunal of the 3D hub assign tickets to the sentenced technician"
-msgstr "Permitir que el Tribunal de SLA del hub 3D asigne los tickets al técnico condenado"
+msgstr ""
+"Permitir que el Tribunal de SLA del hub 3D asigne los tickets al técnico "
+"condenado"
 
 #: front/config.php:149
 msgid "Live timeline and unread markers"
@@ -1179,7 +1181,7 @@ msgstr ""
 "Nombre de usuario o contraseña incorrectos: compruebe valkey_username y "
 "valkey_password en valkey.conf."
 
-#: ajax/assign.php:60
+#: ajax/assign.php:59
 msgid "You are already assigned to this item."
 msgstr "Ya está asignado a este elemento."
 

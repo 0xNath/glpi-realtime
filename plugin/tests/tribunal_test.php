@@ -12,6 +12,15 @@
 
 declare(strict_types=1);
 
+// Buffer test output so the in-process endpoint tests (`header()`, `http_response_code()`)
+// never trigger "headers already sent" warnings under PHP CLI.
+ob_start();
+register_shutdown_function(static function (): void {
+    while (ob_get_level() > 0) {
+        ob_end_flush();
+    }
+});
+
 // --- The rt-glpi ACL line, and a valkey-server enforcing it ------------------------------
 
 $root = dirname(__DIR__, 2);
@@ -736,7 +745,325 @@ check(
     'from the database, callers in different entities: one match for the most overdue group, ticket picked in the creator\'s entities'
 );
 
-// --- 6. Only rt-glpi ACL commands --------------------------------------------------------
+// --- 6. Endpoint ajax/tribunal.php ------------------------------------------------------
+
+use Glpi\Exception\Http\AccessDeniedHttpException;
+use GlpiPlugin\Realtime\Access;
+use GlpiPlugin\Realtime\Events;
+use GlpiPlugin\Realtime\Inbox;
+use GlpiPlugin\Realtime\InboxBuffer;
+use GlpiPlugin\Realtime\Request;
+use GlpiPlugin\Realtime\Settings;
+
+/** An ITIL ticket double for accept(): rows, READ, canAssignToMe and the entity are the test's. */
+final class TribunalItilTicket extends CommonITILObject
+{
+    /** @var array<int, int> id => entities_id */
+    public static array $rows = [];
+    /** @var array<int, true> */
+    public static array $unreadable = [];
+    public static bool $canAssign = true;
+
+    public static function getType(): string
+    {
+        return 'Ticket';
+    }
+
+    public function getFromDB($id): bool
+    {
+        if (!isset(self::$rows[(int) $id])) {
+            return false;
+        }
+        $this->fields = ['id' => (int) $id, 'entities_id' => self::$rows[(int) $id]];
+        return true;
+    }
+
+    public function can($id, $right): bool
+    {
+        $this->fields += ['id' => (int) $id];
+        return $right === READ && !isset(self::$unreadable[(int) $id]);
+    }
+
+    public function canAssignToMe(): bool
+    {
+        return self::$canAssign;
+    }
+
+    public function getLinkURL(): string
+    {
+        return '/glpi/front/ticket.form.php?id=' . $this->getID();
+    }
+}
+
+/**
+ * Runs the endpoint as Session::$uid.
+ *
+ * @param array<string, mixed>|null $body
+ * @return array{0: int, 1: mixed}
+ */
+$call = static function (string $method, ?string $action = null, ?array $body = null) use ($root): array {
+    $_SERVER['REQUEST_METHOD'] = $method;
+    $_GET = $method === 'GET' && $action !== null ? ['action' => $action] : [];
+    Request::$body = $body === null ? '' : (string) json_encode($body);
+    http_response_code(200);
+    ob_start();
+    try {
+        require "$root/plugin/ajax/tribunal.php";
+    } finally {
+        $out = (string) ob_get_clean();
+        Request::$body = null;
+    }
+    return [(int) http_response_code(), json_decode($out, true)];
+};
+$denied = static function (callable $fn): bool {
+    ob_start();
+    try {
+        $fn();
+    } catch (AccessDeniedHttpException) {
+        return true;
+    } finally {
+        ob_end_clean();
+    }
+    return false;
+};
+
+$resetAll();
+Valkey::$override = $rt;
+Events::$autoFlush = false;
+$dirDouble = new FakeDirectory();
+$dirDouble->groups[10] = [3, 5, 8, 12];
+Inbox::$directory = $dirDouble;
+Tribunal::$itemFactory = static fn(): CommonDBTM => new TribunalItilTicket();
+$groups = [3 => [10], 5 => [10], 8 => [10]];
+$tickets = [];
+$withOverrides();
+Tribunal::$ticketOverride = static fn(int $g): ?array => null;
+CommonITILActor::$added = [];
+
+// 6a. Guards.
+Session::$uid = false;
+check($denied(static fn() => $call('GET', 'state')), 'endpoint: not logged in is refused');
+Session::$uid = 3;
+Access::$lookup = static fn(): int => 0;
+Access::reset();
+check($denied(static fn() => $call('GET', 'state')), 'endpoint: Access::check() refuses users without the plugin right');
+Access::$lookup = static fn(): int => Access::USE;
+Access::reset();
+Session::$interface = 'helpdesk';
+[$code, $out] = $call('GET', 'state');
+check($code === 403 && is_array($out) && !isset($out['available']), 'endpoint: helpdesk interface gets 403');
+[$code] = $call('POST', null, ['action' => 'join']);
+check($code === 403 && Tribunal::lobby(time()) === [], 'endpoint: helpdesk interface cannot join');
+Session::$interface = 'central';
+[$code] = $call('POST', null, ['action' => 'state']);
+check($code === 405, 'endpoint: state is GET only');
+[$code] = $call('GET', 'join');
+check($code === 405 && Tribunal::lobby(time()) === [], 'endpoint: join is POST only');
+[$code] = $call('PUT', 'state');
+check($code === 405, 'endpoint: other methods refused');
+[$code] = $call('POST', null, ['action' => 'nope']);
+check($code === 400, 'endpoint: unknown action gives 400');
+
+// 6b. join, state, leave.
+[$code, $out] = $call('POST', null, ['action' => 'join']);
+check($code === 200 && $out === ['ok' => true], 'join: {"ok": true}');
+Session::$uid = 9;
+[$code, $out] = $call('GET', 'state');
+check(
+    $code === 200 && is_array($out)
+        && array_keys($out) === ['available', 'assign_enabled', 'lobby', 'starts_in_ms', 'match', 'verdict', 'accepted', 'caps']
+        && $out['available'] === true && $out['assign_enabled'] === false
+        && $out['lobby'] === [['id' => 3, 'name' => 'Tech 3']]
+        && $out['starts_in_ms'] === null && $out['match'] === null && $out['verdict'] === null
+        && $out['accepted'] === false && $out['caps'] === [],
+    'state: the documented keys, lobby members with names'
+);
+check(Tribunal::lobby(time()) === [3], 'state: a user who did not join is not added');
+$admin->hSet($lobbyKey, '3', json_encode(['since' => time() - 10, 'seen' => time() - 10]));
+Session::$uid = 3;
+$call('GET', 'state');
+$seen = json_decode((string) $admin->hGet($lobbyKey, '3'), true);
+check(is_array($seen) && $seen['seen'] >= time() - 1 && $seen['since'] === time() - 10, 'state: refreshes the seen time of a lobby member');
+Session::$uid = 5;
+$call('POST', null, ['action' => 'join']);
+[, $out] = $call('GET', 'state');
+check(is_int($out['starts_in_ms'] ?? null) && $out['starts_in_ms'] > 0 && $out['starts_in_ms'] <= Tribunal::GATHER_SECONDS * 1000, 'state: an eligible pair gives starts_in_ms');
+[$code, $out] = $call('POST', null, ['action' => 'leave']);
+check($code === 200 && $out === ['ok' => true] && Tribunal::lobby(time()) === [3], 'leave: {"ok": true}, the user leaves the lobby');
+
+// 6c. A match, as maybeStart() writes it.
+$mkMatch = static function (array $players, ?int $ticketId, int $gid = 10) use ($admin): string {
+    $id = bin2hex(random_bytes(8));
+    $match = [
+        'id' => $id, 'game' => 'potato', 'seed' => 42,
+        'players' => array_map(static fn(int $p): array => ['id' => $p, 'name' => "Tech $p"], $players),
+        'referee' => min($players), 'group' => ['id' => $gid, 'name' => 'Network'], 'starts_at' => time() * 1000,
+        'ticket' => $ticketId === null ? null : ['id' => $ticketId, 'name' => "Ticket $ticketId", 'ttr' => time() - 3600, 'url' => "/glpi/front/ticket.form.php?id=$ticketId"],
+    ];
+    $admin->hSet(Valkey::key("trib:m:$id"), 'json', json_encode($match));
+    $admin->expire(Valkey::key("trib:m:$id"), Tribunal::MATCH_TTL);
+    foreach ($players as $p) {
+        $admin->hSet(Valkey::key("trib:cur:$p"), 'm', $id);
+    }
+    return $id;
+};
+$admin->del($lobbyKey);
+$mA = $mkMatch([3, 5, 8], 301);
+TribunalItilTicket::$unreadable = [301 => true];
+Session::$uid = 5;
+[, $out] = $call('GET', 'state');
+check(
+    ($out['match']['id'] ?? null) === $mA && ($out['match']['ticket']['id'] ?? null) === 301
+        && array_key_exists('name', $out['match']['ticket'] ?? []) && $out['match']['ticket']['name'] === null,
+    'state: a player who cannot read the ticket gets its name as null'
+);
+TribunalItilTicket::$unreadable = [];
+[, $out] = $call('GET', 'state');
+check(($out['match']['ticket']['name'] ?? null) === 'Ticket 301', 'state: a player who can read the ticket gets its name');
+check(Tribunal::lobby(time()) === [], 'state: a player is not added to the lobby');
+
+// 6d. verdict.
+$verdict = static fn(string $m, mixed $loser, ?array $absent = null): array => $call('POST', null, ['action' => 'verdict', 'match' => $m, 'loser' => $loser] + ($absent === null ? [] : ['absent' => $absent]));
+$verdictOf = static fn(string $m): mixed => $admin->hGet(Valkey::key("trib:m:$m"), 'verdict');
+Session::$uid = 9;
+[$code] = $verdict($mA, 8);
+check($code === 403 && $verdictOf($mA) === false, 'verdict: refused from a non-player');
+Session::$uid = 5;
+[$code] = $verdict($mA, 8);
+check($code === 403 && $verdictOf($mA) === false, 'verdict: refused from a player who is not the referee');
+[$code] = $verdict($mA, 8, [5]);
+check($code === 403 && $verdictOf($mA) === false, 'verdict: absent may not hold the caller');
+[$code] = $verdict($mA, 8, [3, 9]);
+check($code === 403 && $verdictOf($mA) === false, 'verdict: absent may only hold players');
+[$code] = $verdict($mA, 9, [3]);
+check($code === 403 && $verdictOf($mA) === false, 'verdict: the loser must be a player');
+[$code] = $verdict($mA, '8', [3]);
+check($code === 400 && $verdictOf($mA) === false, 'verdict: a non-integer loser is rejected');
+[$code] = $verdict($mA, 8, ['3']);
+check($code === 400 && $verdictOf($mA) === false, 'verdict: non-integer absent ids are rejected');
+[$code] = $verdict('zz', 8, [3]);
+check($code === 403, 'verdict: a malformed match id is refused');
+[$code, $out] = $verdict($mA, 8, [3]);
+check($code === 200 && $out === ['ok' => true] && $verdictOf($mA) === '8', 'verdict: accepted from the successor when the referee is absent');
+$capOf = static fn(int $u): mixed => $admin->hGet(Valkey::key('trib:caps'), (string) $u);
+check($capOf(8) === (string) strtotime('tomorrow'), 'verdict: the loser wears the cap until midnight');
+check($admin->ttl(Valkey::key('trib:caps')) > 0, 'verdict: the caps hash expires');
+Session::$uid = 3;
+[$code, $out] = $verdict($mA, 5);
+check($code === 200 && $out === ['ok' => false] && $verdictOf($mA) === '8' && $capOf(5) === false, 'verdict: a second verdict is ignored');
+[, $out] = $call('GET', 'state');
+check(($out['verdict'] ?? null) === ['loser' => 8] && ($out['accepted'] ?? null) === false && ($out['caps'] ?? null) === [8], 'state: verdict, accepted and caps');
+
+// 6e. accept.
+$accept = static fn(string $m): array => $call('POST', null, ['action' => 'accept', 'match' => $m]);
+$tribunalRows = static fn(): array => array_values(array_filter(InboxBuffer::pendingRows(), static fn(array $r): bool => $r['event'] === Inbox::TRIBUNAL));
+$DB->tables['glpi_tickets'] = [];
+$DB->tables['glpi_groups_tickets'] = [];
+$DB->tables['glpi_tickets_users'] = [];
+foreach ([301, 302, 303, 304] as $tid) {
+    $ticket($tid, $at(-3600));
+    $groupLink($tid, 10);
+    TribunalItilTicket::$rows[$tid] = 0;
+}
+Session::$uid = 5;
+[$code] = $accept($mA);
+check($code === 403, 'accept: refused for a player who is not the loser');
+Session::$uid = 9;
+[$code] = $accept($mA);
+check($code === 403, 'accept: refused for a non-player');
+Session::$uid = 8;
+InboxBuffer::reset();
+[$code, $out] = $accept($mA);
+check(
+    $code === 200 && $out === ['ok' => true, 'outcome' => 'open_only', 'url' => '/glpi/front/ticket.form.php?id=301']
+        && CommonITILActor::$added === [] && $tribunalRows() === [],
+    'accept, setting off: open_only, ticket untouched, no notification'
+);
+
+Config::$values['tribunal_assign'] = '1';
+Settings::reset();
+$mB = $mkMatch([3, 8], 302);
+Session::$uid = 3;
+$verdict($mB, 8);
+Session::$uid = 8;
+InboxBuffer::reset();
+[$code, $out] = $accept($mB);
+check($code === 200 && $out === ['ok' => true, 'outcome' => 'assigned', 'url' => '/glpi/front/ticket.form.php?id=302'], 'accept, setting on: assigned');
+check(
+    CommonITILActor::$added === [['Ticket_User', ['tickets_id' => 302, 'users_id' => 8, 'type' => CommonITILActor::ASSIGN, 'use_notification' => 1]]],
+    'accept: the loser is assigned as technician, like assign.php'
+);
+$rows = $tribunalRows();
+check(
+    count($rows) === 3
+        && array_column($rows, 'users_id') === [3, 5, 12]
+        && array_unique(array_column($rows, 'channel')) === ['group']
+        && array_unique(array_column($rows, 'items_id')) === [302]
+        && json_decode($rows[0]['detail'], true) === ['loser' => 8],
+    'accept: one sla_tribunal notification to each group member (not the loser), channel group, detail loser'
+);
+check($capOf(8) === false, 'accept: the cap is cleared');
+check($admin->hGet(Valkey::key("trib:m:$mB"), 'accepted') !== false, 'accept: the match is marked accepted');
+[, $out] = $call('GET', 'state');
+check(($out['accepted'] ?? null) === true, 'state: accepted true after accept');
+CommonITILActor::$added = [];
+InboxBuffer::reset();
+[$code] = $accept($mB);
+check($code === 403 && CommonITILActor::$added === [] && $tribunalRows() === [], 'accept: a second accept is refused');
+
+// Assigned meanwhile: no jurisdiction.
+$mC = $mkMatch([3, 8], 303);
+Session::$uid = 3;
+$verdict($mC, 8);
+$userLink(303, 12, CommonITILActor::ASSIGN);
+Session::$uid = 8;
+InboxBuffer::reset();
+[$code, $out] = $accept($mC);
+check(
+    $code === 200 && $out === ['ok' => false, 'outcome' => 'no_jurisdiction', 'url' => '/glpi/front/ticket.form.php?id=303']
+        && CommonITILActor::$added === [] && $tribunalRows() === [],
+    'accept: a ticket assigned meanwhile gives no_jurisdiction, no assignment, no notification'
+);
+
+// canAssignToMe() refused: no jurisdiction.
+$mD = $mkMatch([3, 8], 304);
+Session::$uid = 3;
+$verdict($mD, 8);
+Session::$uid = 8;
+TribunalItilTicket::$canAssign = false;
+[, $out] = $accept($mD);
+check(($out['outcome'] ?? null) === 'no_jurisdiction' && CommonITILActor::$added === [], 'accept: canAssignToMe() refused gives no_jurisdiction');
+TribunalItilTicket::$canAssign = true;
+
+// No ticket: acquittal.
+$mE = $mkMatch([3, 8], null);
+Session::$uid = 3;
+$verdict($mE, 8);
+Session::$uid = 8;
+[$code, $out] = $accept($mE);
+check($code === 200 && $out === ['ok' => true, 'outcome' => 'acquitted', 'url' => ''] && CommonITILActor::$added === [], 'accept: no ticket gives acquitted');
+
+// Bell off: assigned, no notification.
+Config::$values['feature_bell'] = '0';
+Settings::reset();
+$DB->tables['glpi_tickets_users'] = [];
+$mF = $mkMatch([3, 8], 304);
+Session::$uid = 3;
+$verdict($mF, 8);
+Session::$uid = 8;
+InboxBuffer::reset();
+[$code, $out] = $accept($mF);
+check(($out['outcome'] ?? null) === 'assigned' && count(CommonITILActor::$added) === 1 && $tribunalRows() === [], 'accept, bell off: assigned without notification');
+unset(Config::$values['feature_bell'], Config::$values['tribunal_assign']);
+Settings::reset();
+InboxBuffer::reset();
+
+// 6f. assign.php shares GlpiDirectory::assignSelf().
+$assignSrc = (string) file_get_contents("$root/plugin/ajax/assign.php");
+$tribSrc = (string) file_get_contents("$root/plugin/src/Tribunal.php");
+check(str_contains($assignSrc, 'GlpiDirectory::assignSelf($item, $uid)') && str_contains($tribSrc, 'GlpiDirectory::assignSelf('), 'assign.php and the Tribunal both assign through GlpiDirectory::assignSelf()');
+
+// --- 7. Only rt-glpi ACL commands --------------------------------------------------------
 
 check(Toolbox::$logs === [], 'every Valkey command ran under the rt-glpi ACL without error');
 $src = (string) file_get_contents("$root/plugin/src/Tribunal.php");
@@ -745,7 +1072,7 @@ $used = array_unique(array_map('strtolower', $calls[1]));
 $refused = array_values(array_filter($used, static fn(string $c): bool => !isset($aclAllowed[$c])));
 check($used !== [] && $refused === [], 'Tribunal.php only calls commands of the rt-glpi ACL' . ($refused !== [] ? ': ' . implode(', ', $refused) : ''));
 
-// --- 7. Valkey down: fail-open -------------------------------------------------------------
+// --- 8. Valkey down: fail-open -------------------------------------------------------------
 
 $resetAll();
 // A client whose connection failed (a never-connected phpredis 6 client would lazily
@@ -769,6 +1096,15 @@ try {
 }
 check(!$threw, 'Valkey down: no exception');
 check($lobbyDown === [] && $startDown === null && $curDown === null, 'Valkey down: join is a no-op, lobby() is [], no match');
+Session::$uid = 3;
+[$code, $out] = $call('GET', 'state');
+check($code === 200 && $out === ['available' => false], 'Valkey down: state gives {"available": false}');
+$downAll = true;
+foreach (['join', 'leave', 'verdict', 'accept'] as $a) {
+    [$code, $out] = $call('POST', null, ['action' => $a, 'match' => '0123456789abcdef', 'loser' => 3]);
+    $downAll = $downAll && $code === 200 && $out === ['available' => false];
+}
+check($downAll, 'Valkey down: every POST action gives {"available": false}');
 Valkey::$override = $rt;
 Valkey::reset();
 check(Tribunal::lobby(5000) === [], 'Valkey down: nothing was written');

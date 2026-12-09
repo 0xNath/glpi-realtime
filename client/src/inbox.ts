@@ -20,7 +20,7 @@ export interface InboxItem {
   event: string;
   channel: string;
   /** `count`, `actors`: notifications folded into this one since it was last read; `message`: custom plugin summary. */
-  detail: { fields?: string[]; status?: number; in?: string; role?: string; reason?: string; count?: number; actors?: number[]; message?: string } | null;
+  detail: { fields?: string[]; status?: number; in?: string; role?: string; reason?: string; count?: number; actors?: number[]; message?: string; loser?: number } | null;
   is_read: boolean;
   actor: number;
   /** "YYYY-MM-DD HH:MM:SS", in GLPI's timezone (shown as is). */
@@ -163,6 +163,7 @@ export const LABELS = register("inbox", {
       task_deleted: "Tâche supprimée",
       planning_recall: "Rappel de planning",
       validation_reminder: "Validation toujours en attente",
+      sla_tribunal: "Désigné(e) par le Tribunal du SLA",
     },
     mentionIn: {
       description: "dans la description",
@@ -325,6 +326,7 @@ export const LABELS = register("inbox", {
       task_deleted: "Task deleted",
       planning_recall: "Planning reminder",
       validation_reminder: "Approval still waiting",
+      sla_tribunal: "Sentenced by the SLA Tribunal",
     },
     mentionIn: {
       description: "in the description",

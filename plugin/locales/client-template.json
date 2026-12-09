@@ -160,7 +160,8 @@
       "task_updated": "Task edited",
       "task_deleted": "Task deleted",
       "planning_recall": "Planning reminder",
-      "validation_reminder": "Approval still waiting"
+      "validation_reminder": "Approval still waiting",
+      "sla_tribunal": "Sentenced by the SLA Tribunal"
     },
     "mentionIn": {
       "description": "in the description",
