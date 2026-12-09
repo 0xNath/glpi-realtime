@@ -93,7 +93,8 @@ if (!class_exists('DBmysql', false)) {
 
 /**
  * A small DBmysql iterator double: FROM/INNER JOIN/LEFT JOIN with aliases, WHERE (=, IN,
- * NULL, comparison operators, NOT, OR, AND, nested), ORDER, LIMIT, SELECT aliasing. An
+ * NULL, comparison operators, NOT, OR, AND, nested), ORDER, LIMIT, SELECT aliasing,
+ * GROUPBY with a MIN aggregate (`'MIN' => 'table.col AS alias'`). An
  * unknown column in WHERE throws, so typos in the code under test do not pass silently.
  */
 final class TribunalFakeDB extends DBmysql
@@ -271,13 +272,31 @@ final class TribunalFakeDB extends DBmysql
         if (isset($req['LIMIT'])) {
             $rows = array_slice($rows, 0, (int) $req['LIMIT']);
         }
+        $full = static fn(string $c): string => str_contains($c, '.') ? $c : "$alias.$c";
+        if (isset($req['GROUPBY'])) {
+            $grouped = [];
+            foreach ($rows as $r) {
+                $k = implode('|', array_map(static fn(mixed $c): string => (string) $r[$full((string) $c)], (array) $req['GROUPBY']));
+                $grouped[$k][] = $r;
+            }
+        } else {
+            $grouped = array_map(static fn(array $r): array => [$r], $rows);
+        }
         $out = [];
-        foreach ($rows as $r) {
+        foreach ($grouped as $group) {
             $o = [];
-            foreach ((array) ($req['SELECT'] ?? []) as $s) {
+            foreach ((array) ($req['SELECT'] ?? []) as $fn => $s) {
                 $s = (string) $s;
-                $full = str_contains($s, '.') ? $s : "$alias.$s";
-                $o[str_contains($s, '.') ? substr($s, strrpos($s, '.') + 1) : $s] = $r[$full];
+                if ($fn === 'MIN') {
+                    [$col, $as] = preg_split('/\s+AS\s+/i', $s) ?: [$s, $s];
+                    $vals = array_filter(array_column($group, $full($col)), static fn(mixed $v): bool => $v !== null);
+                    $o[$as] = $vals === [] ? null : min($vals);
+                    continue;
+                }
+                if (!is_int($fn)) {
+                    throw new RuntimeException("Unsupported SELECT $fn");
+                }
+                $o[str_contains($s, '.') ? substr($s, strrpos($s, '.') + 1) : $s] = $group[0][$full($s)];
             }
             $out[] = $o;
         }
@@ -376,6 +395,16 @@ $withOverrides = static function () use (&$groups, &$tickets): void {
     };
     Tribunal::$ticketOverride = static function (int $g) use (&$tickets): ?array {
         return $tickets[$g] ?? null;
+    };
+    // Unfiltered ranking: every eligible ticket counts, whoever asks.
+    Tribunal::$rankOverride = static function (array $gids) use (&$tickets): array {
+        $out = [];
+        foreach ($gids as $g) {
+            if (isset($tickets[$g])) {
+                $out[$g] = $tickets[$g]['ttr'];
+            }
+        }
+        return $out;
     };
 };
 
@@ -480,6 +509,104 @@ check(
 check(Tribunal::lobby(4013) === [19], 'maybeStart: the 9th stays in the lobby');
 check($admin->hGet($metaKey, 'pair_at') === false, 'maybeStart: the late arrival waits for a new pair');
 
+// Callers whose sessions see different tickets still agree on the group and its creator.
+// Disjoint groups 10 {1, 2} and 20 {3, 4}: user 1 can only read group 20's ticket, user 3
+// only group 10's; ranking on what each one can read would make each defer to the other.
+$resetAll();
+Valkey::$override = $rt;
+$withOverrides();
+$groups = [1 => [10], 2 => [10], 3 => [20], 4 => [20]];
+$tickets = [
+    10 => ['id' => 7, 'name' => 'Printer on fire', 'ttr' => 1000, 'url' => '/t/7'],
+    20 => ['id' => 8, 'name' => 'Disk full', 'ttr' => 2000, 'url' => '/t/8'],
+];
+$viewer = 0;
+$visible = [1 => [20], 3 => [10]];
+Tribunal::$ticketOverride = static function (int $g) use (&$tickets, &$viewer, $visible): ?array {
+    return in_array($g, $visible[$viewer] ?? [], true) ? $tickets[$g] : null;
+};
+foreach ([1, 2, 3, 4] as $u) {
+    Tribunal::join($u, 6000);
+}
+Tribunal::maybeStart(1, 6000);
+$created = [];
+foreach ([3, 1, 4, 2] as $u) { // the same instant, in any order
+    $viewer = $u;
+    $id = Tribunal::maybeStart($u, 6005);
+    if ($id !== null) {
+        $created[$u] = $id;
+    }
+}
+$m5 = count($created) === 1 && isset($created[1]) ? Tribunal::match($created[1]) : null;
+check(
+    $m5 !== null && $m5['group']['id'] === 10 && array_column($m5['players'], 'id') === [1, 2],
+    'divergent visibility (disjoint groups): every caller ranks alike, exactly one match, by the lowest uid of the most overdue group'
+);
+check($m5 !== null && $m5['ticket'] === null, 'divergent visibility: the ticket is picked in the creator\'s session (unreadable: acquittal)');
+check(Tribunal::lobby(6005) === [3, 4], 'divergent visibility: the other group waits for its own match');
+
+// Overlapping groups 10 {1, 2} and 20 {2, 3}: user 1 can only read 10's ticket, user 2 only
+// 20's; both decide at the same instant: user 2 must not end up in two matches.
+$resetAll();
+Valkey::$override = $rt;
+$withOverrides();
+$groups = [1 => [10], 2 => [10, 20], 3 => [20]];
+$tickets = [
+    10 => ['id' => 7, 'name' => 'Printer on fire', 'ttr' => 2000, 'url' => '/t/7'],
+    20 => ['id' => 8, 'name' => 'Disk full', 'ttr' => 1000, 'url' => '/t/8'],
+];
+$visible = [1 => [10], 2 => [20]];
+Tribunal::$ticketOverride = static function (int $g) use (&$tickets, &$viewer, $visible): ?array {
+    return in_array($g, $visible[$viewer] ?? [], true) ? $tickets[$g] : null;
+};
+foreach ([1, 2, 3] as $u) {
+    Tribunal::join($u, 6100);
+}
+Tribunal::maybeStart(1, 6100);
+$created = [];
+foreach ([1, 2, 3] as $u) {
+    $viewer = $u;
+    $id = Tribunal::maybeStart($u, 6105);
+    if ($id !== null) {
+        $created[$u] = $id;
+    }
+}
+$m6 = count($created) === 1 && isset($created[2]) ? Tribunal::match($created[2]) : null;
+check(
+    $m6 !== null && $m6['group']['id'] === 20 && array_column($m6['players'], 'id') === [2, 3] && $m6['ticket'] === $tickets[20],
+    'divergent visibility (overlapping groups): one match, for the most overdue group, created by its lowest uid'
+);
+check(Tribunal::lobby(6105) === [1], 'divergent visibility: user 2 is in one match only, user 1 waits');
+
+// touch(): refreshes a lobby member, never re-adds a player nor touches its match.
+$resetAll();
+Valkey::$override = $rt;
+$withOverrides();
+$groups = [1 => [10], 2 => [10]];
+$tickets = [];
+Tribunal::join(1, 7000);
+Tribunal::join(2, 7000);
+Tribunal::touch(1, 7010);
+check(Tribunal::lobby(7020) === [1], 'touch: keeps a lobby member from going stale (the untouched one is dropped)');
+check(json_decode((string) $admin->hGet($lobbyKey, '1'), true) === ['since' => 7000, 'seen' => 7010], 'touch: keeps since, refreshes seen');
+Tribunal::touch(3, 7020);
+check(Tribunal::lobby(7020) === [1], 'touch: never adds a user who did not join');
+Tribunal::touch(1, 7040);
+check(Tribunal::lobby(7040) === [], 'touch: a stale entry is not revived');
+Tribunal::join(1, 7100);
+Tribunal::join(2, 7100);
+Tribunal::maybeStart(1, 7100);
+$mid7 = Tribunal::maybeStart(1, 7105);
+check(is_string($mid7), 'touch: a match was created');
+Tribunal::touch(1, 7106);
+Tribunal::touch(2, 7106);
+check(Tribunal::currentMatchOf(1) === $mid7 && Tribunal::currentMatchOf(2) === $mid7, 'touch: players keep their current match');
+check(Tribunal::lobby(7106) === [], 'touch: players are not re-added to the lobby');
+// A member re-added by a racing tab (entry present, already in a match) is not refreshed.
+$admin->hSet($lobbyKey, '1', json_encode(['since' => 7100, 'seen' => 7101]));
+Tribunal::touch(1, 7107);
+check(json_decode((string) $admin->hGet($lobbyKey, '1'), true)['seen'] === 7101, 'touch: no refresh for a user already in a match');
+
 // --- 5. DB queries: assignGroupsOf, worstTicket, a match built from the database ----------
 
 $resetAll();
@@ -559,6 +686,54 @@ check(
         && $m4['group'] === ['id' => 10, 'name' => 'Network']
         && ($m4['ticket']['id'] ?? null) === 111,
     'maybeStart from the database: assign group, its name and its most overdue ticket'
+);
+
+// groupRanks: unfiltered MIN(time_to_resolve) of eligible tickets per group.
+$_SESSION['glpiactiveentities'] = [5];
+$ranks = Tribunal::groupRanks([10, 20, 30]);
+ksort($ranks);
+check(
+    $ranks === [10 => strtotime($at(-8700)), 20 => strtotime($at(-9900))],
+    'groupRanks: per group, the oldest eligible time to resolve, whatever the session (other entity, unreadable included)'
+);
+$_SESSION['glpiactiveentities'] = [0, 1];
+
+// From the database, callers in different entities: same group, one match.
+$resetAll();
+Valkey::$override = $rt;
+Tribunal::$itemFactory = static fn(): CommonDBTM => new TribunalFakeTicket();
+$DB->tables['glpi_groups_users'] = [
+    ['id' => 1, 'users_id' => 21, 'groups_id' => 10],
+    ['id' => 2, 'users_id' => 22, 'groups_id' => 10],
+    ['id' => 3, 'users_id' => 23, 'groups_id' => 20],
+    ['id' => 4, 'users_id' => 24, 'groups_id' => 20],
+];
+$DB->tables['glpi_tickets'] = [];
+$DB->tables['glpi_groups_tickets'] = [];
+$DB->tables['glpi_tickets_users'] = [];
+$ticket(201, $at(-5000), ['entities_id' => 1]); // group 10, most overdue, entity 1 only
+$groupLink(201, 10);
+$ticket(202, $at(-1000), ['entities_id' => 2]); // group 20, entity 2 only
+$groupLink(202, 20);
+TribunalFakeTicket::$unreadable = [];
+$entitiesOf = [21 => [2], 22 => [2], 23 => [1], 24 => [1]];
+foreach ([21, 22, 23, 24] as $u) {
+    Tribunal::join($u, $now);
+}
+Tribunal::maybeStart(21, $now);
+$created = [];
+foreach ([23, 21, 24, 22] as $u) {
+    $_SESSION['glpiactiveentities'] = $entitiesOf[$u];
+    $id = Tribunal::maybeStart($u, $now + Tribunal::GATHER_SECONDS);
+    if ($id !== null) {
+        $created[$u] = $id;
+    }
+}
+$_SESSION['glpiactiveentities'] = [0, 1];
+$m8 = count($created) === 1 && isset($created[21]) ? Tribunal::match($created[21]) : null;
+check(
+    $m8 !== null && $m8['group']['id'] === 10 && $m8['ticket'] === null,
+    'from the database, callers in different entities: one match for the most overdue group, ticket picked in the creator\'s entities'
 );
 
 // --- 6. Only rt-glpi ACL commands --------------------------------------------------------

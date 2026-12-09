@@ -61,6 +61,9 @@ final class Tribunal
     /** @internal tests: (\Closure(int): (TribunalTicket|null))|null */
     public static ?\Closure $ticketOverride = null;
 
+    /** @internal tests: (\Closure(list<int>): array<int, int>)|null, replaces groupRanks() */
+    public static ?\Closure $rankOverride = null;
+
     /** @internal tests: (\Closure(): CommonDBTM)|null, the ticket object used for `can()` */
     public static ?\Closure $itemFactory = null;
 
@@ -69,6 +72,7 @@ final class Tribunal
     {
         self::$groupsOverride = null;
         self::$ticketOverride = null;
+        self::$rankOverride = null;
         self::$itemFactory = null;
     }
 
@@ -175,38 +179,13 @@ final class Tribunal
             return null;
         }
         $t = 'glpi_tickets';
-        $closed = array_values(array_unique(array_map(
-            'intval',
-            [...Ticket::getSolvedStatusArray(), ...Ticket::getClosedStatusArray()]
-        )));
-        $where = [
-            "$t.is_deleted"  => 0,
-            'gt.groups_id'   => $groupsId,
-            'tu.id'          => null,
-            ["$t.time_to_resolve" => ['<', date('Y-m-d H:i:s')]],
-            ['NOT' => ["$t.time_to_resolve" => null]],
-        ];
-        if ($closed !== []) {
-            $where[] = ['NOT' => ["$t.status" => $closed]];
-        }
-        $where[] = getEntitiesRestrictCriteria($t, '', '', false);
+        $criteria = self::eligibleCriteria([$groupsId]);
+        $criteria['WHERE'][] = getEntitiesRestrictCriteria($t, '', '', false);
         $rows = $DB->request([
-            'SELECT'     => ["$t.id", "$t.name", "$t.time_to_resolve"],
-            'FROM'       => $t,
-            'INNER JOIN' => [
-                'glpi_groups_tickets AS gt' => [
-                    'ON' => ['gt' => 'tickets_id', $t => 'id', ['AND' => ['gt.type' => CommonITILActor::ASSIGN]]],
-                ],
-            ],
-            'LEFT JOIN'  => [
-                'glpi_tickets_users AS tu' => [
-                    'ON' => ['tu' => 'tickets_id', $t => 'id', ['AND' => ['tu.type' => CommonITILActor::ASSIGN]]],
-                ],
-            ],
-            'WHERE'      => $where,
-            'ORDER'      => ["$t.time_to_resolve ASC", "$t.id ASC"],
-            'LIMIT'      => self::TICKET_CANDIDATES,
-        ]);
+            'SELECT' => ["$t.id", "$t.name", "$t.time_to_resolve"],
+            'ORDER'  => ["$t.time_to_resolve ASC", "$t.id ASC"],
+            'LIMIT'  => self::TICKET_CANDIDATES,
+        ] + $criteria);
         foreach ($rows as $row) {
             if (!is_array($row) || !is_numeric($row['id'] ?? null) || !is_string($row['time_to_resolve'] ?? null)) {
                 continue;
@@ -229,6 +208,81 @@ final class Tribunal
             ];
         }
         return null;
+    }
+
+    /**
+     * FROM, JOINs and WHERE of the eligible tickets of $groups, whatever the session:
+     * not deleted, not solved or closed, one of the groups assigned, no technician
+     * assigned, time to resolve past.
+     *
+     * @param list<int> $groups
+     * @return array{FROM: string, 'INNER JOIN': array<string, mixed>, 'LEFT JOIN': array<string, mixed>, WHERE: list<array<mixed>>}
+     */
+    private static function eligibleCriteria(array $groups): array
+    {
+        $t = 'glpi_tickets';
+        $closed = array_values(array_unique(array_map(
+            'intval',
+            [...Ticket::getSolvedStatusArray(), ...Ticket::getClosedStatusArray()]
+        )));
+        $where = [
+            ["$t.is_deleted" => 0, 'gt.groups_id' => $groups, 'tu.id' => null],
+            ["$t.time_to_resolve" => ['<', date('Y-m-d H:i:s')]],
+            ['NOT' => ["$t.time_to_resolve" => null]],
+        ];
+        if ($closed !== []) {
+            $where[] = ['NOT' => ["$t.status" => $closed]];
+        }
+        return [
+            'FROM'       => $t,
+            'INNER JOIN' => [
+                'glpi_groups_tickets AS gt' => [
+                    'ON' => ['gt' => 'tickets_id', $t => 'id', ['AND' => ['gt.type' => CommonITILActor::ASSIGN]]],
+                ],
+            ],
+            'LEFT JOIN'  => [
+                'glpi_tickets_users AS tu' => [
+                    'ON' => ['tu' => 'tickets_id', $t => 'id', ['AND' => ['tu.type' => CommonITILActor::ASSIGN]]],
+                ],
+            ],
+            'WHERE'      => $where,
+        ];
+    }
+
+    /**
+     * The smallest time to resolve among each group's eligible tickets, the same for every
+     * session (no entity or `can()` filter): every would-be creator ranks the shared groups
+     * alike, so they agree on the group and on who creates its match. Only timestamps,
+     * never ticket data.
+     *
+     * @param list<int> $groups
+     * @return array<int, int> group id => unix time (groups without an eligible ticket absent)
+     */
+    public static function groupRanks(array $groups): array
+    {
+        if (self::$rankOverride !== null) {
+            /** @var array<int, int> $overridden */
+            $overridden = (self::$rankOverride)($groups);
+            return $overridden;
+        }
+        global $DB;
+        if ($groups === [] || !$DB instanceof \DBmysql) {
+            return [];
+        }
+        $out = [];
+        foreach ($DB->request([
+            'SELECT'  => ['gt.groups_id', 'MIN' => 'glpi_tickets.time_to_resolve AS ttr'],
+            'GROUPBY' => ['gt.groups_id'],
+        ] + self::eligibleCriteria(array_values(array_unique($groups)))) as $row) {
+            if (!is_array($row) || !is_numeric($row['groups_id'] ?? null) || !is_string($row['ttr'] ?? null)) {
+                continue;
+            }
+            $ttr = strtotime($row['ttr']);
+            if ($ttr !== false) {
+                $out[(int) $row['groups_id']] = $ttr;
+            }
+        }
+        return $out;
     }
 
     private static function newTicket(): CommonDBTM
@@ -286,6 +340,33 @@ final class Tribunal
                 $r->del(self::key("cur:$uid"));
             }
             $r->hSet($lobby, (string) $uid, (string) json_encode(['since' => $since, 'seen' => $now]));
+            $r->expire($lobby, self::LOBBY_TTL);
+            $r->exec();
+        });
+    }
+
+    /**
+     * Keeps a lobby member in (polling): refreshes `seen` only when the user's entry is
+     * present and fresh, and the user is not in a match. Never adds an entry, never touches
+     * `trib:cur:*` (only join() is a consent).
+     */
+    public static function touch(int $uid, int $now): void
+    {
+        Valkey::run(static function (Redis $r) use ($uid, $now): void {
+            $lobby = self::key('lobby');
+            $r->multi();
+            $r->hGetAll($lobby);
+            $r->exists(self::key("cur:$uid"));
+            $res = $r->exec();
+            if (!is_array($res) || !in_array($res[1] ?? 1, [0, false], true)) {
+                return;
+            }
+            $entry = self::decodeLobby($res[0] ?? null)[$uid] ?? null;
+            if ($entry === null || $now - $entry['seen'] >= self::LOBBY_STALE_SECONDS) {
+                return;
+            }
+            $r->multi();
+            $r->hSet($lobby, (string) $uid, (string) json_encode(['since' => $entry['since'], 'seen' => $now]));
             $r->expire($lobby, self::LOBBY_TTL);
             $r->exec();
         });
@@ -388,14 +469,13 @@ final class Tribunal
         if ($creates === []) {
             return null;
         }
-        $tickets = [];
-        foreach (array_keys($shared) as $gid) {
-            $tickets[$gid] = self::worstTicket($gid);
-        }
-        $gid = self::chooseGroup($shared, array_map(static fn(?array $t): ?int => $t['ttr'] ?? null, $tickets));
+        // The same choice in every session; the ticket itself is then picked in the
+        // creator's session (null when it can read none: acquittal).
+        $gid = self::chooseGroup($shared, self::groupRanks(array_keys($shared)));
         if ($gid === null || min($shared[$gid]) !== $uid) {
             return null;
         }
+        $ticket = self::worstTicket($gid);
 
         $players = $shared[$gid];
         $match = [
@@ -406,7 +486,7 @@ final class Tribunal
             'referee'   => min($players),
             'group'     => ['id' => $gid, 'name' => self::groupName($gid)],
             'starts_at' => ($now + self::COUNTDOWN_SECONDS) * 1000,
-            'ticket'    => $tickets[$gid],
+            'ticket'    => $ticket,
         ];
         $json = json_encode($match);
         if ($json === false) {
