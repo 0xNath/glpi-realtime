@@ -67,11 +67,11 @@ export class RouletteGame implements Game {
   }
 
   hud(nowMs: number): GameHud {
-    if (nowMs < this.setup.startsAtMs) return { title: "SLA roulette", detail: "Get ready", secondsLeft: secondsUntil(nowMs, this.setup.startsAtMs) };
+    if (nowMs < this.setup.startsAtMs) return { key: "ready", secondsLeft: secondsUntil(nowMs, this.setup.startsAtMs) };
     const mine = this.shooter() === this.setup.selfId;
     return {
-      title: "SLA roulette",
-      detail: mine ? "Your turn: press E to pull" : `Turn: ${this.shooter()}`,
+      key: mine ? "rouletteSelf" : "rouletteOther",
+      who: this.shooter(),
       secondsLeft: this.loser === null ? secondsUntil(nowMs, this.deadlineMs) : null,
     };
   }

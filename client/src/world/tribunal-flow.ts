@@ -1,0 +1,399 @@
+import { chairPositions, ARENAS } from "./layout.ts";
+import { createGame, currentReferee, GAME_DURATION_CAP_MS, type Game, type GameId, type PlayerPos } from "./games/index.ts";
+import { worldLabels, type WorldLabels } from "./i18n.ts";
+import type { WorldGameEvent, WorldNetwork } from "./network.ts";
+import type { AcceptReply, TribunalClient, TribunalMatch, TribunalState } from "./tribunal.ts";
+
+export type FlowPhase = "outside" | "consent" | "lobby" | "countdown" | "playing" | "verdict" | "done" | "closed";
+
+/** Verdict staging timeline, from GLPI's verdict: lights down, drum roll, reveal. */
+export const DIM_MS = 1_500;
+export const DRUM_MS = 1_800;
+/** Everyone goes back to the Tribunal this long after the verdict. */
+export const RETURN_MS = 12_000;
+/** Spacing of the referee's verdict retries after a rejected post. */
+export const VERDICT_RETRY_MS = 1_000;
+/** No verdict this long after the game's cap: give up and go home. */
+export const NO_VERDICT_GRACE_MS = 30_000;
+
+export type VerdictStage = "dim" | "drum" | "reveal";
+
+export interface FlowVerdictView {
+  loserId: number;
+  loserName: string;
+  headline: string;
+  /** `#id — name`, the classified line, or the acquittal when no ticket was drawn. */
+  ticketLabel: string;
+  /** Overdue duration line (empty without a ticket). */
+  overdue: string;
+  isSelf: boolean;
+  stage: VerdictStage;
+  /** 0 → 1 while the lights go down; 1 afterwards until the return. */
+  dim: number;
+  canAccept: boolean;
+  canClose: boolean;
+}
+
+export interface FlowView {
+  phase: FlowPhase;
+  game: GameId | null;
+  gameTitle: string | null;
+  gameRules: string | null;
+  lobbyNames: string[];
+  countdownS: number | null;
+  hud: { title: string; detail: string; secondsLeft: number | null } | null;
+  verdict: FlowVerdictView | null;
+  accepting: boolean;
+  acceptOutcome: { ok: boolean; text: string; openUrl: string | null } | null;
+  caps: number[];
+  error: string | null;
+}
+
+export interface FlowOptions {
+  selfId: number;
+  tribunal: Pick<TribunalClient, "join" | "leave" | "verdict" | "accept" | "setInside">;
+  net: Pick<WorldNetwork, "sendGame" | "presentUserIds">;
+  teleport: (x: number, z: number, yaw: number) => void;
+  now: () => number;
+  labels?: WorldLabels;
+  /** Where players go back after a match (the Tribunal's spawn). */
+  home?: { x: number; z: number; yaw: number };
+  /** Called once at the reveal on the clients of players who did not lose. */
+  onCelebrate?: () => void;
+}
+
+interface Running {
+  match: TribunalMatch;
+  players: number[];
+  names: Map<number, string>;
+  game: Game;
+  verdictPosted: boolean;
+  verdictInFlight: boolean;
+  verdictRetryAtMs: number;
+  loser: number | null;
+  verdictAtMs: number;
+  celebrated: boolean;
+}
+
+/**
+ * The SLA Tribunal as one client sees it: consent, lobby, the match (teleport, game, the
+ * referee's verdict post), the verdict staging and the return. No DOM, WebGL or audio:
+ * `staging.ts` renders `view()`, `index.ts` feeds states, frames, ticks and keys.
+ */
+export class TribunalFlow {
+  private readonly o: FlowOptions;
+  private readonly t: WorldLabels["tribunal"];
+  private readonly home: { x: number; z: number; yaw: number };
+  private phase: FlowPhase = "outside";
+  private inRoom = false;
+  private available: boolean | null = null;
+  private lobby: string[] = [];
+  private startsInMs: number | null = null;
+  private stateAtMs = 0;
+  private caps: number[] = [];
+  private error: string | null = null;
+  private run: Running | null = null;
+  /** Matches already played (their record outlives them in GLPI). */
+  private readonly seen = new Set<string>();
+  private accepting = false;
+  private accepted = false;
+  private acceptOutcome: FlowView["acceptOutcome"] = null;
+  private verdictClosed = false;
+  private positions = new Map<number, PlayerPos>();
+
+  constructor(opts: FlowOptions) {
+    this.o = opts;
+    this.t = (opts.labels ?? worldLabels("en")).tribunal;
+    this.home = opts.home ?? { x: 0, z: 22.2, yaw: Math.PI };
+  }
+
+  enterRoom(): void {
+    this.inRoom = true;
+    if (this.phase === "outside") this.phase = this.available === false ? "closed" : "consent";
+    this.syncPolling();
+  }
+
+  /** Walking out of the room; a match in progress (arenas are outside it) is not abandoned. */
+  leaveRoom(): void {
+    this.inRoom = false;
+    if (this.phase === "lobby") void this.o.tribunal.leave().catch(() => undefined);
+    if (this.phase === "consent" || this.phase === "lobby" || this.phase === "closed" || this.phase === "done") {
+      this.phase = "outside";
+      this.error = null;
+    }
+    this.syncPolling();
+  }
+
+  /** The lectern: (re)opens the consent prompt, or withdraws a consent given. */
+  lectern(): void {
+    if (this.phase === "lobby") {
+      void this.o.tribunal.leave().catch(() => undefined);
+      this.phase = "consent";
+    } else if (this.phase === "outside" || this.phase === "done") {
+      this.phase = this.available === false ? "closed" : "consent";
+      this.verdictClosed = true;
+    }
+    this.syncPolling();
+  }
+
+  /** "Not today": hides the prompt; the lectern brings it back. */
+  dismiss(): void {
+    if (this.phase === "consent") this.phase = "outside";
+    this.error = null;
+  }
+
+  async consent(): Promise<void> {
+    if (this.phase !== "consent") return;
+    this.error = null;
+    this.phase = "lobby";
+    this.run = null;
+    this.lobby = [];
+    this.startsInMs = null;
+    this.syncPolling();
+    try {
+      await this.o.tribunal.join();
+    } catch {
+      if (this.phase === "lobby") {
+        this.phase = "consent";
+        this.error = this.t.joinFailed;
+      }
+    }
+  }
+
+  onState(s: TribunalState): void {
+    this.stateAtMs = this.o.now();
+    if (!s.available) {
+      this.available = false;
+      if (this.run && this.phase !== "done") this.abort();
+      if (this.inRoom && (this.phase === "consent" || this.phase === "lobby" || this.phase === "outside" || this.phase === "done")) this.phase = "closed";
+      return;
+    }
+    const wasClosed = this.available === false;
+    this.available = true;
+    if (this.phase === "closed") this.phase = this.inRoom ? "consent" : "outside";
+    else if (wasClosed && this.inRoom && this.phase === "outside") this.phase = "consent";
+    this.caps = s.caps ?? [];
+    this.lobby = (s.lobby ?? []).map((p) => p.name);
+    this.startsInMs = s.starts_in_ms ?? null;
+
+    const m = s.match ?? null;
+    if (this.phase === "lobby" && m && !this.seen.has(m.id)) {
+      this.start(m);
+      return;
+    }
+    const run = this.run;
+    if (!run || !(this.phase === "countdown" || this.phase === "playing" || this.phase === "verdict")) return;
+    if (!m || m.id !== run.match.id) {
+      // The match vanished (expired, Valkey flushed): go home.
+      this.abort();
+      return;
+    }
+    if (s.accepted) this.accepted = true;
+    if (s.verdict && run.loser === null && (this.phase === "countdown" || this.phase === "playing")) {
+      run.loser = s.verdict.loser;
+      run.verdictAtMs = this.o.now();
+      this.phase = "verdict";
+    }
+  }
+
+  onGame(ev: WorldGameEvent): void {
+    const run = this.run;
+    if (!run || ev.m !== run.match.id || this.phase !== "playing") return;
+    run.game.receive({ from: ev.fromUserId, k: ev.k, a: ev.a }, this.o.now());
+  }
+
+  tick(nowMs: number, positions: Map<number, PlayerPos>): void {
+    this.positions = positions;
+    const run = this.run;
+    if (!run) return;
+    if (this.phase === "countdown" && nowMs >= run.match.starts_at) {
+      const i = run.players.indexOf(this.o.selfId);
+      const sp = ARENAS[run.match.game].spawn(Math.max(0, i), run.players.length);
+      this.o.teleport(sp.x, sp.z, sp.yaw);
+      this.phase = "playing";
+    }
+    if (this.phase === "playing") {
+      for (const out of run.game.tick(nowMs, positions)) this.o.net.sendGame(run.match.id, out.k, out.a);
+      this.maybePostVerdict(run, nowMs);
+      if (nowMs >= run.match.starts_at + GAME_DURATION_CAP_MS + NO_VERDICT_GRACE_MS) this.abort();
+      return;
+    }
+    if (this.phase === "verdict") {
+      const t = nowMs - run.verdictAtMs;
+      if (t >= DIM_MS + DRUM_MS && !run.celebrated) {
+        run.celebrated = true;
+        if (run.loser !== this.o.selfId) this.o.onCelebrate?.();
+      }
+      if (t >= RETURN_MS) {
+        this.o.teleport(this.home.x, this.home.z, this.home.yaw);
+        this.phase = "done";
+        this.syncPolling();
+      }
+    }
+  }
+
+  /** The E key: the game's action while playing. True when the flow used it. */
+  action(): boolean {
+    const run = this.run;
+    if (!run || this.phase !== "playing") return false;
+    const self = this.positions.get(this.o.selfId) ?? { x: 0, z: 0 };
+    const out = run.game.input("action", this.o.now(), self);
+    if (out) this.o.net.sendGame(run.match.id, out.k, out.a);
+    return true;
+  }
+
+  async acceptMission(): Promise<AcceptReply> {
+    const run = this.run;
+    if (!run || run.loser !== this.o.selfId || this.accepting || this.accepted) return { ok: false };
+    this.accepting = true;
+    const reply = await this.o.tribunal.accept(run.match.id);
+    this.accepting = false;
+    if (reply.ok) this.accepted = true;
+    const opens = reply.ok && (reply.outcome === "assigned" || reply.outcome === "open_only") && !!reply.url;
+    this.acceptOutcome = {
+      ok: reply.ok,
+      text: !reply.ok
+        ? this.t.acceptFailed
+        : reply.outcome === "assigned"
+          ? this.t.assigned
+          : reply.outcome === "open_only"
+            ? this.t.openOnly
+            : reply.outcome === "no_jurisdiction"
+              ? this.t.noJurisdiction
+              : this.t.acquitted,
+      openUrl: opens ? (reply.url as string) : null,
+    };
+    return reply;
+  }
+
+  /** Escape / close button: always for the others, for the loser once back home. */
+  closeVerdict(): void {
+    const v = this.verdictView(this.o.now());
+    if (v?.canClose) this.verdictClosed = true;
+  }
+
+  view(): FlowView {
+    const now = this.o.now();
+    const run = this.run;
+    const inMatch = !!run && (this.phase === "countdown" || this.phase === "playing" || this.phase === "verdict");
+    const game = inMatch ? run.match.game : null;
+    let countdownS: number | null = null;
+    if (this.phase === "lobby" && this.startsInMs !== null) {
+      countdownS = Math.max(0, Math.ceil((this.startsInMs - (now - this.stateAtMs)) / 1000));
+    } else if (this.phase === "countdown" && run) {
+      countdownS = Math.max(0, Math.ceil((run.match.starts_at - now) / 1000));
+    }
+    let hud: FlowView["hud"] = null;
+    if (this.phase === "playing" && run) {
+      const h = run.game.hud(now);
+      const who = h.who !== undefined ? (run.names.get(h.who) ?? `#${h.who}`) : "";
+      hud = {
+        title: this.t.games[run.match.game].title,
+        detail: this.t.hud[h.key]({ who, round: (h.round ?? 0) + 1, rounds: h.rounds ?? 0 }),
+        secondsLeft: h.secondsLeft,
+      };
+    }
+    return {
+      phase: this.phase,
+      game,
+      gameTitle: game ? this.t.games[game].title : null,
+      gameRules: game ? this.t.games[game].rules : null,
+      lobbyNames: [...this.lobby],
+      countdownS,
+      hud,
+      verdict: this.verdictView(now),
+      accepting: this.accepting,
+      acceptOutcome: this.acceptOutcome,
+      caps: [...this.caps],
+      error: this.error,
+    };
+  }
+
+  private verdictView(now: number): FlowVerdictView | null {
+    const run = this.run;
+    if (!run || run.loser === null || this.verdictClosed) return null;
+    if (this.phase !== "verdict" && this.phase !== "done") return null;
+    const isSelf = run.loser === this.o.selfId;
+    // Back home, only the loser keeps the verdict (the button) until they close it.
+    if (this.phase === "done" && !isSelf) return null;
+    const t = now - run.verdictAtMs;
+    const stage: VerdictStage = this.phase === "done" || t >= DIM_MS + DRUM_MS ? "reveal" : t >= DIM_MS ? "drum" : "dim";
+    const ticket = run.match.ticket;
+    const loserName = run.names.get(run.loser) ?? `#${run.loser}`;
+    return {
+      loserId: run.loser,
+      loserName,
+      headline: isSelf ? this.t.sentencedSelf : this.t.sentenced(loserName),
+      ticketLabel: !ticket ? this.t.acquittedAll : ticket.name === null ? this.t.classified(ticket.id) : `#${ticket.id} — ${ticket.name}`,
+      overdue: ticket ? this.t.overdueBy(Math.max(0, now - ticket.ttr * 1000)) : "",
+      isSelf,
+      stage,
+      dim: this.phase === "done" ? 0 : Math.min(1, Math.max(0, t / DIM_MS)),
+      canAccept: isSelf && stage === "reveal" && !this.accepting && !this.accepted,
+      canClose: !isSelf || this.phase === "done",
+    };
+  }
+
+  private start(m: TribunalMatch): void {
+    this.seen.add(m.id);
+    const players = m.players.map((p) => p.id).sort((a, b) => a - b);
+    const game = createGame(m.game, {
+      matchId: m.id,
+      players,
+      selfId: this.o.selfId,
+      seed: m.seed,
+      startsAtMs: m.starts_at,
+      ...(m.game === "chairs" ? { chairs: chairPositions(players.length - 1) } : {}),
+    });
+    this.run = {
+      match: m,
+      players,
+      names: new Map(m.players.map((p) => [p.id, p.name])),
+      game,
+      verdictPosted: false,
+      verdictInFlight: false,
+      verdictRetryAtMs: Number.NEGATIVE_INFINITY,
+      loser: null,
+      verdictAtMs: 0,
+      celebrated: false,
+    };
+    this.accepting = false;
+    this.accepted = false;
+    this.acceptOutcome = null;
+    this.verdictClosed = false;
+    this.phase = "countdown";
+    this.syncPolling();
+  }
+
+  private maybePostVerdict(run: Running, nowMs: number): void {
+    const loser = run.game.outcome();
+    if (loser === null || run.verdictPosted || run.verdictInFlight || nowMs < run.verdictRetryAtMs) return;
+    const present = this.o.net.presentUserIds(nowMs);
+    if (currentReferee(run.players, present) !== this.o.selfId) return;
+    const absent = run.players.filter((p) => !present.includes(p));
+    run.verdictInFlight = true;
+    this.o.tribunal.verdict(run.match.id, loser, absent).then(
+      () => {
+        run.verdictInFlight = false;
+        run.verdictPosted = true;
+      },
+      () => {
+        run.verdictInFlight = false;
+        run.verdictRetryAtMs = this.o.now() + VERDICT_RETRY_MS;
+      },
+    );
+  }
+
+  /** Ends the match without a verdict (vanished, no referee): back to the Tribunal. */
+  private abort(): void {
+    const wasAway = this.phase === "playing" || this.phase === "verdict";
+    if (wasAway) this.o.teleport(this.home.x, this.home.z, this.home.yaw);
+    this.run = null;
+    this.phase = this.inRoom || wasAway ? "done" : "outside";
+    this.syncPolling();
+  }
+
+  private syncPolling(): void {
+    this.o.tribunal.setInside(this.inRoom || this.phase === "lobby" || this.phase === "countdown" || this.phase === "playing" || this.phase === "verdict");
+  }
+}

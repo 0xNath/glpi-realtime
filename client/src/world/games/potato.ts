@@ -74,8 +74,8 @@ export class PotatoGame implements Game {
   hud(nowMs: number): GameHud {
     const self = this.holder === this.setup.selfId;
     return {
-      title: "Hot potato",
-      detail: self ? "You hold the overdue ticket: touch a colleague and press E" : `Holder: ${this.holder}`,
+      key: self ? "potatoSelf" : "potatoOther",
+      who: this.holder,
       // The fuse is hidden: no countdown.
       secondsLeft: nowMs < this.setup.startsAtMs ? secondsUntil(nowMs, this.setup.startsAtMs) : null,
     };

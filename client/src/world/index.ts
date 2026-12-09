@@ -1,10 +1,13 @@
 import type { WorldEmote } from "../protocol.ts";
-import { createWorldRenderer, type CameraState, type WorldRenderer } from "./engine.ts";
+import { createWorldRenderer, type CameraState, type RenderFx, type WorldRenderer } from "./engine.ts";
 import { worldLabels } from "./i18n.ts";
 import { resolveWorldAction } from "./input.ts";
 import { buildWorldScene, EYE_HEIGHT, moveWithCollisions, pickInteractable, wingAt } from "./layout.ts";
 import { RadarMinimap } from "./minimap.ts";
 import { WorldNetwork, type WorldNetStatus } from "./network.ts";
+import { TribunalStaging } from "./staging.ts";
+import { TribunalClient } from "./tribunal.ts";
+import { TribunalFlow } from "./tribunal-flow.ts";
 import { parseWorldPayload, sanitizeSameOriginUrl, type Interactable, type WingId, type WorldPayload } from "./types.ts";
 
 const WALK_SPEED = 5.2;
@@ -36,6 +39,7 @@ class WorldApp {
 
   private renderer: WorldRenderer | null = null;
   private net: WorldNetwork | null = null;
+  private tribunal: TribunalClient | null = null;
   private rafId: number | null = null;
   private cleanups: (() => void)[] = [];
 
@@ -195,6 +199,8 @@ class WorldApp {
     const spawn = scene.spawns.hub;
     const camera: CameraState = { x: spawn.x, y: spawn.y, z: spawn.z, yaw: spawn.yaw, pitch: -0.04 };
     let currentWing: WingId = "hub";
+    // Assigned once the network exists; the room's enter/leave and E/Escape go through it.
+    let flow: TribunalFlow | null = null;
     let targeted: Interactable | null = null;
     let quoteIdx = 0;
     let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -210,6 +216,8 @@ class WorldApp {
     };
 
     const setActiveWingUI = (wing: WingId) => {
+      if (wing !== currentWing && wing === "tribunal") flow?.enterRoom();
+      else if (wing !== currentWing && currentWing === "tribunal") flow?.leaveRoom();
       currentWing = wing;
       wingPill.textContent = this.t.wings[wing];
       wingPill.dataset.wing = wing;
@@ -232,6 +240,10 @@ class WorldApp {
 
     const interactWith = (item: Interactable | null) => {
       if (!item) return;
+      if (item.id === "tribunal-consent") {
+        flow?.lectern();
+        return;
+      }
       if (item.url) {
         if (document.pointerLockElement === canvas) {
           document.exitPointerLock?.();
@@ -267,9 +279,57 @@ class WorldApp {
       selfUserId: payload.user.id,
       onStatus: updateNetPill,
       onPeerJoin: (name) => showToast(this.t.peerJoined(name)),
+      onGame: (ev) => flow?.onGame(ev),
     });
     this.net = net;
     net.connect();
+
+    // SLA Tribunal: GLPI's state (polled), the match flow, its staging (tribunal-flow.ts)
+    const tribunal = new TribunalClient({
+      rootDoc: /^(.*)\/plugins\/realtime\/ajax\/world\.php$/.exec(this.apiUrl)?.[1] ?? "",
+      onState: (s) => flow?.onState(s),
+    });
+    this.tribunal = tribunal;
+    const placeAt = (x: number, z: number, yaw: number) => {
+      camera.x = x;
+      camera.y = EYE_HEIGHT;
+      camera.z = z;
+      camera.yaw = yaw;
+      camera.pitch = -0.04;
+      setActiveWingUI(wingAt(scene, x, z));
+      net.sendMove(camera.x, camera.y, camera.z, camera.yaw, undefined, true);
+    };
+    const tribunalFlow = new TribunalFlow({
+      selfId: payload.user.id,
+      tribunal,
+      net,
+      teleport: placeAt,
+      now: () => Date.now(),
+      labels: this.t,
+      home: scene.spawns.tribunal,
+      onCelebrate: () => triggerEmote("celebrate"),
+    });
+    flow = tribunalFlow;
+    const releasePointer = () => {
+      if (document.pointerLockElement === canvas) document.exitPointerLock?.();
+    };
+    const staging = new TribunalStaging(document, hud, this.t, {
+      consent: () => void tribunalFlow.consent(),
+      dismiss: () => tribunalFlow.dismiss(),
+      close: () => {
+        tribunalFlow.closeVerdict();
+        canvas.focus({ preventScroll: true });
+      },
+      accept: () => {
+        void tribunalFlow.acceptMission().then(() => {
+          const url = sanitizeSameOriginUrl(tribunalFlow.view().acceptOutcome?.openUrl);
+          // May be blocked after the request's delay: the overlay also shows a link.
+          if (url) window.open(url, "_blank", "noopener,noreferrer");
+        });
+      },
+    });
+    tribunal.start();
+    let releasedForMatch = false;
 
     const triggerEmote = (emote: WorldEmote) => {
       const info = this.t.emotes[emote];
@@ -291,10 +351,19 @@ class WorldApp {
       if (code === "F1" || code === "F2" || code === "F3" || code === "F4" || code === "F5" || code === "F6") {
         e.preventDefault();
       }
+      if (e.key === "Escape") {
+        const v = tribunalFlow.view();
+        if (v.phase === "consent") tribunalFlow.dismiss();
+        else if (v.verdict?.canClose) {
+          tribunalFlow.closeVerdict();
+          canvas.focus({ preventScroll: true });
+        }
+      }
       const action = resolveWorldAction(e);
       if (!action) return;
       switch (action.type) {
         case "interact":
+          if (tribunalFlow.action()) break;
           if (targeted) interactWith(targeted);
           break;
         case "emote":
@@ -389,6 +458,7 @@ class WorldApp {
       canvas.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("pointerlockchange", onPointerLockChange);
       if (toastTimer !== null) clearTimeout(toastTimer);
+      staging.dispose();
     });
 
     // Expose tiny read-only debug/teleport hook for visual verification & diagnostics
@@ -455,6 +525,27 @@ class WorldApp {
       net.sendMove(camera.x, camera.y, camera.z, camera.yaw);
       const peers = net.step(dt);
 
+      // SLA Tribunal: advance the match, render its overlay, pick the 3D effects
+      const nowMs = Date.now();
+      const positions = new Map<number, { x: number; z: number }>([[payload.user.id, { x: camera.x, z: camera.z }]]);
+      for (const p of peers) positions.set(p.userId, { x: p.x, z: p.z });
+      tribunalFlow.tick(nowMs, positions);
+      const tv = tribunalFlow.view();
+      staging.update(tv);
+      // In an arena (`wingAt` says "hub"), the pill names the game instead.
+      const pillText = tv.gameTitle ?? this.t.wings[currentWing];
+      if (wingPill.textContent !== pillText) wingPill.textContent = pillText;
+      const verdict = tv.phase === "verdict" ? tv.verdict : null;
+      if (tv.phase === "consent" || verdict?.canAccept) {
+        // The prompt and the accept button need the cursor; once per showing.
+        if (!releasedForMatch) releasePointer();
+        releasedForMatch = true;
+      } else {
+        releasedForMatch = false;
+      }
+      const loserPos = verdict && verdict.stage !== "dim" ? positions.get(verdict.loserId) : undefined;
+      const fx: RenderFx = { caps: new Set(tv.caps), dim: verdict?.dim ?? 0, spotlight: loserPos ?? null };
+
       // Interactive ray picking
       targeted = pickInteractable([camera.x, camera.y, camera.z], camera.yaw, camera.pitch, scene.interactables);
       const nextTargetId = targeted?.id ?? null;
@@ -475,7 +566,7 @@ class WorldApp {
         }
       }
 
-      renderer.render(camera, nowTs / 1000, peers, targeted);
+      renderer.render(camera, nowTs / 1000, peers, targeted, fx);
       minimap.render(camera, peers, targeted);
 
       this.rafId = requestAnimationFrame(frame);
@@ -491,6 +582,8 @@ class WorldApp {
     }
     for (const fn of this.cleanups) fn();
     this.cleanups = [];
+    this.tribunal?.stop();
+    this.tribunal = null;
     this.net?.dispose();
     this.net = null;
     this.renderer?.dispose();

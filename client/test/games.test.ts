@@ -63,7 +63,7 @@ test("createGame builds each game with its id", () => {
     assert.equal(g.id, id);
     assert.equal(g.outcome(), null);
     const h = g.hud(START);
-    assert.equal(typeof h.title, "string");
+    assert.equal(typeof h.key, "string");
   }
 });
 

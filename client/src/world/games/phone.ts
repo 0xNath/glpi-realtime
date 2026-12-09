@@ -87,13 +87,14 @@ export class PhoneGame implements Game {
   }
 
   hud(nowMs: number): GameHud {
-    if (nowMs < this.setup.startsAtMs) return { title: "The phone rings", detail: "Get ready", secondsLeft: secondsUntil(nowMs, this.setup.startsAtMs) };
+    if (nowMs < this.setup.startsAtMs) return { key: "ready", secondsLeft: secondsUntil(nowMs, this.setup.startsAtMs) };
     const round = this.ringAtMs.findIndex((ring) => nowMs < ring + MISSING_ANSWER_MS);
-    if (round < 0) return { title: "The phone rings", detail: "Counting the times…", secondsLeft: null };
+    if (round < 0) return { key: "phoneCounting", secondsLeft: null };
     const ringing = nowMs >= (this.ringAtMs[round] as number);
     return {
-      title: "The phone rings",
-      detail: `Round ${round + 1}/${ROUNDS}: ${ringing ? "RING! Press E" : "wait for the ring…"}`,
+      key: ringing ? "phoneRing" : "phoneWait",
+      round,
+      rounds: ROUNDS,
       secondsLeft: null,
     };
   }

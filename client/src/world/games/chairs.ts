@@ -75,8 +75,7 @@ export class ChairsGame implements Game {
     const music = nowMs < this.musicStopMs;
     const seated = this.seatOf(this.setup.selfId) !== null;
     return {
-      title: "Musical chairs",
-      detail: music ? "The music plays… walk around the chairs" : seated ? "Seated!" : "The music stopped: sit down!",
+      key: nowMs < this.setup.startsAtMs ? "ready" : music ? "chairsMusic" : seated ? "chairsSeated" : "chairsSit",
       // The music length is hidden; the seating window is shown.
       secondsLeft: nowMs < this.setup.startsAtMs ? secondsUntil(nowMs, this.setup.startsAtMs) : music ? null : secondsUntil(nowMs, this.endMs),
     };

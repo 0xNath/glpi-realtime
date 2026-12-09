@@ -32,9 +32,27 @@ export interface Outgoing {
   a: number[];
 }
 
+/** What the HUD says, as a key for the hub's labels (`WorldLabels.tribunal.hud`). */
+export type GameHudKey =
+  | "ready"
+  | "potatoSelf"
+  | "potatoOther"
+  | "chairsMusic"
+  | "chairsSit"
+  | "chairsSeated"
+  | "phoneWait"
+  | "phoneRing"
+  | "phoneCounting"
+  | "rouletteSelf"
+  | "rouletteOther";
+
 export interface GameHud {
-  title: string;
-  detail: string;
+  key: GameHudKey;
+  /** The user id the line names (holder, shooter). */
+  who?: number;
+  /** 0-based round, with the round count (phone). */
+  round?: number;
+  rounds?: number;
   secondsLeft: number | null;
 }
 

@@ -473,3 +473,326 @@ body {
     transition: none !important;
   }
 }
+
+/* --- SLA Tribunal: panels, game HUD, verdict staging ----------------------------------- */
+.glpi-rt-trib {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.glpi-rt-trib [hidden] {
+  display: none !important;
+}
+
+.glpi-rt-trib-shade {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(circle at 50% 55%, rgba(2, 6, 23, 0.1) 0%, rgba(2, 6, 23, 0.82) 70%);
+  opacity: 0;
+  transition: opacity 1.5s ease-in;
+}
+
+.glpi-rt-trib-shade.is-on {
+  opacity: 1;
+}
+
+.glpi-rt-trib-panel,
+.glpi-rt-trib-hud {
+  position: fixed;
+  top: 6.5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(30rem, calc(100vw - 2rem));
+  padding: 0.9rem 1.1rem;
+  border-radius: 12px;
+  background: rgba(10, 17, 34, 0.94);
+  border: 1px solid rgba(244, 63, 94, 0.7);
+  box-shadow: 0 14px 32px rgba(2, 6, 23, 0.6);
+  color: #f1f5f9;
+  text-align: center;
+  pointer-events: auto;
+}
+
+.glpi-rt-trib-hud {
+  pointer-events: none;
+  padding: 0.6rem 1rem;
+}
+
+.glpi-rt-trib-title,
+.glpi-rt-trib-hud-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #fda4af;
+}
+
+.glpi-rt-trib-hud-secs {
+  color: #fbbf24;
+}
+
+.glpi-rt-trib-text,
+.glpi-rt-trib-hud-detail {
+  margin-top: 0.4rem;
+  font-size: 0.9rem;
+}
+
+.glpi-rt-trib-hud-rules,
+.glpi-rt-trib-hint {
+  margin-top: 0.35rem;
+  font-size: 0.78rem;
+  color: #94a3b8;
+}
+
+.glpi-rt-trib-error {
+  margin-top: 0.5rem;
+  color: #fca5a5;
+  font-weight: 600;
+}
+
+.glpi-rt-trib-names {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.35rem;
+}
+
+.glpi-rt-trib-names li {
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  background: rgba(244, 63, 94, 0.18);
+  font-size: 0.8rem;
+}
+
+.glpi-rt-trib-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.8rem;
+}
+
+.glpi-rt-trib-verdict {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(32rem, calc(100vw - 2rem));
+  text-align: center;
+  pointer-events: auto;
+  color: #f8fafc;
+}
+
+.glpi-rt-trib-headline {
+  font-size: 1.6rem;
+  font-weight: 800;
+  text-shadow: 0 0 18px rgba(251, 191, 36, 0.75);
+}
+
+.glpi-rt-trib-verdict.is-drum .glpi-rt-trib-headline {
+  animation: glpi-rt-trib-throb 0.25s ease-in-out infinite alternate;
+}
+
+.glpi-rt-trib-scroll {
+  margin-top: 1rem;
+  padding: 1.1rem 1.3rem;
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.22), rgba(167, 139, 250, 0.18));
+  border: 1px solid rgba(125, 211, 252, 0.8);
+  box-shadow: 0 0 28px rgba(56, 189, 248, 0.55), inset 0 0 18px rgba(56, 189, 248, 0.25);
+  animation: glpi-rt-trib-unroll 0.9s ease-out both;
+  transform-origin: top center;
+}
+
+.glpi-rt-trib-ticket {
+  font-size: 1.1rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.glpi-rt-trib-overdue {
+  margin-top: 0.45rem;
+  color: #ef4444;
+  font-weight: 800;
+  animation: glpi-rt-trib-blink 0.9s steps(2, start) infinite;
+}
+
+.glpi-rt-trib-outcome {
+  margin-top: 0.8rem;
+  font-weight: 600;
+  color: #bbf7d0;
+}
+
+.glpi-rt-trib-verdict .glpi-rt-world-btn.is-secondary {
+  margin-top: 0.6rem;
+}
+
+.glpi-rt-trib-accept {
+  background: #e11d48;
+  border-color: #fda4af;
+  font-size: 1rem;
+}
+
+.glpi-rt-trib-verdict button:focus-visible,
+.glpi-rt-trib-verdict a:focus-visible,
+.glpi-rt-trib-panel button:focus-visible {
+  outline: 3px solid #fbbf24;
+  outline-offset: 2px;
+}
+
+.glpi-rt-trib-confetti {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+.glpi-rt-trib-confetto {
+  position: absolute;
+  top: -2rem;
+  width: 0.55rem;
+  height: 0.9rem;
+  border-radius: 2px;
+  animation: glpi-rt-trib-fall 3.2s linear infinite;
+}
+
+.glpi-rt-trib-confetto.is-c0 {
+  left: 4%;
+  background: #f43f5e;
+  animation-delay: 0.00s;
+  animation-duration: 2.60s;
+}
+
+.glpi-rt-trib-confetto.is-c1 {
+  left: 12%;
+  background: #fbbf24;
+  animation-delay: 0.27s;
+  animation-duration: 2.95s;
+}
+
+.glpi-rt-trib-confetto.is-c2 {
+  left: 20%;
+  background: #38bdf8;
+  animation-delay: 0.54s;
+  animation-duration: 3.30s;
+}
+
+.glpi-rt-trib-confetto.is-c3 {
+  left: 28%;
+  background: #a78bfa;
+  animation-delay: 0.81s;
+  animation-duration: 3.65s;
+}
+
+.glpi-rt-trib-confetto.is-c4 {
+  left: 36%;
+  background: #34d399;
+  animation-delay: 1.08s;
+  animation-duration: 2.60s;
+}
+
+.glpi-rt-trib-confetto.is-c5 {
+  left: 44%;
+  background: #fb923c;
+  animation-delay: 1.35s;
+  animation-duration: 2.95s;
+}
+
+.glpi-rt-trib-confetto.is-c6 {
+  left: 52%;
+  background: #f472b6;
+  animation-delay: 1.62s;
+  animation-duration: 3.30s;
+}
+
+.glpi-rt-trib-confetto.is-c7 {
+  left: 60%;
+  background: #facc15;
+  animation-delay: 1.89s;
+  animation-duration: 3.65s;
+}
+
+.glpi-rt-trib-confetto.is-c8 {
+  left: 68%;
+  background: #22d3ee;
+  animation-delay: 2.16s;
+  animation-duration: 2.60s;
+}
+
+.glpi-rt-trib-confetto.is-c9 {
+  left: 76%;
+  background: #c084fc;
+  animation-delay: 0.03s;
+  animation-duration: 2.95s;
+}
+
+.glpi-rt-trib-confetto.is-c10 {
+  left: 84%;
+  background: #4ade80;
+  animation-delay: 0.30s;
+  animation-duration: 3.30s;
+}
+
+.glpi-rt-trib-confetto.is-c11 {
+  left: 92%;
+  background: #f87171;
+  animation-delay: 0.57s;
+  animation-duration: 3.65s;
+}
+
+.glpi-rt-trib-confetto:nth-child(n + 13) {
+  margin-left: 3%;
+  animation-delay: 1.1s;
+}
+
+.glpi-rt-trib-confetto:nth-child(n + 25) {
+  margin-left: -2%;
+  animation-delay: 2s;
+}
+
+@keyframes glpi-rt-trib-fall {
+  0% {
+    transform: translateY(0) rotate(0deg);
+  }
+  100% {
+    transform: translateY(110vh) rotate(720deg);
+  }
+}
+
+@keyframes glpi-rt-trib-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+@keyframes glpi-rt-trib-throb {
+  to {
+    transform: scale(1.06);
+  }
+}
+
+@keyframes glpi-rt-trib-unroll {
+  from {
+    transform: scaleY(0.05);
+    opacity: 0;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glpi-rt-trib-confetto,
+  .glpi-rt-trib-overdue,
+  .glpi-rt-trib-scroll,
+  .glpi-rt-trib-verdict.is-drum .glpi-rt-trib-headline {
+    animation: none;
+  }
+
+  .glpi-rt-trib-shade {
+    transition: none;
+  }
+}
