@@ -24,11 +24,12 @@ export interface ClientOptions {
   /**
    * A GLPI request (ajax/session.php): GLPI issues a new token if Valkey lost ours (restart
    * without persistence). Resolves `true` when the GLPI session is alive for this tab's
-   * identity/profile, `false` when transiently unavailable/logged out, or `"revoked"` when
-   * the session permanently switched identity/profile (must never retry).
+   * identity/profile, `"retry"` when GLPI was transiently unreachable (network error, 5xx,
+   * 429), `false` when definitively logged out/rejected, or `"revoked"` when the session
+   * permanently switched identity/profile (must never retry).
    * `startedAt` is the client clock timestamp captured before any jitter delay.
    */
-  refreshSession?: (startedAt?: number) => Promise<boolean | "revoked">;
+  refreshSession?: (startedAt?: number) => Promise<boolean | "revoked" | "retry">;
   /** Upper bound (ms) of the random delay before calling `regrant` (default 3 000). */
   regrantJitterMs?: number;
   /** Upper bound (ms) of the random delay before calling `refreshSession` (default 3 000). */
@@ -145,6 +146,8 @@ export class RealtimeClient {
    */
   private missed = false;
   private lastRefresh = -Infinity;
+  /** Monotonic generation invalidating in-flight session refreshes across stop(). */
+  private refreshGen = 0;
   /** Pinned GLPI user ID for this tab (from `expectedUserId` or first `hello`). */
   private pinnedUserId: number | null;
   private readonly handlers = new Map<string, Set<Handler>>();
@@ -172,6 +175,7 @@ export class RealtimeClient {
   }
 
   stop(): void {
+    this.refreshGen++;
     this.state = "stopped";
     this.resetConnectionState(true);
     this.ws?.close(1000);
@@ -599,31 +603,66 @@ export class RealtimeClient {
   }
 
   /**
-   * Asks GLPI for a new token (ajax/session.php), then reconnects. Without GLPI session,
-   * or asked too recently: revoked (after a revocation) or the usual backoff.
+   * Asks GLPI for a new token (ajax/session.php), then reconnects. Transient network/5xx/429
+   * failures back off and retry rather than permanently revoking the tab; definitive GLPI
+   * rejections (401/403/302, profile mismatch) or hitting the refresh cooldown after a
+   * revocation mark the client `revoked`.
    */
-  private async refresh(revoked: boolean): Promise<void> {
+  private async refresh(revoked: boolean, retrySince?: number): Promise<void> {
+    if (this.state === "stopped") return;
+    const gen = this.refreshGen;
+    const transientRetry = retrySince !== undefined;
     const startedAt = this.o.now();
-    let result: boolean | "revoked" = false;
-    if (this.o.refreshSession && startedAt - this.lastRefresh >= REFRESH_INTERVAL_MS) {
+    const leaseSince = retrySince ?? startedAt;
+    let result: boolean | "revoked" | "retry" = false;
+    if (this.o.refreshSession && (transientRetry || startedAt - this.lastRefresh >= REFRESH_INTERVAL_MS)) {
+      const prevRefresh = this.lastRefresh;
       this.lastRefresh = startedAt;
       this.state = "waiting";
       this.diagnostics.setState("reconnecting");
-      const wait = jitter(this.o.refreshJitterMs, this.o.random);
-      if (wait > 0) {
-        await this.delay(wait);
-        if ((this.state as State) === "stopped") return;
+      if (!transientRetry) {
+        const wait = jitter(this.o.refreshJitterMs, this.o.random);
+        if (wait > 0) {
+          await this.delay(wait);
+          if ((this.state as State) === "stopped" || gen !== this.refreshGen) {
+            if (this.lastRefresh === startedAt) this.lastRefresh = prevRefresh;
+            return;
+          }
+        }
       }
       try {
-        result = await this.o.refreshSession(startedAt);
+        result = await this.o.refreshSession(leaseSince);
       } catch (e) {
         this.o.debug?.("realtime: session refresh failed", e);
+        result = "retry";
       }
-      if ((this.state as State) === "stopped") return; // stopped while GLPI answered
+      if ((this.state as State) === "stopped" || gen !== this.refreshGen) {
+        if (this.lastRefresh === startedAt) this.lastRefresh = prevRefresh;
+        return;
+      }
+      if (result === "retry") {
+        // Transient network/server failure: do not consume the 30 s cooldown.
+        if (this.lastRefresh === startedAt) this.lastRefresh = prevRefresh;
+      }
     }
     if (result === true) {
       this.refused = 0;
       this.attempt = 0;
+      return this.retry();
+    }
+    if (result === "retry") {
+      if (revoked) {
+        const delay = backoff(this.attempt++, this.o.random);
+        this.state = "waiting";
+        this.diagnostics.setState("reconnecting");
+        if (this.timer !== null) this.o.clearTimeout(this.timer);
+        this.timer = this.o.setTimeout(() => {
+          this.timer = null;
+          if (gen !== this.refreshGen) return;
+          void this.refresh(true, leaseSince);
+        }, delay);
+        return;
+      }
       return this.retry();
     }
     if (revoked || result === "revoked") {

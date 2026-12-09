@@ -51,8 +51,13 @@ async function boot(t: TestContext, html: string, endpoints: Record<string, unkn
     fetch: async (url: string, init: RequestInit = {}) => {
       fetched.push({ url, method: String(init.method ?? "GET"), body: init.body as string | undefined });
       const path = Object.keys(endpoints).find((p) => url.includes(p));
-      const body = path ? endpoints[path] : {};
+      const raw = path ? endpoints[path] : {};
+      const body = typeof raw === "function" ? (raw as (u: string) => unknown)(url) : raw;
       if (body === THROW) throw new Error("network");
+      if (body && typeof body === "object" && "__status" in body) {
+        const s = (body as { __status: number; body?: unknown }).__status;
+        return { ok: s >= 200 && s < 300, status: s, json: async () => (body as { body?: unknown }).body ?? {} };
+      }
       return { ok: path !== undefined, status: path ? 200 : 404, json: async () => body };
     },
   });
@@ -494,5 +499,49 @@ test("notifications page fetches inbox.php once on boot, initial hello skips red
     ws().sent.length = 0;
     nameInput.dispatchEvent(new (window as any).Event("focusin", { bubbles: true }));
     assert.deepEqual(ws().sent.map((m) => m.t), ["lock"], "focusing asset form requests fields lock");
+  });
+
+  await t.test("index refreshSession retries on transient HTTP 503/429 after CLOSE_REVOKED and reconnects", async (st) => {
+    let sessionCalls = 0;
+    const { window, ws, flush } = await boot(st, TICKET, {
+      "inbox.php": inboxList,
+      "session.php": () => {
+        sessionCalls++;
+        if (sessionCalls === 1) return { __status: 503 };
+        if (sessionCalls === 2) return { __status: 429 };
+        return { ok: true, uid: 1, scope: "u1:central:p4" };
+      },
+    });
+    ws().says(hello);
+    ws().onclose?.({ code: 4001 });
+    // Advance past initial refresh jitter: first call hits 503 (transient).
+    st.mock.timers.tick(3_500);
+    await flush();
+    assert.equal(sessionCalls, 1, "first session.php attempt made");
+    assert.equal((window as any).glpiRealtime.state, "waiting", "HTTP 503 keeps client retrying rather than revoking");
+    // Advance past retry backoff: second call hits 429 (still transient).
+    st.mock.timers.tick(3_000);
+    await flush();
+    assert.equal(sessionCalls, 2, "session.php retried after 503");
+    assert.equal((window as any).glpiRealtime.state, "waiting", "HTTP 429 keeps client retrying rather than revoking");
+    // Advance past second retry backoff: third call returns 200 ok:true and opens a new WebSocket.
+    st.mock.timers.tick(5_000);
+    await flush();
+    assert.equal(sessionCalls, 3, "session.php retried after 429");
+    st.mock.timers.tick(2_000);
+    await flush();
+    assert.equal(FakeWs.all.length, 2, "WebSocket reconnected after transient 503/429 recovery");
+  });
+
+  await t.test("index refreshSession revokes on opaqueredirect (status 0) after CLOSE_REVOKED", async (st) => {
+    const loggedOut = await boot(st, TICKET, {
+      "inbox.php": inboxList,
+      "session.php": () => ({ __status: 0 }),
+    });
+    loggedOut.ws().says(hello);
+    loggedOut.ws().onclose?.({ code: 4001 });
+    st.mock.timers.tick(3_500);
+    await loggedOut.flush();
+    assert.equal((loggedOut.window as any).glpiRealtime.state, "revoked", "opaqueredirect status 0 definitively revokes");
   });
 });
