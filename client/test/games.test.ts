@@ -92,28 +92,53 @@ test("potato: the holder tags a close player; immunity forbids an immediate tag-
   const positions = pos([[1, 0, 0], [2, TAG_RADIUS_M - 0.1, 0], [3, 10, 0]]);
   a.tick(START + 100, positions);
   b.tick(START + 100, positions);
-  // Out of range player 3 is not chosen; player 2 is.
+  // Out of range player 3 is not chosen; player 2 (index 1 in players) is.
   const out = a.input("action", START + 200, { x: 0, z: 0 });
-  assert.deepEqual(out, { k: "tag", a: [2] });
+  assert.deepEqual(out, { k: "tag", a: [1] });
   assert.equal(a.holder, 2);
   b.receive({ from: 1, ...out! }, START + 250);
   assert.equal(b.holder, 2);
   // A non-holder's tag is ignored.
-  a.receive({ from: 3, k: "tag", a: [1] }, START + 300);
+  a.receive({ from: 3, k: "tag", a: [0] }, START + 300);
   assert.equal(a.holder, 2);
   // Tag-back within the immunity is refused, locally and remotely.
   assert.equal(b.input("action", START + 250 + IMMUNITY_MS - 10, { x: TAG_RADIUS_M - 0.1, z: 0 }), null);
-  a.receive({ from: 2, k: "tag", a: [1] }, START + 200 + IMMUNITY_MS - 10);
+  a.receive({ from: 2, k: "tag", a: [0] }, START + 200 + IMMUNITY_MS - 10);
   assert.equal(a.holder, 2);
   // After it, the tag-back works.
   const back = b.input("action", START + 250 + IMMUNITY_MS + 10, { x: TAG_RADIUS_M - 0.1, z: 0 });
-  assert.deepEqual(back, { k: "tag", a: [1] });
+  assert.deepEqual(back, { k: "tag", a: [0] });
   a.receive({ from: 2, ...back! }, START + 300 + IMMUNITY_MS);
   assert.equal(a.holder, 1);
   // Two clients with the same history agree at fuse end.
   runTicks([a, b], START + 2_000, START + 41_000);
   assert.equal(a.outcome(), 1);
   assert.equal(b.outcome(), 1);
+});
+
+test("potato: user ids above the frame bound; tags carry the player index", () => {
+  const players = [2_000_001, 2_000_002];
+  let seed = 0;
+  while (new PotatoGame(setup(players, players[0], seed)).holder !== players[0]) seed++;
+  const a = new PotatoGame(setup(players, players[0], seed));
+  const b = new PotatoGame(setup(players, players[1], seed));
+  const positions = pos([[players[0], 0, 0], [players[1], 1, 0]]);
+  a.tick(START + 100, positions);
+  b.tick(START + 100, positions);
+  const out = a.input("action", START + 200, { x: 0, z: 0 })!;
+  assertFrame(out);
+  assert.deepEqual(out, { k: "tag", a: [1] });
+  b.receive({ from: players[0], ...out }, START + 250);
+  assert.equal(b.holder, players[1]);
+  // Out-of-range indices and raw ids are rejected.
+  for (const bad of [-1, 2, players[0]]) {
+    a.receive({ from: players[1], k: "tag", a: [bad] }, START + 2_000);
+    assert.equal(a.holder, players[1]);
+  }
+  const back = b.input("action", START + 2_000, { x: 1, z: 0 })!;
+  assertFrame(back);
+  a.receive({ from: players[1], ...back }, START + 2_050);
+  assert.equal(a.holder, players[0]);
 });
 
 test("potato: no tag before the start, out of range, or by a non-holder", () => {
@@ -264,13 +289,14 @@ test("phone: the early penalty alone can decide", () => {
 
 // --- roulette -------------------------------------------------------------------------
 
-/** Expected loser index (into players) from the rule, by pull count. */
-function rouletteExpected(seed: number, n: number): { loserIndex: number; pulls: number; rounds: number } {
+/** Expected loser index (into players) from the rule: first shooter draw, then one bullet per spin. */
+function rouletteExpected(seed: number, n: number): { offset: number; loserIndex: number; pulls: number; rounds: number } {
   const r = mulberry32(seed);
+  const offset = Math.floor(r() * n);
   let pulls = 0;
   for (let round = 1; ; round++) {
     const bullet = Math.floor(r() * 6);
-    if (bullet < n) return { loserIndex: (pulls + bullet) % n, pulls: pulls + bullet + 1, rounds: round };
+    if (bullet < n) return { offset, loserIndex: (offset + pulls + bullet) % n, pulls: pulls + bullet + 1, rounds: round };
     pulls += n;
   }
 }
@@ -291,17 +317,20 @@ test("roulette: the cylinder re-spins when everyone survives a round; E pulls ea
   let seed = 0;
   while (rouletteExpected(seed, 2).rounds < 2) seed++;
   const exp = rouletteExpected(seed, 2);
-  const a = new RouletteGame(setup([1, 2], 1, seed));
-  const b = new RouletteGame(setup([1, 2], 2, seed));
-  // Player 2 cannot pull out of turn; player 1 pulls at once.
+  // `a` is the first shooter (drawn), `b` the other.
+  const first = [1, 2][exp.offset];
+  const a = new RouletteGame(setup([1, 2], first, seed));
+  const b = new RouletteGame(setup([1, 2], 3 - first, seed));
+  assert.equal(a.shooter(), first);
+  // The other cannot pull out of turn; the shooter pulls at once.
   assert.equal(b.input("action", START + 10, { x: 0, z: 0 }), null);
   const pull = a.input("action", START + 10, { x: 0, z: 0 })!;
   assert.deepEqual(pull, { k: "spin", a: [0] });
-  b.receive({ from: 1, ...pull }, START + 120);
+  b.receive({ from: first, ...pull }, START + 120);
   assert.equal(a.pulls, 1);
   assert.equal(b.pulls, 1);
   // A duplicate or stale pull is ignored.
-  b.receive({ from: 1, k: "spin", a: [0] }, START + 200);
+  b.receive({ from: first, k: "spin", a: [0] }, START + 200);
   assert.equal(b.pulls, 1);
   runTicks([a, b], START + 200, START + 2 * exp.pulls * PULL_INTERVAL_MS);
   assert.ok(a.rounds >= 2);
@@ -318,9 +347,22 @@ test("cap at 90 s: the next in turn loses when the barrel keeps missing", () => 
   runTicks([a], START, START + GAME_DURATION_CAP_MS - 100);
   assert.equal(a.outcome(), null);
   a.tick(START + GAME_DURATION_CAP_MS, new Map());
-  // 44 pulls happened before the cap (at 2 s .. 88 s); pull 44 is next: players[44 % 2].
+  // 44 pulls happened before the cap (at 2 s .. 88 s); pull 44 is next: players[(offset + 44) % 2].
   assert.equal(a.pulls, 44);
-  assert.equal(a.outcome(), 1);
+  assert.equal(a.outcome(), [1, 2][(rouletteExpected(seed, 2).offset + 44) % 2]);
+});
+
+test("roulette: with 8 players every player can lose (first shooter drawn)", () => {
+  const players = [11, 12, 13, 14, 15, 16, 17, 18];
+  const losers = new Set<number>();
+  for (let seed = 0; seed < 400; seed++) {
+    const g = new RouletteGame(setup(players, 11, seed));
+    runTicks([g], START, START + 20 * PULL_INTERVAL_MS);
+    const exp = rouletteExpected(seed, 8);
+    assert.equal(g.outcome(), players[exp.loserIndex]);
+    losers.add(g.outcome()!);
+  }
+  assert.deepEqual([...losers].sort((x, y) => x - y), players);
 });
 
 test("cap at 90 s applies to every game", () => {

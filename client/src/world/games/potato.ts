@@ -10,7 +10,8 @@ export const FUSE_MAX_MS = 40_000;
 
 /**
  * Hot potato. Draws, in order: the first holder (`players[floor(r() * n)]`), then the fuse
- * (20–40 s). The holder presses E near a player → `tag [targetId]`. Only the holder in
+ * (20–40 s). The holder presses E near a player → `tag [targetIndex]`, the target's index
+ * in `players` (GLPI ids are unbounded, frame integers are not). Only the holder in
  * this client's view may tag, and not the previous holder within `IMMUNITY_MS` (no
  * tag-back): conflicting tags are settled by each client's own order of arrival, the
  * referee's being the verdict. The holder when the fuse ends loses.
@@ -48,13 +49,13 @@ export class PotatoGame implements Game {
     }
     if (best === null) return null;
     this.pass(best, nowMs);
-    return { k: "tag", a: [best] };
+    return { k: "tag", a: [this.setup.players.indexOf(best)] };
   }
 
   receive(ev: GameEvent, nowMs: number): void {
     if (!validEvent(ev, this.setup, "tag", 1) || !this.playing(nowMs)) return;
-    const target = ev.a[0] as number;
-    if (ev.from !== this.holder || target === ev.from || !this.setup.players.includes(target) || this.immune(target, nowMs)) return;
+    const target = this.setup.players[ev.a[0] as number];
+    if (target === undefined || ev.from !== this.holder || target === ev.from || this.immune(target, nowMs)) return;
     this.pass(target, nowMs);
   }
 

@@ -6,9 +6,10 @@ export const CHAMBERS = 6;
 export const PULL_INTERVAL_MS = 2_000;
 
 /**
- * SLA roulette: no skill. Draws, in order: the bullet's chamber for the first round
- * (`floor(r() * 6)`), then one more per re-spin. Players pull in id order, continuing
- * across rounds; a round is one pull each. The pull on the bullet's chamber loses; if all
+ * SLA roulette: no skill. Draws, in order: the first shooter (`offset = floor(r() * n)`),
+ * the bullet's chamber for the first round (`floor(r() * 6)`), then one more per re-spin.
+ * Players pull in id order from `players[offset]`, wrapping and continuing across rounds
+ * (the drawn start keeps every player at risk when n > 6); a round is one pull each. The pull on the bullet's chamber loses; if all
  * survive the round, the cylinder re-spins. The player in turn may press E to pull at
  * once (`spin [pullIndex]`); timing never changes who loses, only when.
  */
@@ -19,6 +20,7 @@ export class RouletteGame implements Game {
   /** Spins of the cylinder so far. */
   rounds = 0;
   private readonly r: () => number;
+  private readonly offset: number;
   private bullet = 0;
   private pullInRound = 0;
   private deadlineMs: number;
@@ -30,6 +32,7 @@ export class RouletteGame implements Game {
   constructor(setup: GameSetup) {
     this.setup = setup;
     this.r = mulberry32(setup.seed);
+    this.offset = Math.floor(this.r() * setup.players.length);
     this.spin();
     this.deadlineMs = setup.startsAtMs + PULL_INTERVAL_MS;
     this.capMs = setup.startsAtMs + GAME_DURATION_CAP_MS;
@@ -37,7 +40,7 @@ export class RouletteGame implements Game {
 
   /** Whose turn it is. */
   shooter(): number {
-    return this.setup.players[this.pulls % this.setup.players.length] as number;
+    return this.setup.players[(this.offset + this.pulls) % this.setup.players.length] as number;
   }
 
   input(_kind: "action", nowMs: number, _self: PlayerPos): Outgoing | null {
