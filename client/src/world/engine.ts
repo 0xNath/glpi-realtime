@@ -60,9 +60,9 @@ uniform int uPulse;
 uniform float uHighlight;
 
 uniform int uLightCount;
-uniform vec3 uLightPos[6];
-uniform vec3 uLightColor[6];
-uniform vec2 uLightParams[6]; // x = intensity, y = radius
+uniform vec3 uLightPos[12];
+uniform vec3 uLightColor[12];
+uniform vec2 uLightParams[12]; // x = intensity, y = radius
 
 out vec4 fragColor;
 
@@ -393,11 +393,11 @@ class WebGL2WorldRenderer implements WorldRenderer {
 
     // Upload static lights once
     gl.useProgram(prog);
-    const lights: PointLight[] = scene.lights.slice(0, 6);
+    const lights: PointLight[] = scene.lights.slice(0, 12);
     gl.uniform1i(gl.getUniformLocation(prog, "uLightCount"), lights.length);
-    const posArr = new Float32Array(18);
-    const colArr = new Float32Array(18);
-    const parArr = new Float32Array(12);
+    const posArr = new Float32Array(36);
+    const colArr = new Float32Array(36);
+    const parArr = new Float32Array(24);
     lights.forEach((l, i) => {
       posArr[i * 3] = l.x;
       posArr[i * 3 + 1] = l.y;

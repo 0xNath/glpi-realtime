@@ -39,6 +39,7 @@ const FR: WorldLabels = {
     warroom: "War Room",
     projects: "Labo Projets",
     break: "Coin Pause",
+    tribunal: "Tribunal SLA",
   },
   wingShort: {
     hub: "Hall",
@@ -46,6 +47,7 @@ const FR: WorldLabels = {
     warroom: "War Room",
     projects: "Projets",
     break: "Pause",
+    tribunal: "Tribunal",
   },
   openInGlpi: "Ouvrir dans GLPI",
   interactPrompt: "Interagir",
@@ -79,6 +81,7 @@ const EN: WorldLabels = {
     warroom: "War Room",
     projects: "Project Lab",
     break: "Break Corner",
+    tribunal: "SLA Tribunal",
   },
   wingShort: {
     hub: "Hub",
@@ -86,6 +89,7 @@ const EN: WorldLabels = {
     warroom: "War Room",
     projects: "Projects",
     break: "Break",
+    tribunal: "Tribunal",
   },
   openInGlpi: "Open in GLPI",
   interactPrompt: "Interact",

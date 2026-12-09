@@ -12,7 +12,7 @@ const SPRINT_MULT = 1.7;
 const MOUSE_SENS = 0.0023;
 const DRAG_SENS = 0.0042;
 const MAX_PITCH = 1.18;
-const WING_ORDER: readonly WingId[] = ["hub", "datacenter", "warroom", "projects", "break"];
+const WING_ORDER: readonly WingId[] = ["hub", "datacenter", "warroom", "projects", "break", "tribunal"];
 const EMOTE_ORDER: readonly WorldEmote[] = ["wave", "coffee", "alert", "celebrate"];
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -288,7 +288,7 @@ class WorldApp {
       if (code === "ArrowUp" || code === "ArrowDown" || code === "ArrowLeft" || code === "ArrowRight") {
         e.preventDefault();
       }
-      if (code === "F1" || code === "F2" || code === "F3" || code === "F4" || code === "F5") {
+      if (code === "F1" || code === "F2" || code === "F3" || code === "F4" || code === "F5" || code === "F6") {
         e.preventDefault();
       }
       const action = resolveWorldAction(e);

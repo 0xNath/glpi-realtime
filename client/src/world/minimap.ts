@@ -2,7 +2,7 @@ import type { CameraState } from "./engine.ts";
 import type { Interactable, PeerRenderState, WorldScene } from "./types.ts";
 
 /**
- * Live top-right Radar Minimap rendered in Canvas 2D: shows all 5 wings,
+ * Live top-right Radar Minimap rendered in Canvas 2D: shows all 6 wings,
  * interactive stations color-coded by type/priority, live peers, and player FOV cone.
  */
 export class RadarMinimap {
@@ -27,13 +27,13 @@ export class RadarMinimap {
     ctx.fillStyle = "rgba(7, 13, 27, 0.88)";
     ctx.fillRect(0, 0, w, h);
 
-    // Map world bounds [-30..30] × [-35..22] into canvas with padding
+    // Map world bounds [-30..30] × [-35..34] into canvas with padding
     const pad = 12;
     const worldW = 60;
-    const worldH = 57;
+    const worldH = 69;
     const scale = Math.min((w - pad * 2) / worldW, (h - pad * 2) / worldH);
     const ox = w / 2;
-    const oz = h / 2 + 6.5 * scale;
+    const oz = h / 2 + 0.5 * scale;
 
     const mx = (x: number) => ox + x * scale;
     const mz = (z: number) => oz + z * scale;
