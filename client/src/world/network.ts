@@ -1,4 +1,4 @@
-import { parse, VERSION, type PresenceUser, type ServerMsg, type WorldEmote } from "../protocol.ts";
+import { parse, VERSION, type PresenceUser, type ServerMsg, type WorldEmote, type WorldGameKind } from "../protocol.ts";
 import { hue, initials } from "../presence.ts";
 import { clampCoord, EYE_HEIGHT } from "./layout.ts";
 import type { PeerRenderState } from "./types.ts";
@@ -31,6 +31,21 @@ export interface WorldNetOptions {
   now?: () => number;
   onStatus?: (status: WorldNetStatus, count: number) => void;
   onPeerJoin?: (name: string) => void;
+  onGame?: (ev: WorldGameEvent) => void;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+}
+
+/** The server drops a connection's `world_game` frames closer than 100 ms; stay safely above. */
+export const GAME_SEND_INTERVAL_MS = 105;
+/** A peer counts as present for the Tribunal while its `world_peer` is this fresh. */
+export const PRESENT_WINDOW_MS = 5_000;
+
+export interface WorldGameEvent {
+  fromUserId: number;
+  m: string;
+  k: WorldGameKind;
+  a: number[];
 }
 
 const SAFE_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -61,6 +76,14 @@ export class WorldNetwork {
   private readonly onStatus: ((status: WorldNetStatus, count: number) => void) | undefined;
   private readonly onPeerJoin: ((name: string) => void) | undefined;
 
+  private readonly onGame: ((ev: WorldGameEvent) => void) | undefined;
+  private readonly setTimer: (fn: () => void, ms: number) => unknown;
+  private readonly clearTimer: (handle: unknown) => void;
+  private readonly gameQueue: Array<{ m: string; k: WorldGameKind; a: number[] }> = [];
+  private gameTimer: unknown = null;
+  private lastGameMs = -Infinity;
+  private readonly lastSeenMs = new Map<number, number>();
+
   private ws: WebSocket | null = null;
   private selfConn: string | null = null;
   private subscribed = false;
@@ -86,6 +109,54 @@ export class WorldNetwork {
     this.now = opts.now ?? (() => Date.now());
     this.onStatus = opts.onStatus;
     this.onPeerJoin = opts.onPeerJoin;
+    this.onGame = opts.onGame;
+    this.setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+    this.clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  }
+
+  /** User ids seen in `world_peer` within the last 5 s, plus self. */
+  presentUserIds(nowMs: number): number[] {
+    const out = [this.selfUserId];
+    for (const [id, t] of this.lastSeenMs) {
+      if (id !== this.selfUserId && nowMs - t <= PRESENT_WINDOW_MS) out.push(id);
+    }
+    return out;
+  }
+
+  private get isLive(): boolean {
+    if (this.stopped || !this.subscribed || !this.ws) return false;
+    const rs = (this.ws as { readyState?: number }).readyState;
+    return typeof rs !== "number" || rs === 1;
+  }
+
+  /** Queues a mini-game event; frames leave at most one per 105 ms so none is dropped. False only when not live. */
+  sendGame(m: string, k: WorldGameKind, a: number[]): boolean {
+    if (!this.isLive) return false;
+    this.gameQueue.push({ m, k, a });
+    this.flushGame();
+    return true;
+  }
+
+  private flushGame(): void {
+    this.gameTimer = null;
+    if (this.gameQueue.length === 0) return;
+    if (!this.isLive) {
+      this.gameQueue.length = 0;
+      return;
+    }
+    const wait = this.lastGameMs + GAME_SEND_INTERVAL_MS - this.now();
+    if (wait > 0) {
+      if (this.gameTimer === null) this.gameTimer = this.setTimer(() => this.flushGame(), wait);
+      return;
+    }
+    const ev = this.gameQueue.shift()!;
+    try {
+      this.ws!.send(JSON.stringify({ v: VERSION, id: this.nextId++, t: "world_game", m: ev.m, k: ev.k, a: ev.a }));
+    } catch {
+      /* socket gone: onclose resets */
+    }
+    this.lastGameMs = this.now();
+    if (this.gameQueue.length > 0) this.gameTimer = this.setTimer(() => this.flushGame(), GAME_SEND_INTERVAL_MS);
   }
 
   get currentStatus(): WorldNetStatus {
@@ -122,12 +193,18 @@ export class WorldNetwork {
       this.subscribed = false;
       this.peers.clear();
       this.presenceUsers = [];
+      this.gameQueue.length = 0;
+      this.lastSeenMs.clear();
       this.setStatus("solo");
     };
   }
 
   dispose(): void {
     this.stopped = true;
+    this.gameQueue.length = 0;
+    if (this.gameTimer !== null) this.clearTimer(this.gameTimer);
+    this.gameTimer = null;
+    this.lastSeenMs.clear();
     const ws = this.ws;
     this.ws = null;
     this.subscribed = false;
@@ -302,6 +379,7 @@ export class WorldNetwork {
       }
       case "world_peer": {
         if (msg.conn === this.selfConn) return;
+        this.lastSeenMs.set(msg.user.id, this.now());
         const x = clampServerCoord(msg.x, -SERVER_MAX_XZ, SERVER_MAX_XZ);
         const y = clampServerCoord(msg.y, 0, SERVER_MAX_Y) || EYE_HEIGHT;
         const z = clampServerCoord(msg.z, -SERVER_MAX_XZ, SERVER_MAX_XZ);
@@ -367,7 +445,10 @@ export class WorldNetwork {
       case "draft_request":
       case "draft_image_ok":
       case "draft_image":
+        return;
       case "world_game_peer":
+        if (msg.conn === this.selfConn) return;
+        this.onGame?.({ fromUserId: msg.user.id, m: msg.m, k: msg.k, a: msg.a });
         return;
     }
   }
