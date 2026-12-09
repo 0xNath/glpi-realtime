@@ -60,6 +60,7 @@ pub(super) async fn serve(
         limiter,
         violations: 0,
         resync_retry: None,
+        last_world_move: None,
     };
     let end = conn.run(&mut stream, &mut ev_rx).await;
     conn.finish(end, writer).await;
@@ -237,6 +238,13 @@ impl Connection {
             } => self.lock(&room, scope, force, reason, id).await,
             ClientMsg::Unlock { room, scope } => self.unlock(&room, scope, id).await,
             ClientMsg::Compose { room, kind } => self.compose(&room, kind, id).await,
+            ClientMsg::WorldMove {
+                x,
+                y,
+                z,
+                yaw,
+                emote,
+            } => self.world_move(x, y, z, yaw, emote, id),
             ClientMsg::Draft {
                 room,
                 kind,

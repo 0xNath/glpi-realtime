@@ -297,7 +297,7 @@ final class Health
     {
         $label = __('Browser client', 'realtime');
         $dir = self::$publicDir ?? (dirname(__DIR__) . '/public');
-        $assets = ['realtime.js', 'realtime-worker.js', 'realtime.css'];
+        $assets = ['realtime.js', 'realtime-worker.js', 'realtime.css', 'realtime-world.js', 'realtime-world.css'];
         $missing = [];
         $totalBytes = 0;
         $latestMtime = 0;
