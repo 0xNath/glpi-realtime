@@ -539,6 +539,22 @@ test("SharedHub forwards world_move only from World:0 subscribers and fans out w
   });
   assert.equal(p1Msgs.filter((m) => m.type === "message" && JSON.parse(m.text).t === "world_peer").length, 1);
   assert.equal(p2Msgs.filter((m) => m.type === "message" && JSON.parse(m.text).t === "world_peer").length, 0);
+
+  // Mini-game events follow the same rules: world_game only from World:0 ports...
+  upstreamSent.length = 0;
+  hub.fromPort(id2, { type: "send", text: JSON.stringify({ v: 1, id: 4, t: "world_game", m: "0a", k: "ready", a: [] }) });
+  assert.equal(upstreamSent.length, 0);
+  hub.fromPort(id1, { type: "send", text: JSON.stringify({ v: 1, id: 5, t: "world_game", m: "0a", k: "seat", a: [2] }) });
+  assert.equal(upstreamSent.length, 1);
+  assert.equal(upstreamSent[0].t, "world_game");
+  // ...and world_game_peer only to World:0 ports.
+  p1Msgs.length = 0;
+  p2Msgs.length = 0;
+  upstream!.onmessage({
+    data: JSON.stringify({ v: 1, t: "world_game_peer", conn: "c-bob", user: { id: 2, name: "Bob" }, m: "0a", k: "seat", a: [1] }),
+  });
+  assert.equal(p1Msgs.filter((m) => m.type === "message" && JSON.parse(m.text).t === "world_game_peer").length, 1);
+  assert.equal(p2Msgs.filter((m) => m.type === "message" && JSON.parse(m.text).t === "world_game_peer").length, 0);
 });
 
 test("world controls: AZERTY unshifted digits (1-4), key-repeat suppression, and root z-index above GLPI chrome", () => {

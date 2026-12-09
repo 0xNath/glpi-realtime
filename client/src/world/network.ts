@@ -367,6 +367,7 @@ export class WorldNetwork {
       case "draft_request":
       case "draft_image_ok":
       case "draft_image":
+      case "world_game_peer":
         return;
     }
   }

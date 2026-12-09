@@ -18,6 +18,9 @@ export type DraftKind = "followup" | "task" | "solution";
 
 export type WorldEmote = "wave" | "coffee" | "alert" | "celebrate";
 
+/** Event kinds of the 3D Tech Hub's mini-games (`world_game`). */
+export type WorldGameKind = "ready" | "tag" | "seat" | "answer" | "spin" | "verdict";
+
 export type ServerMsg =
   | { v: 1; id?: number; t: "hello"; conn: string; user: { id: number; name: string }; ping_interval: number; lock_ttl?: number }
   | { v: 1; id?: number; t: "subscribed"; room: string }
@@ -49,7 +52,9 @@ export type ServerMsg =
   /** Reply to `draft_image_get`: image MIME and base64 data, or null when missing/expired. */
   | { v: 1; id?: number; t: "draft_image"; room: string; kind: string; draft_id: string; image_id: string; mime: string | null; data: string | null }
   /** Another technician's ephemeral position/emote in the 3D Tech Hub (`World:0`). */
-  | { v: 1; id?: number; t: "world_peer"; conn: string; user: { id: number; name: string; avatar?: Avatar }; x: number; y: number; z: number; yaw: number; emote?: WorldEmote };
+  | { v: 1; id?: number; t: "world_peer"; conn: string; user: { id: number; name: string; avatar?: Avatar }; x: number; y: number; z: number; yaw: number; emote?: WorldEmote }
+  /** Another technician's mini-game event in `World:0` (match `m`, kind `k`, numbers `a`). */
+  | { v: 1; id?: number; t: "world_game_peer"; conn: string; user: { id: number; name: string; avatar?: Avatar }; m: string; k: WorldGameKind; a: number[] };
 
 export interface DraftPayload {
   writer: Holder;
@@ -131,7 +136,9 @@ export type ClientMsg =
   | { t: "draft_handoff"; room: string; kind: string; draft_id: string; to_conn?: string }
   | { t: "draft_image_put"; room: string; kind: string; draft_id: string; image_id: string; mime: string; data: string }
   | { t: "draft_image_get"; room: string; kind: string; draft_id: string; image_id: string }
-  | { t: "world_move"; x: number; y: number; z: number; yaw: number; emote?: WorldEmote };
+  | { t: "world_move"; x: number; y: number; z: number; yaw: number; emote?: WorldEmote }
+  /** `m`: 1 to 16 lowercase hex; `a`: at most 4 integers in [-1e6, 1e6]; max 10 Hz. */
+  | { t: "world_game"; m: string; k: WorldGameKind; a: number[] };
 
 /** Close code meaning "session revoked": do not reconnect before a new GLPI page load. */
 export const CLOSE_REVOKED = 4001;

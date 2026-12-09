@@ -569,7 +569,8 @@ export class SharedHub {
         this.sendUpstream(wire, { portId: p.id, clientId });
         return;
       }
-      case "world_move": {
+      case "world_move":
+      case "world_game": {
         if (p.rooms.has("World:0")) {
           this.sendUpstream(wire, { portId: p.id, clientId, room: "World:0" });
         }
@@ -969,7 +970,8 @@ export class SharedHub {
         }
         return;
       }
-      case "world_peer": {
+      case "world_peer":
+      case "world_game_peer": {
         for (const pid of this.roomPorts.get("World:0") ?? []) {
           this.sendMsgToPort(pid, msg);
         }

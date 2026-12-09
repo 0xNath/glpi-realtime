@@ -36,6 +36,8 @@ use outbox::{Flow, Outbox};
 
 /// Minimum interval between broadcast `world_move` updates per connection (max 20 Hz).
 pub(super) const WORLD_MOVE_MIN_INTERVAL: Duration = Duration::from_millis(50);
+/// Minimum interval between broadcast `world_game` events per connection (max 10 Hz).
+pub(super) const WORLD_GAME_MIN_INTERVAL: Duration = Duration::from_millis(100);
 
 fn reject(status: StatusCode, reason: &'static str) -> Response {
     metrics::counter!("rt_handshakes_total", "result" => reason).increment(1);
@@ -183,6 +185,8 @@ struct Connection {
     resync_retry: Option<(Instant, Duration)>,
     /// Last time this connection broadcast a `world_move` frame (20 Hz throttle).
     last_world_move: Option<Instant>,
+    /// Last time this connection broadcast a `world_game` event (10 Hz throttle).
+    last_world_game: Option<Instant>,
 }
 
 impl Connection {

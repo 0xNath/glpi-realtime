@@ -24,6 +24,26 @@ pub const WORLD_Y_MAX: f32 = 16.0;
 /// Emotes accepted in `world_move`.
 pub const WORLD_EMOTES: [&str; 4] = ["wave", "coffee", "alert", "celebrate"];
 
+/// Event kinds accepted in `world_game` (the hub's mini-games).
+pub const WORLD_GAME_KINDS: [&str; 6] = ["ready", "tag", "seat", "answer", "spin", "verdict"];
+/// Maximum length of a `world_game` match id (lowercase hex).
+pub const WORLD_GAME_MATCH_MAX: usize = 16;
+/// Maximum count of numbers in a `world_game` event.
+pub const WORLD_GAME_ARGS_MAX: usize = 4;
+/// Bound (inclusive, both signs) of each number in a `world_game` event.
+pub const WORLD_GAME_ARG_BOUND: i32 = 1_000_000;
+
+/// Validates a `world_game` event: `m` 1 to 16 lowercase hex digits, `k` in
+/// [`WORLD_GAME_KINDS`], at most 4 numbers in `[-1_000_000, 1_000_000]`.
+pub fn valid_world_game(m: &str, k: &str, a: &[i32]) -> bool {
+    (1..=WORLD_GAME_MATCH_MAX).contains(&m.len())
+        && m.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && WORLD_GAME_KINDS.contains(&k)
+        && a.len() <= WORLD_GAME_ARGS_MAX
+        && a.iter()
+            .all(|n| (-WORLD_GAME_ARG_BOUND..=WORLD_GAME_ARG_BOUND).contains(n))
+}
+
 /// Validates `world_move` coordinates: all finite, `x`/`z` in `[-64, 64]`, `y` in `[0, 16]`.
 pub fn valid_world_coords(x: f32, y: f32, z: f32, yaw: f32) -> bool {
     x.is_finite()
@@ -263,6 +283,14 @@ pub enum ClientMsg {
         #[serde(default)]
         emote: Option<String>,
     },
+    /// Ephemeral mini-game event in the virtual `"World:0"` room: match id `m`, kind `k`,
+    /// numbers `a` (see [`valid_world_game`]). Relayed as is, never stored.
+    #[serde(rename = "world_game")]
+    WorldGame {
+        m: String,
+        k: String,
+        a: Vec<i32>,
+    },
 }
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -444,6 +472,15 @@ pub enum ServerMsg {
         yaw: f32,
         #[serde(skip_serializing_if = "Option::is_none")]
         emote: Option<String>,
+    },
+    /// Another technician's mini-game event in `"World:0"` (ephemeral, never echoed back).
+    #[serde(rename = "world_game_peer")]
+    WorldGamePeer {
+        conn: String,
+        user: WorldUser,
+        m: String,
+        k: String,
+        a: Vec<i32>,
     },
 }
 
@@ -835,5 +872,79 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&with_emote).unwrap();
         assert_eq!(v["emote"], "wave");
         assert_eq!(v["user"]["avatar"]["initials"], "AL");
+    }
+
+    #[test]
+    fn world_game_frames() {
+        match decode(r#"{"v":1,"id":4,"t":"world_game","m":"0a1b","k":"answer","a":[2,-7]}"#) {
+            Decoded::Ok(Envelope {
+                id: Some(4),
+                msg: ClientMsg::WorldGame { m, k, a },
+                ..
+            }) => {
+                assert_eq!(
+                    (m.as_str(), k.as_str(), a.as_slice()),
+                    ("0a1b", "answer", &[2, -7][..])
+                );
+                assert!(valid_world_game(&m, &k, &a));
+            }
+            _ => panic!("expected world_game"),
+        }
+        // A number beyond i32 is a decode error, not a panic.
+        assert!(matches!(
+            decode(r#"{"v":1,"t":"world_game","m":"1","k":"tag","a":[3000000000]}"#),
+            Decoded::Err(ErrorCode::BadRequest, _, _)
+        ));
+
+        for k in WORLD_GAME_KINDS {
+            assert!(valid_world_game("f", k, &[]), "{k}");
+        }
+        assert!(valid_world_game(
+            "0123456789abcdef",
+            "verdict",
+            &[1, 2, 3, 4]
+        ));
+        assert!(valid_world_game("a", "spin", &[-1_000_000, 1_000_000]));
+        // Match id: 1..16 lowercase hex only.
+        for bad_m in ["", "0123456789abcdef0", "ABC", "0aG", "g", " a", "a-b", "é"] {
+            assert!(!valid_world_game(bad_m, "ready", &[]), "{bad_m:?}");
+        }
+        // Unknown kinds.
+        for bad_k in ["", "READY", "move", "verdicts", "ready "] {
+            assert!(!valid_world_game("a", bad_k, &[]), "{bad_k:?}");
+        }
+        // At most 4 numbers, each within [-1_000_000, 1_000_000].
+        assert!(!valid_world_game("a", "tag", &[1, 2, 3, 4, 5]));
+        assert!(!valid_world_game("a", "tag", &[1_000_001]));
+        assert!(!valid_world_game("a", "tag", &[0, -1_000_001]));
+        assert!(!valid_world_game("a", "tag", &[i32::MIN]));
+
+        let frame = encode(
+            &ServerMsg::WorldGamePeer {
+                conn: "c-1".into(),
+                user: WorldUser {
+                    id: 5,
+                    name: "Alice".into(),
+                    avatar: None,
+                },
+                m: "0a1b".into(),
+                k: "seat".into(),
+                a: vec![3, -1],
+            },
+            None,
+        );
+        let v: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "v": 1,
+                "t": "world_game_peer",
+                "conn": "c-1",
+                "user": {"id": 5, "name": "Alice"},
+                "m": "0a1b",
+                "k": "seat",
+                "a": [3, -1],
+            })
+        );
     }
 }

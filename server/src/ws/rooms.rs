@@ -8,7 +8,7 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::outbox::{End, Flow};
-use super::{Connection, Joined, WORLD_MOVE_MIN_INTERVAL};
+use super::{Connection, Joined, WORLD_GAME_MIN_INTERVAL, WORLD_MOVE_MIN_INTERVAL};
 use crate::drafts;
 use crate::events::{self, Batch, Delivery};
 use crate::locks::{self, Scope};
@@ -195,6 +195,7 @@ impl Connection {
         if let Some(j) = self.rooms.remove(r) {
             if r.is_world() {
                 self.last_world_move = None;
+                self.last_world_game = None;
             }
             self.release(r, j.has_locked).await;
         }
@@ -248,6 +249,52 @@ impl Connection {
                         z,
                         yaw,
                         emote: emote.clone(),
+                    },
+                    None,
+                )
+            });
+        Ok(())
+    }
+
+    /// `world_game`: ephemeral mini-game event broadcast to other `"World:0"` subscribers
+    /// (zero Valkey writes; throttled to max 10 Hz per connection).
+    pub(super) fn world_game(
+        &mut self,
+        m: String,
+        k: String,
+        a: Vec<i32>,
+        id: Option<u32>,
+    ) -> Flow {
+        let world = Room::world();
+        if !self
+            .rooms
+            .get(&world)
+            .is_some_and(|j| j.stale_until.is_none())
+        {
+            return self.error(ErrorCode::Forbidden, "not subscribed", id);
+        }
+        if !protocol::valid_world_game(&m, &k, &a) {
+            return self.error(ErrorCode::BadRequest, "invalid game event", id);
+        }
+        let now = Instant::now();
+        if self
+            .last_world_game
+            .is_some_and(|prev| now.saturating_duration_since(prev) < WORLD_GAME_MIN_INTERVAL)
+        {
+            return Ok(());
+        }
+        self.last_world_game = Some(now);
+        let conn = &self.conn;
+        self.app
+            .hub
+            .broadcast_ephemeral_except(&world, self.reg.id, |anon_view| {
+                protocol::encode(
+                    &ServerMsg::WorldGamePeer {
+                        conn: conn.clone(),
+                        user: self.world_user(anon_view),
+                        m: m.clone(),
+                        k: k.clone(),
+                        a: a.clone(),
                     },
                     None,
                 )
