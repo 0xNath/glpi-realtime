@@ -15,6 +15,8 @@ export const RETURN_MS = 12_000;
 export const VERDICT_RETRY_MS = 1_000;
 /** No verdict this long after the game's cap: give up and go home. */
 export const NO_VERDICT_GRACE_MS = 30_000;
+/** A match first seen later than this after its start is not joined (reload, second tab). */
+export const LATE_JOIN_MS = 2_000;
 
 export type VerdictStage = "dim" | "drum" | "reveal";
 
@@ -75,6 +77,15 @@ interface Running {
   celebrated: boolean;
 }
 
+/** The loser's verdict, open until they accept (whatever the phase), while GLPI keeps the match. */
+interface Sentence {
+  match: TribunalMatch;
+  names: Map<number, string>;
+  hidden: boolean;
+  answered: boolean;
+  outcome: FlowView["acceptOutcome"];
+}
+
 /**
  * The SLA Tribunal as one client sees it: consent, lobby, the match (teleport, game, the
  * referee's verdict post), the verdict staging and the return. No DOM, WebGL or audio:
@@ -96,8 +107,10 @@ export class TribunalFlow {
   /** Matches already played (their record outlives them in GLPI). */
   private readonly seen = new Set<string>();
   private accepting = false;
-  private accepted = false;
-  private acceptOutcome: FlowView["acceptOutcome"] = null;
+  private sentence: Sentence | null = null;
+  /** Matches whose accept got a reply: never offered again. */
+  private readonly answered = new Set<string>();
+  /** A non-loser closed the staging overlay of the current match. */
   private verdictClosed = false;
   private positions = new Map<number, PlayerPos>();
 
@@ -124,14 +137,14 @@ export class TribunalFlow {
     this.syncPolling();
   }
 
-  /** The lectern: (re)opens the consent prompt, or withdraws a consent given. */
+  /** The lectern: (re)opens the consent prompt (and a hidden pending accept), or withdraws a consent given. */
   lectern(): void {
+    if (this.sentence) this.sentence.hidden = false;
     if (this.phase === "lobby") {
       void this.o.tribunal.leave().catch(() => undefined);
       this.phase = "consent";
     } else if (this.phase === "outside" || this.phase === "done") {
       this.phase = this.available === false ? "closed" : "consent";
-      this.verdictClosed = true;
     }
     this.syncPolling();
   }
@@ -177,8 +190,12 @@ export class TribunalFlow {
     this.startsInMs = s.starts_in_ms ?? null;
 
     const m = s.match ?? null;
+    this.syncSentence(s, m);
     if (this.phase === "lobby" && m && !this.seen.has(m.id)) {
-      this.start(m);
+      this.seen.add(m.id);
+      // Only a match this flow sees from its start: a reload or a second tab must never
+      // teleport into, or referee, a match whose game it did not run.
+      if (!s.verdict && m.starts_at >= this.o.now() - LATE_JOIN_MS) this.start(m);
       return;
     }
     const run = this.run;
@@ -188,7 +205,6 @@ export class TribunalFlow {
       this.abort();
       return;
     }
-    if (s.accepted) this.accepted = true;
     if (s.verdict && run.loser === null && (this.phase === "countdown" || this.phase === "playing")) {
       run.loser = s.verdict.loser;
       run.verdictAtMs = this.o.now();
@@ -243,14 +259,17 @@ export class TribunalFlow {
   }
 
   async acceptMission(): Promise<AcceptReply> {
-    const run = this.run;
-    if (!run || run.loser !== this.o.selfId || this.accepting || this.accepted) return { ok: false };
+    const sen = this.sentence;
+    if (!sen || sen.answered || this.accepting) return { ok: false };
     this.accepting = true;
-    const reply = await this.o.tribunal.accept(run.match.id);
+    const reply = await this.o.tribunal.accept(sen.match.id);
     this.accepting = false;
-    if (reply.ok) this.accepted = true;
+    if (reply.ok) {
+      sen.answered = true;
+      this.answered.add(sen.match.id);
+    }
     const opens = reply.ok && (reply.outcome === "assigned" || reply.outcome === "open_only") && !!reply.url;
-    this.acceptOutcome = {
+    sen.outcome = {
       ok: reply.ok,
       text: !reply.ok
         ? this.t.acceptFailed
@@ -266,10 +285,21 @@ export class TribunalFlow {
     return reply;
   }
 
-  /** Escape / close button: always for the others, for the loser once back home. */
+  /**
+   * Escape / close button: always for the others; for the loser once the staging is over.
+   * A pending accept is only hidden (the lectern shows it again); an answered one ends.
+   */
   closeVerdict(): void {
     const v = this.verdictView(this.o.now());
-    if (v?.canClose) this.verdictClosed = true;
+    if (!v?.canClose) return;
+    if (this.phase === "verdict") {
+      this.verdictClosed = true;
+      return;
+    }
+    const sen = this.sentence;
+    if (!sen) return;
+    if (sen.answered) this.sentence = null;
+    else sen.hidden = true;
   }
 
   view(): FlowView {
@@ -303,7 +333,7 @@ export class TribunalFlow {
       hud,
       verdict: this.verdictView(now),
       accepting: this.accepting,
-      acceptOutcome: this.acceptOutcome,
+      acceptOutcome: this.sentence?.outcome ?? null,
       caps: [...this.caps],
       error: this.error,
     };
@@ -311,27 +341,53 @@ export class TribunalFlow {
 
   private verdictView(now: number): FlowVerdictView | null {
     const run = this.run;
-    if (!run || run.loser === null || this.verdictClosed) return null;
-    if (this.phase !== "verdict" && this.phase !== "done") return null;
-    const isSelf = run.loser === this.o.selfId;
-    // Back home, only the loser keeps the verdict (the button) until they close it.
-    if (this.phase === "done" && !isSelf) return null;
-    const t = now - run.verdictAtMs;
-    const stage: VerdictStage = this.phase === "done" || t >= DIM_MS + DRUM_MS ? "reveal" : t >= DIM_MS ? "drum" : "dim";
-    const ticket = run.match.ticket;
-    const loserName = run.names.get(run.loser) ?? `#${run.loser}`;
+    const sen = this.sentence;
+    // The staging of the match this flow played.
+    if (this.phase === "verdict" && run && run.loser !== null) {
+      const isSelf = run.loser === this.o.selfId;
+      if (!isSelf && this.verdictClosed) return null;
+      const t = now - run.verdictAtMs;
+      const stage: VerdictStage = t >= DIM_MS + DRUM_MS ? "reveal" : t >= DIM_MS ? "drum" : "dim";
+      const pending = !!sen && sen.match.id === run.match.id && !sen.answered;
+      return {
+        ...this.verdictLines(run.match, run.names, run.loser, now),
+        isSelf,
+        stage,
+        dim: Math.min(1, Math.max(0, t / DIM_MS)),
+        canAccept: isSelf && stage === "reveal" && pending && !this.accepting,
+        canClose: !isSelf,
+      };
+    }
+    // Otherwise only the loser's own verdict, until accepted, whatever the phase.
+    if (!sen || sen.hidden || this.phase === "countdown" || this.phase === "playing") return null;
     return {
-      loserId: run.loser,
+      ...this.verdictLines(sen.match, sen.names, this.o.selfId, now),
+      isSelf: true,
+      stage: "reveal",
+      dim: 0,
+      canAccept: !sen.answered && !this.accepting,
+      canClose: true,
+    };
+  }
+
+  private verdictLines(match: TribunalMatch, names: Map<number, string>, loser: number, now: number) {
+    const ticket = match.ticket;
+    const loserName = names.get(loser) ?? `#${loser}`;
+    return {
+      loserId: loser,
       loserName,
-      headline: isSelf ? this.t.sentencedSelf : this.t.sentenced(loserName),
+      headline: loser === this.o.selfId ? this.t.sentencedSelf : this.t.sentenced(loserName),
       ticketLabel: !ticket ? this.t.acquittedAll : ticket.name === null ? this.t.classified(ticket.id) : `#${ticket.id} — ${ticket.name}`,
       overdue: ticket ? this.t.overdueBy(Math.max(0, now - ticket.ttr * 1000)) : "",
-      isSelf,
-      stage,
-      dim: this.phase === "done" ? 0 : Math.min(1, Math.max(0, t / DIM_MS)),
-      canAccept: isSelf && stage === "reveal" && !this.accepting && !this.accepted,
-      canClose: !isSelf || this.phase === "done",
     };
+  }
+
+  /** Opens (or ends) the loser's pending accept from GLPI's state. */
+  private syncSentence(s: TribunalState, m: TribunalMatch | null): void {
+    const sen = this.sentence;
+    if (sen && !sen.answered && (!m || m.id !== sen.match.id || s.accepted)) this.sentence = null;
+    if (this.sentence || !m || s.verdict?.loser !== this.o.selfId || s.accepted || this.answered.has(m.id)) return;
+    this.sentence = { match: m, names: new Map(m.players.map((p) => [p.id, p.name])), hidden: false, answered: false, outcome: null };
   }
 
   private start(m: TribunalMatch): void {
@@ -357,9 +413,6 @@ export class TribunalFlow {
       verdictAtMs: 0,
       celebrated: false,
     };
-    this.accepting = false;
-    this.accepted = false;
-    this.acceptOutcome = null;
     this.verdictClosed = false;
     this.phase = "countdown";
     this.syncPolling();

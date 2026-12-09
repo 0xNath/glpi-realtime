@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { ChairsGame } from "../src/world/games/chairs.ts";
 import { GAME_DURATION_CAP_MS } from "../src/world/games/types.ts";
 import { RouletteGame } from "../src/world/games/roulette.ts";
 import { worldLabels } from "../src/world/i18n.ts";
-import { ARENAS } from "../src/world/layout.ts";
-import { DIM_MS, DRUM_MS, RETURN_MS, TribunalFlow, VERDICT_RETRY_MS } from "../src/world/tribunal-flow.ts";
+import { ARENAS, chairPositions } from "../src/world/layout.ts";
+import { DIM_MS, DRUM_MS, NO_VERDICT_GRACE_MS, RETURN_MS, TribunalFlow, VERDICT_RETRY_MS } from "../src/world/tribunal-flow.ts";
 import type { AcceptReply, TribunalMatch, TribunalState } from "../src/world/tribunal.ts";
 
 const EN = worldLabels("en");
@@ -382,7 +383,7 @@ test("flow: a finished match is not replayed; consenting again waits for a new o
   await h.flow.consent();
   h.flow.onState(state({ match: match(), verdict: { loser: 2 } }));
   assert.equal(h.flow.view().phase, "lobby");
-  h.flow.onState(state({ match: match({ id: "fedcba9876543210" }) }));
+  h.flow.onState(state({ match: match({ id: "fedcba9876543210", starts_at: h.clock.now + 3_000 }) }));
   assert.equal(h.flow.view().phase, "countdown");
 });
 
@@ -390,4 +391,113 @@ test("flow: caps from the state are exposed for the renderer", () => {
   const h = harness(1);
   h.flow.onState(state({ caps: [4, 9] }));
   assert.deepEqual(h.flow.view().caps, [4, 9]);
+});
+
+// --- review round 1 -------------------------------------------------------------------
+
+test("flow: a fresh flow never replays a match that already has a verdict", async () => {
+  for (const loser of [1, 2]) {
+    const h = harness(1);
+    h.flow.enterRoom();
+    await h.flow.consent();
+    h.clock.now = START + 30_000;
+    h.flow.onState(state({ match: match(), verdict: { loser } }));
+    for (const dt of [0, GAME_DURATION_CAP_MS, GAME_DURATION_CAP_MS + NO_VERDICT_GRACE_MS]) h.flow.tick(START + dt, new Map());
+    await flush();
+    assert.deepEqual(h.teleports, [], `loser ${loser}: no teleport`);
+    assert.deepEqual(h.calls.verdicts, [], `loser ${loser}: no verdict post`);
+    assert.equal(h.flow.view().phase, "lobby");
+    // The loser may still accept the existing verdict; the others see nothing.
+    assert.equal(h.flow.view().verdict?.canAccept ?? false, loser === 1);
+  }
+});
+
+test("flow: a fresh flow never joins a match that started more than 2 s ago", async () => {
+  const h = harness(1);
+  h.flow.enterRoom();
+  await h.flow.consent();
+  h.clock.now = START + 10_000;
+  h.flow.onState(state({ match: match() }));
+  assert.equal(h.flow.view().phase, "lobby");
+  h.clock.now = START + GAME_DURATION_CAP_MS;
+  h.flow.tick(h.clock.now, new Map());
+  await flush();
+  assert.deepEqual(h.teleports, []);
+  assert.deepEqual(h.calls.verdicts, []);
+});
+
+/** The loser, back home after the staging (phase done). */
+async function sentencedAndHome(): Promise<Harness> {
+  const h = harness(1);
+  await playing(h);
+  h.flow.onState(state({ match: match(), verdict: { loser: 1 } }));
+  h.clock.now += RETURN_MS;
+  h.flow.tick(h.clock.now, new Map());
+  assert.equal(h.flow.view().phase, "done");
+  return h;
+}
+
+test("flow: the loser keeps the accept button after walking out of the room", async () => {
+  const h = await sentencedAndHome();
+  h.flow.leaveRoom();
+  assert.equal(h.flow.view().phase, "outside");
+  assert.equal(h.flow.view().verdict?.canAccept, true);
+  h.flow.onState(state({ match: match(), verdict: { loser: 1 } }));
+  assert.equal(h.flow.view().verdict?.canAccept, true);
+  await h.flow.acceptMission();
+  assert.deepEqual(h.calls.accepts, [MATCH_ID]);
+});
+
+test("flow: the lectern does not close a pending accept; closing hides it until the lectern", async () => {
+  const h = await sentencedAndHome();
+  h.flow.lectern();
+  assert.equal(h.flow.view().phase, "consent");
+  assert.equal(h.flow.view().verdict?.canAccept, true);
+  h.flow.closeVerdict();
+  assert.equal(h.flow.view().verdict, null);
+  h.flow.dismiss();
+  h.flow.lectern();
+  assert.equal(h.flow.view().verdict?.canAccept, true);
+});
+
+test("flow: the pending accept ends when the match leaves the state, or once answered", async () => {
+  const gone = await sentencedAndHome();
+  gone.flow.onState(state({ match: null }));
+  assert.equal(gone.flow.view().verdict, null);
+
+  const answered = await sentencedAndHome();
+  answered.acceptReply.value = { ok: true, outcome: "open_only", url: "/front/ticket.form.php?id=7" };
+  await answered.flow.acceptMission();
+  assert.equal(answered.flow.view().verdict?.canAccept, false);
+  assert.equal(answered.flow.view().acceptOutcome?.text, EN.tribunal.openOnly);
+  answered.flow.closeVerdict();
+  // open_only leaves state.accepted false: the verdict must not pop up again.
+  answered.flow.onState(state({ match: match(), verdict: { loser: 1 }, accepted: false }));
+  assert.equal(answered.flow.view().verdict, null);
+});
+
+test("flow: the chairs game gets chairPositions(n - 1)", async () => {
+  const m = match({ game: "chairs" });
+  const h = harness(1);
+  await playing(h, m);
+  const stop = new ChairsGame({ matchId: MATCH_ID, players: [1, 2, 3], selfId: 1, seed: 42, startsAtMs: START }).musicStopMs;
+  const chair = chairPositions(2)[1]!;
+  h.clock.now = stop;
+  h.flow.tick(stop, new Map([[1, chair]]));
+  assert.deepEqual(h.sent, [[MATCH_ID, "seat", [1]]]);
+});
+
+test("flow: without a verdict, players go home after the cap and the grace", async () => {
+  const h = harness(2);
+  h.present = [1, 2];
+  await playing(h);
+  h.teleports.length = 0;
+  h.clock.now = START + GAME_DURATION_CAP_MS + NO_VERDICT_GRACE_MS - 1;
+  h.flow.tick(h.clock.now, new Map());
+  assert.equal(h.flow.view().phase, "playing");
+  h.clock.now += 1;
+  h.flow.tick(h.clock.now, new Map());
+  assert.deepEqual(h.teleports, [[HOME.x, HOME.z, HOME.yaw]]);
+  assert.equal(h.flow.view().phase, "done");
+  assert.deepEqual(h.calls.verdicts, []);
 });

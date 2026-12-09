@@ -321,10 +321,21 @@ class WorldApp {
         canvas.focus({ preventScroll: true });
       },
       accept: () => {
+        // Opened inside the click (a window opened after the request would be blocked as a
+        // popup), pointed at the ticket once GLPI answers, closed when there is nothing to
+        // open. Blocked anyway: the overlay also shows a link.
+        let tab: Window | null = null;
+        try {
+          tab = window.open("", "_blank");
+          if (tab) tab.opener = null;
+        } catch {
+          tab = null;
+        }
         void tribunalFlow.acceptMission().then(() => {
           const url = sanitizeSameOriginUrl(tribunalFlow.view().acceptOutcome?.openUrl);
-          // May be blocked after the request's delay: the overlay also shows a link.
-          if (url) window.open(url, "_blank", "noopener,noreferrer");
+          if (!tab) return;
+          if (url) tab.location.href = url;
+          else tab.close();
         });
       },
     });
