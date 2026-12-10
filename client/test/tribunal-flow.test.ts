@@ -7,28 +7,31 @@ import { RouletteGame } from "../src/world/games/roulette.ts";
 import { worldLabels } from "../src/world/i18n.ts";
 import { ARENAS, chairPositions } from "../src/world/layout.ts";
 import { DIM_MS, DRUM_MS, NO_VERDICT_GRACE_MS, RETURN_MS, TribunalFlow, VERDICT_RETRY_MS } from "../src/world/tribunal-flow.ts";
-import type { AcceptReply, TribunalMatch, TribunalState } from "../src/world/tribunal.ts";
+import { TribunalClient, type AcceptReply, type TribunalMatch, type TribunalState } from "../src/world/tribunal.ts";
 
 const EN = worldLabels("en");
+const FR = worldLabels("fr");
 const START = 2_000_000_000_000;
 const MATCH_ID = "0123456789abcdef";
 const HOME = { x: 0, z: 22.2, yaw: Math.PI };
 
 interface Harness {
   flow: TribunalFlow;
-  calls: { join: number; leave: number; verdicts: [string, number, number[]][]; accepts: string[]; inside: boolean[] };
+  calls: { join: number; leave: number; verdicts: [string, number, number[]][]; accepts: string[]; inside: boolean[]; lobby: boolean[] };
   sent: [string, string, number[]][];
   teleports: [number, number, number][];
   celebrations: number;
   present: number[];
   clock: { now: number };
   verdictFails: { count: number };
+  net: { gameRejected: boolean };
   acceptReply: { value: AcceptReply };
 }
 
 function harness(selfId: number): Harness {
   const h = {} as Harness;
-  h.calls = { join: 0, leave: 0, verdicts: [], accepts: [], inside: [] };
+  h.calls = { join: 0, leave: 0, verdicts: [], accepts: [], inside: [], lobby: [] };
+  h.net = { gameRejected: false };
   h.sent = [];
   h.teleports = [];
   h.celebrations = 0;
@@ -50,10 +53,14 @@ function harness(selfId: number): Harness {
       },
       accept: async (m: string) => (h.calls.accepts.push(m), h.acceptReply.value),
       setInside: (b: boolean) => void h.calls.inside.push(b),
+      setLobby: (b: boolean) => void h.calls.lobby.push(b),
     },
     net: {
       sendGame: (m: string, k: string, a: number[]) => (h.sent.push([m, k, a]), true),
       presentUserIds: () => h.present,
+      get gameRejected() {
+        return h.net.gameRejected;
+      },
     },
     teleport: (x, z, yaw) => void h.teleports.push([x, z, yaw]),
     now: () => h.clock.now,
@@ -133,8 +140,9 @@ test("flow: a failed join goes back to the consent prompt with an error", async 
       verdict: async () => undefined,
       accept: async () => ({ ok: false }),
       setInside: () => undefined,
+      setLobby: () => undefined,
     },
-    net: { sendGame: () => true, presentUserIds: () => [1] },
+    net: { sendGame: () => true, presentUserIds: () => [1], gameRejected: false },
     teleport: () => undefined,
     now: () => h.clock.now,
     labels: EN,
@@ -406,7 +414,7 @@ test("flow: a fresh flow never replays a match that already has a verdict", asyn
     await flush();
     assert.deepEqual(h.teleports, [], `loser ${loser}: no teleport`);
     assert.deepEqual(h.calls.verdicts, [], `loser ${loser}: no verdict post`);
-    assert.equal(h.flow.view().phase, "lobby");
+    assert.equal(h.flow.view().phase, "consent", `loser ${loser}: not stuck in the lobby`);
     // The loser may still accept the existing verdict; the others see nothing.
     assert.equal(h.flow.view().verdict?.canAccept ?? false, loser === 1);
   }
@@ -418,7 +426,7 @@ test("flow: a fresh flow never joins a match that started more than 2 s ago", as
   await h.flow.consent();
   h.clock.now = START + 10_000;
   h.flow.onState(state({ match: match() }));
-  assert.equal(h.flow.view().phase, "lobby");
+  assert.equal(h.flow.view().phase, "consent", "not stuck in the lobby");
   h.clock.now = START + GAME_DURATION_CAP_MS;
   h.flow.tick(h.clock.now, new Map());
   await flush();
@@ -500,4 +508,83 @@ test("flow: without a verdict, players go home after the cap and the grace", asy
   assert.deepEqual(h.teleports, [[HOME.x, HOME.z, HOME.yaw]]);
   assert.equal(h.flow.view().phase, "done");
   assert.deepEqual(h.calls.verdicts, []);
+});
+
+// --- final review -----------------------------------------------------------------------
+
+test("flow: with game frames refused (older server) the flow says so and posts no verdict", async () => {
+  const h = harness(1);
+  await playing(h);
+  h.net.gameRejected = true;
+  assert.equal(h.flow.view().error, EN.tribunal.needsNewerServer);
+  h.clock.now = START + GAME_DURATION_CAP_MS;
+  h.flow.tick(h.clock.now, new Map());
+  await flush();
+  h.clock.now += 5_000;
+  h.flow.tick(h.clock.now, new Map());
+  await flush();
+  assert.deepEqual(h.calls.verdicts, []);
+  assert.equal(FR.tribunal.needsNewerServer !== EN.tribunal.needsNewerServer, true);
+});
+
+test("flow: a client clock 5 s ahead of the server still plays a fresh match (server time)", async () => {
+  const serverNow = START - 1_000;
+  let local = serverNow + 5_000;
+  const body = { ...state({ match: match({ starts_at: serverNow + 2_000 }) }), now_ms: serverNow };
+  let flow!: TribunalFlow;
+  const client = new TribunalClient({
+    rootDoc: "/",
+    now: () => local,
+    fetch: async () => ({ ok: true, status: 200, json: async () => body }) as Response,
+    onState: (s) => flow.onState(s),
+  });
+  flow = new TribunalFlow({
+    selfId: 1,
+    tribunal: client,
+    net: { sendGame: () => true, presentUserIds: () => [1], gameRejected: false },
+    teleport: () => undefined,
+    now: () => client.serverNow(),
+    labels: EN,
+  });
+  flow.enterRoom();
+  await flow.consent().catch(() => undefined);
+  await client.poll();
+  assert.equal(Math.round(client.serverNow() - serverNow), 0);
+  assert.equal(flow.view().phase, "countdown");
+  assert.equal(flow.view().countdownS, 2);
+  local += 3_000;
+  flow.tick(client.serverNow(), new Map());
+  assert.equal(flow.view().phase, "playing");
+  client.stop();
+});
+
+test("flow: the lobby flag follows the lobby phase only", async () => {
+  const h = harness(1);
+  h.flow.enterRoom();
+  assert.equal(h.calls.lobby.at(-1) ?? false, false);
+  await h.flow.consent();
+  assert.equal(h.calls.lobby.at(-1), true);
+  h.flow.onState(state({ match: match() }));
+  assert.equal(h.flow.view().phase, "countdown");
+  assert.equal(h.calls.lobby.at(-1), false);
+});
+
+test("flow: a ticket without ttr (unreadable) shows no overdue line", async () => {
+  const h = harness(1);
+  const m = match({ ticket: { id: 7, name: null, ttr: null, url: "" } });
+  await playing(h, m);
+  h.flow.onState(state({ match: m, verdict: { loser: 1 } }));
+  assert.equal(h.flow.view().verdict?.ticketLabel, EN.tribunal.classified(7));
+  assert.equal(h.flow.view().verdict?.overdue, "");
+});
+
+test("flow: the consent text follows assign_enabled", () => {
+  const h = harness(1);
+  h.flow.enterRoom();
+  h.flow.onState(state({ assign_enabled: false }));
+  assert.equal(h.flow.view().consentText, EN.tribunal.consentTextOpenOnly);
+  assert.doesNotMatch(EN.tribunal.consentTextOpenOnly, /inherit/);
+  assert.doesNotMatch(FR.tribunal.consentTextOpenOnly, /hérite/);
+  h.flow.onState(state({ assign_enabled: true }));
+  assert.equal(h.flow.view().consentText, EN.tribunal.consentText);
 });

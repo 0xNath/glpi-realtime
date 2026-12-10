@@ -85,6 +85,7 @@ export class TribunalStaging {
       v.lobbyNames,
       v.countdownS,
       v.hud,
+      v.consentText,
       v.error,
       v.accepting,
       v.acceptOutcome,
@@ -118,7 +119,7 @@ export class TribunalStaging {
         const no = this.button(this.t.consentDecline, "glpi-rt-world-btn is-secondary", () => this.actions.dismiss());
         const row = this.el("div", "glpi-rt-trib-actions");
         row.append(yes, no);
-        p.append(this.el("div", "glpi-rt-trib-title", this.t.consentTitle), this.el("div", "glpi-rt-trib-text", this.t.consentText));
+        p.append(this.el("div", "glpi-rt-trib-title", this.t.consentTitle), this.el("div", "glpi-rt-trib-text", v.consentText));
         if (v.error) p.append(this.el("div", "glpi-rt-trib-error", v.error));
         p.append(row);
         p.hidden = false;
@@ -134,12 +135,14 @@ export class TribunalStaging {
           p.append(list);
         }
         p.append(this.el("div", "glpi-rt-trib-hint", this.t.lobbyWithdraw));
+        if (v.error) p.append(this.el("div", "glpi-rt-trib-error", v.error));
         p.hidden = false;
         return;
       }
       case "countdown":
         p.append(this.el("div", "glpi-rt-trib-title", this.t.countdown(v.gameTitle ?? "", v.countdownS ?? 0)));
         if (v.gameRules) p.append(this.el("div", "glpi-rt-trib-text", v.gameRules));
+        if (v.error) p.append(this.el("div", "glpi-rt-trib-error", v.error));
         p.hidden = false;
         return;
       case "closed":
@@ -152,6 +155,7 @@ export class TribunalStaging {
           return;
         }
         p.append(this.el("div", "glpi-rt-trib-text", this.t.done));
+        if (v.error) p.append(this.el("div", "glpi-rt-trib-error", v.error));
         p.hidden = false;
         return;
       case "outside":
@@ -173,6 +177,7 @@ export class TribunalStaging {
     if (v.hud.secondsLeft !== null) head.append(this.el("span", "glpi-rt-trib-hud-secs", ` ${v.hud.secondsLeft} s`));
     h.append(head, this.el("div", "glpi-rt-trib-hud-detail", v.hud.detail));
     if (v.gameRules) h.append(this.el("div", "glpi-rt-trib-hud-rules", v.gameRules));
+    if (v.error) h.append(this.el("div", "glpi-rt-trib-error", v.error));
     h.hidden = false;
   }
 

@@ -4,8 +4,9 @@
  * SLA Tribunal of the 3D hub (central technicians only). GLPI decides the lobby, the match,
  * its ticket and the assignment; Valkey keeps the state (without it: {"available": false}).
  *
- * GET  ?action=state → {"available", "assign_enabled", "lobby", "starts_in_ms", "match",
- *                       "verdict", "accepted", "caps"} (Tribunal::state())
+ * GET  ?action=state[&lobby=1] → {"available", "assign_enabled", "lobby", "starts_in_ms",
+ *                       "match", "verdict", "accepted", "caps", "now_ms"} (Tribunal::state());
+ *      lobby=1 (sent only by the tab showing the lobby) may start a match
  * POST {"action": "join"} / {"action": "leave"} → {"ok": true}
  * POST {"action": "verdict", "match": id, "loser": uid, "absent": [uid]} → {"ok": bool}
  *      (false: a verdict was already recorded)
@@ -69,9 +70,13 @@ $matchId = is_string($in['match'] ?? null) ? $in['match'] : '';
 
 switch ($action) {
     case 'state':
-        // Polling keeps a lobby member in; only `join` is a consent.
+        // Polling keeps a lobby member in; only `join` is a consent. Only the tab showing
+        // the lobby may start a match: the user's other hub tabs poll too (for the caps),
+        // and two tabs of the creator would race (no SETNX in the ACL).
         Tribunal::touch($uid, $now);
-        Tribunal::maybeStart($uid, $now);
+        if (($_GET['lobby'] ?? '') === '1') {
+            Tribunal::maybeStart($uid, $now);
+        }
         $send(Tribunal::state($uid, $now));
         return;
     case 'join':

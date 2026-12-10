@@ -304,7 +304,7 @@ class WorldApp {
       tribunal,
       net,
       teleport: placeAt,
-      now: () => Date.now(),
+      now: () => tribunal.serverNow(),
       labels: this.t,
       home: scene.spawns.tribunal,
       onCelebrate: () => triggerEmote("celebrate"),
@@ -537,7 +537,7 @@ class WorldApp {
       const peers = net.step(dt);
 
       // SLA Tribunal: advance the match, render its overlay, pick the 3D effects
-      const nowMs = Date.now();
+      const nowMs = tribunal.serverNow();
       const positions = new Map<number, { x: number; z: number }>([[payload.user.id, { x: camera.x, z: camera.z }]]);
       for (const p of peers) positions.set(p.userId, { x: p.x, z: p.z });
       tribunalFlow.tick(nowMs, positions);

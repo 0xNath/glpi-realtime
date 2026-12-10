@@ -842,11 +842,12 @@ final class TribunalItilTicket extends CommonITILObject
  * Runs the endpoint as Session::$uid.
  *
  * @param array<string, mixed>|null $body
+ * @param array<string, string> $query more GET parameters
  * @return array{0: int, 1: mixed}
  */
-$call = static function (string $method, ?string $action = null, ?array $body = null) use ($root): array {
+$call = static function (string $method, ?string $action = null, ?array $body = null, array $query = []) use ($root): array {
     $_SERVER['REQUEST_METHOD'] = $method;
-    $_GET = $method === 'GET' && $action !== null ? ['action' => $action] : [];
+    $_GET = $method === 'GET' && $action !== null ? ['action' => $action] + $query : [];
     Request::$body = $body === null ? '' : (string) json_encode($body);
     http_response_code(200);
     ob_start();
@@ -911,10 +912,16 @@ check($code === 400, 'endpoint: unknown action gives 400');
 [$code, $out] = $call('POST', null, ['action' => 'join']);
 check($code === 200 && $out === ['ok' => true], 'join: {"ok": true}');
 Session::$uid = 9;
+$before = (int) floor(microtime(true) * 1000);
 [$code, $out] = $call('GET', 'state');
+$after = (int) floor(microtime(true) * 1000);
+check(
+    is_array($out) && is_int($out['now_ms'] ?? null) && $out['now_ms'] >= $before && $out['now_ms'] <= $after,
+    'state: now_ms is GLPI\'s clock in unix ms (the client corrects its own clock with it)'
+);
 check(
     $code === 200 && is_array($out)
-        && array_keys($out) === ['available', 'assign_enabled', 'lobby', 'starts_in_ms', 'match', 'verdict', 'accepted', 'caps']
+        && array_keys($out) === ['available', 'assign_enabled', 'lobby', 'starts_in_ms', 'match', 'verdict', 'accepted', 'caps', 'now_ms']
         && $out['available'] === true && $out['assign_enabled'] === false
         && $out['lobby'] === [['id' => 3, 'name' => 'Tech 3']]
         && $out['starts_in_ms'] === null && $out['match'] === null && $out['verdict'] === null
@@ -930,7 +937,30 @@ check(is_array($seen) && $seen['seen'] >= time() - 1 && $seen['since'] === time(
 Session::$uid = 5;
 $call('POST', null, ['action' => 'join']);
 [, $out] = $call('GET', 'state');
+check($out['starts_in_ms'] === null && $admin->hGet($metaKey, 'pair_at') === false, 'state without lobby=1: no matching (not even pair_at)');
+[, $out] = $call('GET', 'state', null, ['lobby' => '1']);
 check(is_int($out['starts_in_ms'] ?? null) && $out['starts_in_ms'] > 0 && $out['starts_in_ms'] <= Tribunal::GATHER_SECONDS * 1000, 'state: an eligible pair gives starts_in_ms');
+// Only a tab in the lobby (lobby=1) may create the match: every other hub tab of the
+// creator polls too, and two creators' tabs would race (no SETNX in the ACL).
+$admin->hSet($metaKey, 'pair_at', (string) (time() - Tribunal::GATHER_SECONDS - 1));
+Session::$uid = 3;
+foreach ([3, 5] as $u) {
+    Session::$uid = $u;
+    $call('GET', 'state');
+    $call('GET', 'state', null, ['lobby' => '0']);
+}
+check(Tribunal::currentMatchOf(3) === null && Tribunal::currentMatchOf(5) === null && Tribunal::lobby(time()) === [3, 5], 'state without lobby=1 never creates a match');
+Session::$uid = 3;
+$call('GET', 'state', null, ['lobby' => '1']);
+$mLobby = Tribunal::currentMatchOf(3);
+check(is_string($mLobby) && Tribunal::currentMatchOf(5) === $mLobby, 'state with lobby=1 creates the match (lowest uid)');
+foreach ([3, 5] as $u) {
+    $admin->del(Valkey::key("trib:cur:$u"));
+}
+$admin->del(Valkey::key("trib:m:$mLobby"));
+Tribunal::join(3, time());
+Tribunal::join(5, time());
+Session::$uid = 5;
 [$code, $out] = $call('POST', null, ['action' => 'leave']);
 check($code === 200 && $out === ['ok' => true] && Tribunal::lobby(time()) === [3], 'leave: {"ok": true}, the user leaves the lobby');
 
@@ -960,9 +990,11 @@ check(
         && array_key_exists('name', $out['match']['ticket'] ?? []) && $out['match']['ticket']['name'] === null,
     'state: a player who cannot read the ticket gets its name as null'
 );
+check(array_key_exists('ttr', $out['match']['ticket'] ?? []) && $out['match']['ticket']['ttr'] === null, 'state: a player who cannot read the ticket gets no ttr either');
 TribunalItilTicket::$unreadable = [];
 [, $out] = $call('GET', 'state');
 check(($out['match']['ticket']['name'] ?? null) === 'Ticket 301', 'state: a player who can read the ticket gets its name');
+check(is_int($out['match']['ticket']['ttr'] ?? null), 'state: a player who can read the ticket gets its ttr');
 check(Tribunal::lobby(time()) === [], 'state: a player is not added to the lobby');
 
 // 6d. verdict.

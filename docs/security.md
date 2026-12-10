@@ -191,14 +191,16 @@ The hub's mini-game gives no right a technician does not already have.
   assigned to, shared by the players through direct membership. The ticket is chosen in
   the session of the player whose request creates the match: open, overdue, its group
   assigned, no technician assigned, and readable there. In every other player's `state`,
-  a ticket that player cannot read has no title ("classified"). The match lives in
+  a ticket that player cannot read has no title and no time to resolve ("classified").
+  The match lives in
   Valkey with a short TTL.
 - **Nobody can assign a ticket to someone else.** Only the loser GLPI recorded may
-  accept, once. The assignment then happens in the clicking user's own session, with
-  `assign.php`'s rules: `can(READ)`, `canAssignToMe()`, access to the ticket's entity,
-  and the ticket still eligible. It happens only when the administrator turned
-  `tribunal_assign` on; that setting is off by default. Off, accepting only gives the
-  ticket's link. The comic notification goes to the group's members through the
+  accept. With `tribunal_assign` off (the default), accepting only gives the ticket's
+  link, changes nothing in GLPI and may be repeated. On, the assignment happens in the
+  clicking user's own session, with `assign.php`'s rules: `can(READ)`, `canAssignToMe()`,
+  access to the ticket's entity, and the ticket still eligible; the match is marked
+  accepted before assigning, so the assignment and the notification happen at most once
+  (a refusal releases the mark, and the loser may try again). The comic notification goes to the group's members through the
   plugin's bell, never as a GLPI followup, so requesters never see it.
 - **The game itself is played by the browsers and can be cheated.** The server only
   relays bounded, rate-limited and ephemeral `world_game` frames among `"World:0"`

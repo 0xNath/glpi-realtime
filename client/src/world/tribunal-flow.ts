@@ -48,14 +48,18 @@ export interface FlowView {
   accepting: boolean;
   acceptOutcome: { ok: boolean; text: string; openUrl: string | null } | null;
   caps: number[];
+  /** The consent prompt's text: with assignment off, the loser is only shown the ticket. */
+  consentText: string;
   error: string | null;
 }
 
 export interface FlowOptions {
   selfId: number;
-  tribunal: Pick<TribunalClient, "join" | "leave" | "verdict" | "accept" | "setInside">;
-  net: Pick<WorldNetwork, "sendGame" | "presentUserIds">;
+  tribunal: Pick<TribunalClient, "join" | "leave" | "verdict" | "accept" | "setInside" | "setLobby">;
+  /** `presentUserIds()` is called without a time: presence is on the network's own clock. */
+  net: Pick<WorldNetwork, "sendGame" | "presentUserIds" | "gameRejected">;
   teleport: (x: number, z: number, yaw: number) => void;
+  /** GLPI's clock (`TribunalClient.serverNow`): match times come from GLPI, not the browser. */
   now: () => number;
   labels?: WorldLabels;
   /** Where players go back after a match (the Tribunal's spawn). */
@@ -102,6 +106,7 @@ export class TribunalFlow {
   private startsInMs: number | null = null;
   private stateAtMs = 0;
   private caps: number[] = [];
+  private assignEnabled = false;
   private error: string | null = null;
   private run: Running | null = null;
   /** Matches already played (their record outlives them in GLPI). */
@@ -169,6 +174,7 @@ export class TribunalFlow {
       if (this.phase === "lobby") {
         this.phase = "consent";
         this.error = this.t.joinFailed;
+        this.syncPolling();
       }
     }
   }
@@ -179,6 +185,7 @@ export class TribunalFlow {
       this.available = false;
       if (this.run && this.phase !== "done") this.abort();
       if (this.inRoom && (this.phase === "consent" || this.phase === "lobby" || this.phase === "outside" || this.phase === "done")) this.phase = "closed";
+      this.syncPolling();
       return;
     }
     const wasClosed = this.available === false;
@@ -186,6 +193,7 @@ export class TribunalFlow {
     if (this.phase === "closed") this.phase = this.inRoom ? "consent" : "outside";
     else if (wasClosed && this.inRoom && this.phase === "outside") this.phase = "consent";
     this.caps = s.caps ?? [];
+    this.assignEnabled = s.assign_enabled === true;
     this.lobby = (s.lobby ?? []).map((p) => p.name);
     this.startsInMs = s.starts_in_ms ?? null;
 
@@ -195,7 +203,13 @@ export class TribunalFlow {
       this.seen.add(m.id);
       // Only a match this flow sees from its start: a reload or a second tab must never
       // teleport into, or referee, a match whose game it did not run.
-      if (!s.verdict && m.starts_at >= this.o.now() - LATE_JOIN_MS) this.start(m);
+      if (!s.verdict && m.starts_at >= this.o.now() - LATE_JOIN_MS) {
+        this.start(m);
+      } else {
+        // GLPI took this user out of the lobby for that match: never wait there for another.
+        this.phase = this.inRoom ? "consent" : "outside";
+        this.syncPolling();
+      }
       return;
     }
     const run = this.run;
@@ -335,7 +349,8 @@ export class TribunalFlow {
       accepting: this.accepting,
       acceptOutcome: this.sentence?.outcome ?? null,
       caps: [...this.caps],
-      error: this.error,
+      consentText: this.assignEnabled ? this.t.consentText : this.t.consentTextOpenOnly,
+      error: this.error ?? (this.o.net.gameRejected ? this.t.needsNewerServer : null),
     };
   }
 
@@ -378,7 +393,7 @@ export class TribunalFlow {
       loserName,
       headline: loser === this.o.selfId ? this.t.sentencedSelf : this.t.sentenced(loserName),
       ticketLabel: !ticket ? this.t.acquittedAll : ticket.name === null ? this.t.classified(ticket.id) : `#${ticket.id} — ${ticket.name}`,
-      overdue: ticket ? this.t.overdueBy(Math.max(0, now - ticket.ttr * 1000)) : "",
+      overdue: ticket && ticket.ttr !== null ? this.t.overdueBy(Math.max(0, now - ticket.ttr * 1000)) : "",
     };
   }
 
@@ -421,7 +436,10 @@ export class TribunalFlow {
   private maybePostVerdict(run: Running, nowMs: number): void {
     const loser = run.game.outcome();
     if (loser === null || run.verdictPosted || run.verdictInFlight || nowMs < run.verdictRetryAtMs) return;
-    const present = this.o.net.presentUserIds(nowMs);
+    // Without game frames (a server older than this client) the game ran alone here: its
+    // outcome is not the match's. Another player's client may still referee.
+    if (this.o.net.gameRejected) return;
+    const present = this.o.net.presentUserIds();
     if (currentReferee(run.players, present) !== this.o.selfId) return;
     const absent = run.players.filter((p) => !present.includes(p));
     run.verdictInFlight = true;
@@ -448,5 +466,6 @@ export class TribunalFlow {
 
   private syncPolling(): void {
     this.o.tribunal.setInside(this.inRoom || this.phase === "lobby" || this.phase === "countdown" || this.phase === "playing" || this.phase === "verdict");
+    this.o.tribunal.setLobby(this.phase === "lobby");
   }
 }

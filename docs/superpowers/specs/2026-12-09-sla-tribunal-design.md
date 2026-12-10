@@ -103,7 +103,10 @@ notification are possible through the tribunal endpoint.
 Central interface, logged-in, `Access::check()`, same guards as `world.php`.
 - `join` (POST): the user consents; GLPI stores them in a Valkey lobby with a short TTL
   (refreshed by the client while in the room).
-- `state` (GET, polled ~1 s while in the room): lobby members, or the match.
+- `state` (GET, polled ~1 s while in the room, every 15 s elsewhere for the caps, not
+  while the tab is hidden outside the room): lobby members, or the match, and GLPI's
+  clock (`now_ms`), against which the browser compares the match's times. Only the tab
+  showing the lobby sends `lobby=1`, the only `state` that may start a match.
 - When ≥ 2 consenting users share a group, GLPI creates a match: id, players, common
   group, game (random among four), seed, referee (lowest user id), start time, and the
   ticket summary (id, title, overdue duration, url). Stored in Valkey with a TTL of a

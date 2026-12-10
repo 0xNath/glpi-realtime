@@ -193,4 +193,6 @@ item type).
   get a bell notification, "Sentenced by the SLA Tribunal". Nothing is visible to
   requesters, and nobody can assign a ticket to someone else (see
   [security](security.md#sla-tribunal-3d-hub)). The Tribunal needs Valkey: without it,
-  the room says it is closed.
+  the room says it is closed. It also needs a WebSocket server of the same version as
+  the plugin: with an older one, the hub works but the room says the Tribunal needs a
+  newer server.

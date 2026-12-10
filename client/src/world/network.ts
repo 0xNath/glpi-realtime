@@ -36,7 +36,10 @@ export interface WorldNetOptions {
   clearTimer?: (handle: unknown) => void;
 }
 
-/** The server drops a connection's `world_game` frames closer than 100 ms; stay safely above. */
+/**
+ * The server lets a connection's `world_game` frames through a token bucket (burst 3, one
+ * token per 100 ms) and drops the excess; one frame per 105 ms always stays under it.
+ */
 export const GAME_SEND_INTERVAL_MS = 105;
 /** A peer counts as present for the Tribunal while its `world_peer` is this fresh. */
 export const PRESENT_WINDOW_MS = 5_000;
@@ -47,6 +50,15 @@ export interface WorldGameEvent {
   k: WorldGameKind;
   a: number[];
 }
+
+interface GameFrame {
+  m: string;
+  k: WorldGameKind;
+  a: number[];
+}
+
+/** Game frames remembered for an error reply; older ones are forgotten (the server answers at once). */
+const GAME_IN_FLIGHT_MAX = 64;
 
 const SAFE_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
@@ -79,7 +91,14 @@ export class WorldNetwork {
   private readonly onGame: ((ev: WorldGameEvent) => void) | undefined;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
-  private readonly gameQueue: Array<{ m: string; k: WorldGameKind; a: number[] }> = [];
+  private readonly gameQueue: GameFrame[] = [];
+  /** `world_game` frames sent, by request id, until the server could answer with an error. */
+  private readonly gameInFlight = new Map<number, GameFrame>();
+  /** The server refused `world_game` (older than this client): no game frame until a new connection. */
+  private gameRefused = false;
+  /** A game frame was refused as "not subscribed" (stale window): hold the queue until `subscribed`. */
+  private gameHeld = false;
+  private gameRequeued = 0;
   private gameTimer: unknown = null;
   private lastGameMs = -Infinity;
   private readonly lastSeenMs = new Map<number, number>();
@@ -114,8 +133,16 @@ export class WorldNetwork {
     this.clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
   }
 
-  /** User ids seen in `world_peer` within the last 5 s, plus self. */
-  presentUserIds(nowMs: number): number[] {
+  /**
+   * True once the server refused a `world_game` frame as unknown (a server older than this
+   * client): mini-games cannot be played on this connection. Moves are unaffected.
+   */
+  get gameRejected(): boolean {
+    return this.gameRefused;
+  }
+
+  /** User ids seen in `world_peer` within the last 5 s (this network's clock), plus self. */
+  presentUserIds(nowMs: number = this.now()): number[] {
     const out = [this.selfUserId];
     for (const [id, t] of this.lastSeenMs) {
       if (id !== this.selfUserId && nowMs - t <= PRESENT_WINDOW_MS) out.push(id);
@@ -129,9 +156,9 @@ export class WorldNetwork {
     return typeof rs !== "number" || rs === 1;
   }
 
-  /** Queues a mini-game event; frames leave at most one per 105 ms so none is dropped. False only when not live. */
+  /** Queues a mini-game event; frames leave at most one per 105 ms so none is dropped. False when not live or refused. */
   sendGame(m: string, k: WorldGameKind, a: number[]): boolean {
-    if (!this.isLive) return false;
+    if (!this.isLive || this.gameRefused) return false;
     this.gameQueue.push({ m, k, a });
     this.flushGame();
     return true;
@@ -140,15 +167,18 @@ export class WorldNetwork {
   private flushGame(): void {
     this.gameTimer = null;
     if (this.gameQueue.length === 0) return;
-    if (!this.isLive) return; // keep the queue; "subscribed" flushes it after a reconnect
+    if (!this.isLive || this.gameHeld || this.gameRefused) return; // keep the queue; "subscribed" flushes it
     const wait = this.lastGameMs + GAME_SEND_INTERVAL_MS - this.now();
     if (wait > 0) {
       if (this.gameTimer === null) this.gameTimer = this.setTimer(() => this.flushGame(), wait);
       return;
     }
     const ev = this.gameQueue.shift()!;
+    const id = this.nextId++;
+    this.gameInFlight.set(id, ev);
+    if (this.gameInFlight.size > GAME_IN_FLIGHT_MAX) this.gameInFlight.delete(this.gameInFlight.keys().next().value as number);
     try {
-      this.ws!.send(JSON.stringify({ v: VERSION, id: this.nextId++, t: "world_game", m: ev.m, k: ev.k, a: ev.a }));
+      this.ws!.send(JSON.stringify({ v: VERSION, id, t: "world_game", m: ev.m, k: ev.k, a: ev.a }));
     } catch {
       /* socket gone: onclose resets */
     }
@@ -314,6 +344,10 @@ export class WorldNetwork {
     switch (msg.t) {
       case "hello": {
         this.selfConn = msg.conn;
+        // A new connection: the server may have been upgraded meanwhile.
+        this.gameRefused = false;
+        this.gameHeld = false;
+        this.gameInFlight.clear();
         this.subReqId = this.nextId++;
         try {
           this.ws?.send(JSON.stringify({ v: VERSION, id: this.subReqId, t: "sub", room: WORLD_ROOM }));
@@ -326,6 +360,7 @@ export class WorldNetwork {
         if (msg.room === WORLD_ROOM) {
           this.subscribed = true;
           this.moveRejected = false;
+          this.gameHeld = false;
           this.setStatus("live");
           this.flushGame();
         }
@@ -345,6 +380,22 @@ export class WorldNetwork {
         if (msg.id !== undefined && msg.id === this.subReqId) {
           this.subscribed = false;
           this.setStatus("solo");
+          return;
+        }
+        const game = msg.id !== undefined ? this.gameInFlight.get(msg.id) : undefined;
+        if (game) {
+          // A game frame's error never stops moves (avatar, keepalives, presence).
+          this.gameInFlight.delete(msg.id!);
+          if (msg.code === "forbidden") {
+            // "not subscribed" (stale window): resend it after the next `subscribed`.
+            if (!this.gameHeld) this.gameRequeued = 0;
+            this.gameQueue.splice(this.gameRequeued++, 0, game); // in the order they were sent
+            this.gameHeld = true;
+          } else if (msg.code === "bad_request" || msg.code === "unsupported_version") {
+            // A server older than `world_game` (or a frame it finds invalid): no more games.
+            this.gameRefused = true;
+            this.gameQueue.length = 0;
+          }
           return;
         }
         if (msg.code === "bad_request" || msg.code === "forbidden" || msg.code === "unsupported_version") {

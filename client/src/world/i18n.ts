@@ -12,7 +12,10 @@ export interface HudParams {
 
 export interface TribunalLabels {
   consentTitle: string;
+  /** With `tribunal_assign` on: the loser is assigned the ticket. */
   consentText: string;
+  /** With `tribunal_assign` off: the loser is only shown the ticket. */
+  consentTextOpenOnly: string;
   consentButton: string;
   consentDecline: string;
   joinFailed: string;
@@ -39,6 +42,8 @@ export interface TribunalLabels {
   closeVerdict: string;
   done: string;
   closed: string;
+  /** The WebSocket server refused `world_game` (older than the plugin). */
+  needsNewerServer: string;
 }
 
 /** "3 d 4 h", "2 h 5 min", "12 min" with the language's day unit. */
@@ -119,6 +124,7 @@ const FR: WorldLabels = {
   tribunal: {
     consentTitle: "Tribunal SLA",
     consentText: "Un mini-jeu entre collègues d'un même groupe. Le perdant hérite du ticket le plus en retard du groupe.",
+    consentTextOpenOnly: "Un mini-jeu entre collègues d'un même groupe. Le perdant se voit présenter le ticket le plus en retard du groupe.",
     consentButton: "Je joue, j'accepte le verdict",
     consentDecline: "Pas aujourd'hui",
     joinFailed: "Le greffe n'a pas pu enregistrer votre consentement. Réessayez.",
@@ -162,6 +168,7 @@ const FR: WorldLabels = {
     closeVerdict: "Fermer (Échap)",
     done: "Retour au Tribunal. E au pupitre pour rejouer.",
     closed: "Le Tribunal est fermé : les archives du greffe sont indisponibles.",
+    needsNewerServer: "Le Tribunal a besoin d'un serveur temps réel plus récent.",
   },
 };
 
@@ -208,6 +215,7 @@ const EN: WorldLabels = {
   tribunal: {
     consentTitle: "SLA Tribunal",
     consentText: "A mini-game among colleagues of one group. The loser inherits the group's most overdue ticket.",
+    consentTextOpenOnly: "A mini-game among colleagues of one group. The loser is shown the group's most overdue ticket.",
     consentButton: "I play, I accept the verdict",
     consentDecline: "Not today",
     joinFailed: "The clerk could not record your consent. Try again.",
@@ -251,6 +259,7 @@ const EN: WorldLabels = {
     closeVerdict: "Close (Esc)",
     done: "Back at the Tribunal. E at the lectern to play again.",
     closed: "The Tribunal is closed: the clerk's records are unavailable.",
+    needsNewerServer: "The Tribunal needs a newer server.",
   },
 };
 

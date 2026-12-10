@@ -45,7 +45,7 @@ Every message carries `"v": 1`. A client may add an integer `"id"`, echoed in th
 | `watch` | `rooms` (list of items, replaces the previous set) | `watching{rooms}`: those with a `read` grant (max `limits.max_watched_rooms`) |
 | `compose` | `room`, `kind` (`followup`, `task`, `solution`, `validation`, `document`) or `null` | none; presence lists change |
 | `world_move` | `x`, `y`, `z`, `yaw`, `emote?` (`wave`, `coffee`, `alert`, `celebrate`) | none; broadcasts `world_peer` to other `"World:0"` subscribers (min 50 ms throttle) |
-| `world_game` | `m` (match id, 1 to 16 lowercase hex), `k` (`ready`, `tag`, `seat`, `answer`, `spin`, `verdict`), `a` (at most 4 integers in `[-1000000, 1000000]`) | none; broadcasts `world_game_peer` to other `"World:0"` subscribers (min 100 ms throttle), or `error` `forbidden` (`not subscribed`) / `bad_request` (`invalid game event`) |
+| `world_game` | `m` (match id, 1 to 16 lowercase hex), `k` (`ready`, `tag`, `seat`, `answer`, `spin`, `verdict`), `a` (at most 4 integers in `[-1000000, 1000000]`) | none; broadcasts `world_game_peer` to other `"World:0"` subscribers (token bucket: burst 3, one per 100 ms), or `error` `forbidden` (`not subscribed`) / `bad_request` (`invalid game event`) |
 
 A `sub` succeeds only if GLPI wrote a grant `rt:g:{hash}:{room}` with `read=1` for this
 session (the plugin does it when the item is displayed, or through `ajax/grant.php`).
@@ -400,13 +400,22 @@ profile switch.
   `spin`, `verdict`) and at most 4 integers `a`, each in `[-1000000, 1000000]`. The
   server only checks these bounds and relays them as `world_game_peer` (with the
   sender's `conn` and `user`, anonymized like `world_peer`) to every other `"World:0"`
-  subscriber, at most one event per 100 ms per connection (faster events are dropped
-  silently), without writing anything to Valkey. Game rules, and what the numbers
+  subscriber, through a token bucket per connection (a burst of 3 events, then one
+  more every 100 ms, so 10 Hz sustained; events beyond it are dropped silently),
+  without writing anything to Valkey. Game rules, and what the numbers
   mean, are the browsers' business; the server never interprets them. A sender not
   subscribed to `"World:0"` gets `forbidden` (`not subscribed`), an event outside the
   bounds `bad_request` (`invalid game event`).
 - Clients degrade cleanly to solo exploration when the WebSocket is unavailable or an
   older server rejects `"World:0"` / `world_move`.
+- The SLA Tribunal needs a server of the same version as the plugin: a server older
+  than `world_game` (1.2.0 and before) answers it with `bad_request` (unknown message).
+  The client remembers the ids of its `world_game` frames: an error on one of them
+  never stops `world_move` (the avatar, its keepalives and the presence the referee
+  relies on keep going). `bad_request` / `unsupported_version` turns mini-games off for
+  the connection (the hub says "The Tribunal needs a newer server" and that client posts
+  no verdict); `forbidden` (`not subscribed`, e.g. during a regrant) keeps the event
+  queued until the next `subscribed`.
 
 ## Closing
 

@@ -613,7 +613,9 @@ final class Tribunal
 
     /**
      * What the user's hub shows: the lobby, the countdown, the user's match with its verdict,
-     * and the capped users. The ticket's name is null when the user cannot read it.
+     * the capped users, and GLPI's clock (`now_ms`, unix ms: the browser compares the
+     * match's times with it, not with its own clock). The ticket's name and time to resolve
+     * are null when the user cannot read it.
      *
      * @return array{
      *     available: true,
@@ -624,6 +626,7 @@ final class Tribunal
      *     verdict: array{loser: int}|null,
      *     accepted: bool,
      *     caps: list<int>,
+     *     now_ms: int,
      * }
      */
     public static function state(int $uid, int $now): array
@@ -646,6 +649,7 @@ final class Tribunal
             $match = $record['match'];
             if ($match['ticket'] !== null && !self::newTicket()->can($match['ticket']['id'], READ)) {
                 $match['ticket']['name'] = null;
+                $match['ticket']['ttr'] = null;
             }
         } else {
             $record = null;
@@ -659,6 +663,7 @@ final class Tribunal
             'verdict'        => $record !== null && $record['loser'] !== null ? ['loser' => $record['loser']] : null,
             'accepted'       => $record !== null && $record['accepted'],
             'caps'           => self::caps($now),
+            'now_ms'         => (int) floor(microtime(true) * 1000),
         ];
     }
 

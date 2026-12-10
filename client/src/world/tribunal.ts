@@ -1,6 +1,7 @@
 import { glpiHeaders } from "../http.ts";
 
-export type TribunalGame = "potato" | "chairs" | "phone" | "roulette";
+export const TRIBUNAL_GAMES = ["potato", "chairs", "phone", "roulette"] as const;
+export type TribunalGame = (typeof TRIBUNAL_GAMES)[number];
 
 export interface TribunalPlayer {
   id: number;
@@ -11,8 +12,8 @@ export interface TribunalTicket {
   id: number;
   /** Null when the viewer may not read the ticket (classified). */
   name: string | null;
-  /** Time to resolve, unix seconds. */
-  ttr: number;
+  /** Time to resolve, unix seconds; null when the viewer may not read the ticket. */
+  ttr: number | null;
   url: string;
 }
 
@@ -37,6 +38,8 @@ export interface TribunalState {
   verdict?: { loser: number } | null;
   accepted?: boolean;
   caps?: number[];
+  /** GLPI's clock when it answered, unix ms (compare server times against it, not the browser's). */
+  now_ms?: number;
 }
 
 export interface AcceptReply {
@@ -46,7 +49,8 @@ export interface AcceptReply {
 }
 
 export const POLL_IN_ROOM_MS = 1_000;
-export const POLL_ELSEWHERE_MS = 3_000;
+/** Outside the room only the dunce caps are needed; a hidden tab outside it does not poll. */
+export const POLL_ELSEWHERE_MS = 15_000;
 
 export interface TribunalOptions {
   rootDoc: string;
@@ -55,6 +59,8 @@ export interface TribunalOptions {
   onState: (s: TribunalState) => void;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /** Whether the page is hidden (default: `document.hidden`). */
+  isHidden?: () => boolean;
 }
 
 const isInt = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v);
@@ -69,9 +75,10 @@ function validState(b: unknown): b is TribunalState {
   if (s.lobby !== undefined && !(Array.isArray(s.lobby) && s.lobby.every(isPlayer))) return false;
   if (s.caps !== undefined && !(Array.isArray(s.caps) && s.caps.every(isInt))) return false;
   if (s.starts_in_ms != null && !isInt(s.starts_in_ms)) return false;
+  if (s.now_ms !== undefined && !isInt(s.now_ms)) return false;
   const m = s.match as Record<string, unknown> | null | undefined;
   if (m != null) {
-    if (typeof m !== "object" || typeof m.id !== "string" || typeof m.game !== "string") return false;
+    if (typeof m !== "object" || typeof m.id !== "string" || !(TRIBUNAL_GAMES as readonly unknown[]).includes(m.game)) return false;
     if (!isInt(m.seed) || !isInt(m.referee) || !isInt(m.starts_at)) return false;
     if (!Array.isArray(m.players) || !m.players.every(isPlayer)) return false;
     if (!m.group || !isInt((m.group as { id: unknown }).id)) return false;
@@ -88,11 +95,16 @@ export class TribunalClient {
   private readonly onState: (s: TribunalState) => void;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
+  private readonly now: () => number;
+  private readonly isHidden: () => boolean;
   private last: TribunalState = { available: false };
   private timer: unknown = null;
   private running = false;
   private gen = 0;
   private inside = false;
+  private lobby = false;
+  /** GLPI's clock minus the browser's, ms. */
+  private offsetMs = 0;
 
   constructor(opts: TribunalOptions) {
     this.url = `${opts.rootDoc.replace(/\/+$/, "")}/plugins/realtime/ajax/tribunal.php`;
@@ -100,9 +112,19 @@ export class TribunalClient {
     this.onState = opts.onState;
     this.setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+    this.now = opts.now ?? (() => Date.now());
+    this.isHidden = opts.isHidden ?? (() => typeof document !== "undefined" && document.hidden === true);
   }
 
-  /** Starts polling: every second while inside the room, every 3 s elsewhere (for the caps). */
+  /** GLPI's clock (unix ms), from the last state's `now_ms` and the request's round trip. */
+  serverNow(): number {
+    return this.now() + this.offsetMs;
+  }
+
+  /**
+   * Starts polling: every second while inside the room (or in a match), every 15 s
+   * elsewhere (for the caps), not at all while the page is hidden outside the room.
+   */
   start(): void {
     if (this.running) return;
     this.running = true;
@@ -117,13 +139,26 @@ export class TribunalClient {
     this.timer = null;
   }
 
+  /** Entering the room polls at once (the slow timer could be 15 s away). */
   setInside(inside: boolean): void {
+    const entering = inside && !this.inside;
     this.inside = inside;
+    if (entering && this.running) {
+      if (this.timer !== null) this.clearTimer(this.timer);
+      this.timer = null;
+      this.gen++;
+      void this.tick(this.gen);
+    }
+  }
+
+  /** In the lobby, the state request lets GLPI start a match (`lobby=1`); never otherwise. */
+  setLobby(lobby: boolean): void {
+    this.lobby = lobby;
   }
 
   private async tick(gen: number): Promise<void> {
     this.timer = null;
-    await this.poll();
+    if (this.inside || !this.isHidden()) await this.poll();
     if (this.running && gen === this.gen) {
       this.timer = this.setTimer(() => void this.tick(gen), this.inside ? POLL_IN_ROOM_MS : POLL_ELSEWHERE_MS);
     }
@@ -133,10 +168,13 @@ export class TribunalClient {
   async poll(): Promise<TribunalState> {
     const gen = this.gen;
     try {
-      const r = await this.fetchFn(`${this.url}?action=state`, { credentials: "same-origin", headers: glpiHeaders() });
+      const sentAt = this.now();
+      const r = await this.fetchFn(`${this.url}?action=state${this.lobby ? "&lobby=1" : ""}`, { credentials: "same-origin", headers: glpiHeaders() });
       if (!r.ok) return this.last;
       const body = (await r.json()) as TribunalState | null;
       if (gen !== this.gen || !validState(body)) return this.last;
+      // GLPI answered somewhere in the round trip: assume its middle.
+      if (body.available && body.now_ms !== undefined) this.offsetMs = body.now_ms - (sentAt + this.now()) / 2;
       this.last = body;
       this.onState(body);
     } catch {

@@ -23,7 +23,10 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 - **Protocol**: new client message `world_game` (match id, an event kind from a closed
   list, at most 4 bounded integers), relayed to the other `"World:0"` subscribers as
   `world_game_peer`. Like `world_move`, it is ephemeral, rate-limited and carries the
-  anonymised identity. Older clients ignore it. See docs/protocol.md.
+  anonymised identity (a token bucket per connection: a burst of 3, then 10 Hz). Older
+  clients ignore it. **The Tribunal needs a server of the same version**: with an
+  older server the hub still works (moves, presence) and the Tribunal says it needs a
+  newer server. See docs/protocol.md.
 - New endpoint `ajax/tribunal.php` (lobby, match, verdict, accept). Its state lives in
   Valkey under `trib:*` keys with short TTLs, using only the commands the `rt-glpi`
   ACL already allows. Without Valkey, the Tribunal is closed.
