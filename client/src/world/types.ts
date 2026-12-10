@@ -1,6 +1,6 @@
 import type { Avatar, WorldEmote } from "../protocol.ts";
 
-export type WingId = "hub" | "datacenter" | "warroom" | "projects" | "break";
+export type WingId = "hub" | "datacenter" | "warroom" | "projects" | "break" | "tribunal";
 
 export interface WorldUser {
   id: number;

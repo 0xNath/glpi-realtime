@@ -16,7 +16,15 @@ require_once __DIR__ . '/glpi_hooks.php';
 
 final class Plugin
 {
+    /** @var list<string> active plugins' directories */
+    public static array $active = [];
+
     public static function registerClass(string $class, array $params = []): void {}
+
+    public static function isPluginActive(string $directory): bool
+    {
+        return in_array($directory, self::$active, true);
+    }
 }
 
 final class Session
@@ -87,6 +95,8 @@ final class Session
 final class Config
 {
     public static array $values = [];
+    /** Values of contexts other than the plugin's (`plugin:rtseed`...): context => values. */
+    public static array $contexts = [];
     /** GLPI not installed yet, or its database gone. */
     public static bool $fail = false;
 
@@ -94,6 +104,9 @@ final class Config
     {
         if (self::$fail) {
             throw new RuntimeException('no database');
+        }
+        if ($context !== 'plugin:realtime') {
+            return self::$contexts[$context] ?? [];
         }
         return self::$values;
     }
@@ -239,6 +252,12 @@ abstract class CommonDBTM
     public function getID(): int
     {
         return (int) ($this->fields['id'] ?? 0);
+    }
+
+    /** GLPI's CommonGLPI::getType(). */
+    public static function getType(): string
+    {
+        return static::class;
     }
 
     public static function getIndexName(): string
@@ -413,6 +432,33 @@ abstract class CommonITILActor extends CommonDBTM
     public const REQUESTER = 1;
     public const ASSIGN    = 2;
     public const OBSERVER  = 3;
+
+    /** @var list<array{0: string, 1: array<string, mixed>}> links added through add(): class, input */
+    public static array $added = [];
+
+    /** @param array<string, mixed> $input */
+    public function add(array $input, array $options = [], bool $history = true): int|false
+    {
+        self::$added[] = [static::class, $input];
+        return count(self::$added);
+    }
+
+    /**
+     * Links added through add() matching every criterion.
+     *
+     * @param array<string, mixed> $crit
+     * @return array<int, array<string, mixed>>
+     */
+    public function find(array $crit = [], array|string $order = [], ?int $limit = null): array
+    {
+        $out = [];
+        foreach (self::$added as $i => [$class, $input]) {
+            if ($class === static::class && array_intersect_key($input, $crit) == $crit) {
+                $out[$i + 1] = $input;
+            }
+        }
+        return $out;
+    }
 }
 
 final class Ticket_User extends CommonITILActor {}

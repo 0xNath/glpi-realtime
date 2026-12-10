@@ -10,6 +10,7 @@ use Change;
 use CommonITILObject;
 use Computer;
 use Glpi\Console\AbstractCommand;
+use Group;
 use ITILFollowup;
 use Problem;
 use Project;
@@ -27,6 +28,11 @@ use User;
  * optionally, a followup by nobody (as the mail collector adds one); or a computer,
  * project or project task. Prints "id=<id>". With --purge, purges items of a test instead
  * (a project task with its project): nothing piles up in the bells run after run.
+ *
+ * SLA Tribunal (tribunal.spec.ts): --group-assign assigns a group to the ticket, --overdue
+ * makes its time to resolve past, earlier than that of any ticket made before (so the
+ * tribunal picks the newest test's ticket, whatever an earlier failed run left behind).
+ * --assignees Ticket:<id> prints "assign=<login>,..." (the users assigned to the ticket).
  */
 final class ItemCommand extends AbstractCommand
 {
@@ -45,6 +51,9 @@ final class ItemCommand extends AbstractCommand
         $this->addOption('assign', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'login of a user to assign');
         $this->addOption('observer', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'login of an observer');
         $this->addOption('followup', null, InputOption::VALUE_REQUIRED, 'a public followup to add');
+        $this->addOption('group-assign', null, InputOption::VALUE_REQUIRED, 'name of a group to assign');
+        $this->addOption('overdue', null, InputOption::VALUE_NONE, 'time to resolve in the past (tickets)');
+        $this->addOption('assignees', null, InputOption::VALUE_REQUIRED, 'Ticket:<id>: prints its assigned users');
         $this->addOption('purge', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, '<type>:<id> of an item to purge');
     }
 
@@ -83,8 +92,31 @@ final class ItemCommand extends AbstractCommand
         return (int) $user->getID();
     }
 
+    private function assignees(string $spec, OutputInterface $output): int
+    {
+        [$type, $id] = explode(':', $spec, 2) + [1 => '0'];
+        $ticket = new Ticket();
+        if ($type !== 'Ticket' || !$ticket->getFromDB((int) $id)) {
+            throw new \InvalidArgumentException("--assignees $spec: an existing Ticket:<id> expected");
+        }
+        $logins = [];
+        foreach ($ticket->getUsers(\CommonITILActor::ASSIGN) as $actor) {
+            $user = new User();
+            if ($user->getFromDB((int) $actor['users_id'])) {
+                $logins[] = (string) $user->fields['name'];
+            }
+        }
+        sort($logins);
+        $output->writeln('assign=' . implode(',', $logins));
+        return 0;
+    }
+
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
+        $assignees = (string) $input->getOption('assignees');
+        if ($assignees !== '') {
+            return $this->assignees($assignees, $output);
+        }
         $purge = (array) $input->getOption('purge');
         if ($purge !== []) {
             return $this->purge($purge, $output);
@@ -104,6 +136,14 @@ final class ItemCommand extends AbstractCommand
                     $fields["_users_id_$role"] = array_map($this->userId(...), $logins);
                 }
             }
+            $groupName = (string) $input->getOption('group-assign');
+            if ($groupName !== '') {
+                $group = new Group();
+                if (!$group->getFromDBByCrit(['name' => $groupName])) {
+                    throw new \InvalidArgumentException("No group $groupName (run plugins:rtseed:seed first)");
+                }
+                $fields['_groups_id_assign'] = [(int) $group->getID()];
+            }
         } elseif ($class === Project::class) {
             $fields['content'] = 'Project of the end-to-end tests.';
         } elseif ($class === ProjectTask::class) {
@@ -115,6 +155,14 @@ final class ItemCommand extends AbstractCommand
         $id = (int) (new $class())->add($fields);
         if ($id <= 0) {
             throw new \RuntimeException("Cannot create the $type: " . json_encode($_SESSION['MESSAGE_AFTER_REDIRECT'] ?? []));
+        }
+        if ($input->getOption('overdue')) {
+            // As SeedCommand's sla_ticket: GLPI ignores a time to resolve given at creation
+            // without an SLA. Ten years ago, minus the time since 2026: each run's ticket is
+            // more overdue than every earlier one.
+            global $DB;
+            $ttr = strtotime('2016-01-01 00:00:00') - (time() - strtotime('2026-01-01 00:00:00'));
+            $DB->update($class::getTable(), ['time_to_resolve' => date('Y-m-d H:i:s', $ttr)], ['id' => $id]);
         }
         $followup = (string) $input->getOption('followup');
         if ($followup !== '') {

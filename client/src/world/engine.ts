@@ -10,10 +10,22 @@ export interface CameraState {
   pitch: number;
 }
 
+/** SLA Tribunal effects: dunce caps, lights down, the verdict's spotlight. */
+export interface RenderFx {
+  /** User ids wearing the dunce cap. */
+  caps: ReadonlySet<number>;
+  /** 0 (normal) → 1 (lights down). */
+  dim: number;
+  spotlight: { x: number; z: number } | null;
+}
+
+const NO_FX: RenderFx = { caps: new Set(), dim: 0, spotlight: null };
+const SPOT_COLOR: readonly [number, number, number] = [1.0, 0.92, 0.7];
+
 export interface WorldRenderer {
   readonly mode: "webgl2" | "canvas2d";
   resize(width: number, height: number): void;
-  render(camera: CameraState, timeSec: number, peers: readonly PeerRenderState[], highlighted: Interactable | null): void;
+  render(camera: CameraState, timeSec: number, peers: readonly PeerRenderState[], highlighted: Interactable | null, fx?: RenderFx): void;
   dispose(): void;
 }
 
@@ -42,7 +54,10 @@ void main() {
 }
 `;
 
-const FRAG_SRC = `#version 300 es
+/** Single source of truth for the shader light arrays/loop and the uniform uploads. */
+export const MAX_LIGHTS = 12;
+
+export const FRAG_SRC = `#version 300 es
 precision highp float;
 
 in vec3 vWorldPos;
@@ -58,11 +73,12 @@ uniform sampler2D uTex;
 uniform float uTime;
 uniform int uPulse;
 uniform float uHighlight;
+uniform float uAmbient;
 
 uniform int uLightCount;
-uniform vec3 uLightPos[6];
-uniform vec3 uLightColor[6];
-uniform vec2 uLightParams[6]; // x = intensity, y = radius
+uniform vec3 uLightPos[${MAX_LIGHTS}];
+uniform vec3 uLightColor[${MAX_LIGHTS}];
+uniform vec2 uLightParams[${MAX_LIGHTS}]; // x = intensity, y = radius
 
 out vec4 fragColor;
 
@@ -75,9 +91,9 @@ void main() {
 
   // Subtle hemisphere ambient so architecture always reads clearly
   float hemi = N.y * 0.5 + 0.5;
-  vec3 lit = base * mix(vec3(0.24, 0.28, 0.38), vec3(0.42, 0.48, 0.62), hemi);
+  vec3 lit = base * mix(vec3(0.24, 0.28, 0.38), vec3(0.42, 0.48, 0.62), hemi) * uAmbient;
 
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < ${MAX_LIGHTS}; i++) {
     if (i >= uLightCount) break;
     vec3 L = uLightPos[i] - vWorldPos;
     float d = length(L);
@@ -340,6 +356,13 @@ class WebGL2WorldRenderer implements WorldRenderer {
   private readonly uTime: WebGLUniformLocation;
   private readonly uPulse: WebGLUniformLocation;
   private readonly uHighlight: WebGLUniformLocation;
+  private readonly uAmbient: WebGLUniformLocation;
+  private readonly uLightCount: WebGLUniformLocation | null;
+  private readonly uLightPos: WebGLUniformLocation | null;
+  private readonly uLightColor: WebGLUniformLocation | null;
+  private readonly uLightParams: WebGLUniformLocation | null;
+  private readonly lights: PointLight[];
+  private fxKey = "";
 
   constructor(gl: WebGL2RenderingContext, scene: WorldScene) {
     this.gl = gl;
@@ -373,6 +396,11 @@ class WebGL2WorldRenderer implements WorldRenderer {
     this.uTime = gl.getUniformLocation(prog, "uTime")!;
     this.uPulse = gl.getUniformLocation(prog, "uPulse")!;
     this.uHighlight = gl.getUniformLocation(prog, "uHighlight")!;
+    this.uAmbient = gl.getUniformLocation(prog, "uAmbient")!;
+    this.uLightCount = gl.getUniformLocation(prog, "uLightCount");
+    this.uLightPos = gl.getUniformLocation(prog, "uLightPos");
+    this.uLightColor = gl.getUniformLocation(prog, "uLightColor");
+    this.uLightParams = gl.getUniformLocation(prog, "uLightParams");
 
     const vao = gl.createVertexArray();
     const vbo = gl.createBuffer();
@@ -391,26 +419,10 @@ class WebGL2WorldRenderer implements WorldRenderer {
     gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stride, 6 * 4);
     gl.bindVertexArray(null);
 
-    // Upload static lights once
+    // Upload the scene's lights (again only when the Tribunal's effects change)
     gl.useProgram(prog);
-    const lights: PointLight[] = scene.lights.slice(0, 6);
-    gl.uniform1i(gl.getUniformLocation(prog, "uLightCount"), lights.length);
-    const posArr = new Float32Array(18);
-    const colArr = new Float32Array(18);
-    const parArr = new Float32Array(12);
-    lights.forEach((l, i) => {
-      posArr[i * 3] = l.x;
-      posArr[i * 3 + 1] = l.y;
-      posArr[i * 3 + 2] = l.z;
-      colArr[i * 3] = l.color[0];
-      colArr[i * 3 + 1] = l.color[1];
-      colArr[i * 3 + 2] = l.color[2];
-      parArr[i * 2] = l.intensity;
-      parArr[i * 2 + 1] = l.radius;
-    });
-    gl.uniform3fv(gl.getUniformLocation(prog, "uLightPos"), posArr);
-    gl.uniform3fv(gl.getUniformLocation(prog, "uLightColor"), colArr);
-    gl.uniform2fv(gl.getUniformLocation(prog, "uLightParams"), parArr);
+    this.lights = scene.lights.slice(0, MAX_LIGHTS);
+    this.uploadLights(NO_FX);
     gl.uniform1i(this.uTex, 0);
 
     // Upload all procedural Canvas2D textures
@@ -424,6 +436,37 @@ class WebGL2WorldRenderer implements WorldRenderer {
     gl.enable(gl.CULL_FACE);
     gl.cullFace(gl.BACK);
     gl.clearColor(0.035, 0.055, 0.115, 1);
+  }
+
+  /** Scene lights dimmed by `fx.dim`, plus the spotlight in the first free slot. */
+  private uploadLights(fx: RenderFx): void {
+    const gl = this.gl;
+    const key = `${fx.dim.toFixed(2)}|${fx.spotlight ? `${fx.spotlight.x.toFixed(2)},${fx.spotlight.z.toFixed(2)}` : ""}`;
+    if (key === this.fxKey) return;
+    this.fxKey = key;
+    const scale = 1 - 0.85 * fx.dim;
+    const lights: PointLight[] = this.lights.map((l) => ({ ...l, intensity: l.intensity * scale }));
+    if (fx.spotlight && lights.length < MAX_LIGHTS) {
+      lights.push({ x: fx.spotlight.x, y: 4.4, z: fx.spotlight.z, color: SPOT_COLOR, intensity: 3.2, radius: 6.5 });
+    }
+    const posArr = new Float32Array(MAX_LIGHTS * 3);
+    const colArr = new Float32Array(MAX_LIGHTS * 3);
+    const parArr = new Float32Array(MAX_LIGHTS * 2);
+    lights.forEach((l, i) => {
+      posArr[i * 3] = l.x;
+      posArr[i * 3 + 1] = l.y;
+      posArr[i * 3 + 2] = l.z;
+      colArr[i * 3] = l.color[0];
+      colArr[i * 3 + 1] = l.color[1];
+      colArr[i * 3 + 2] = l.color[2];
+      parArr[i * 2] = l.intensity;
+      parArr[i * 2 + 1] = l.radius;
+    });
+    gl.uniform1i(this.uLightCount, lights.length);
+    gl.uniform3fv(this.uLightPos, posArr);
+    gl.uniform3fv(this.uLightColor, colArr);
+    gl.uniform2fv(this.uLightParams, parArr);
+    gl.uniform1f(this.uAmbient, 1 - 0.7 * fx.dim);
   }
 
   private uploadTexture(canvas: HTMLCanvasElement, repeat: boolean): WebGLTexture {
@@ -513,7 +556,35 @@ class WebGL2WorldRenderer implements WorldRenderer {
     return tex;
   }
 
-  private drawPeers(peers: readonly PeerRenderState[], cam: CameraState, timeSec: number): void {
+  /** A dunce cap: three stacked, shrinking boxes standing in for a cone. */
+  private drawCap(peer: PeerRenderState, headTopY: number): void {
+    const tiers: [number, number][] = [
+      [0.34, 0.14],
+      [0.24, 0.16],
+      [0.13, 0.18],
+    ];
+    let y = headTopY;
+    tiers.forEach(([w, h], i) => {
+      this.drawBox(
+        {
+          id: `peer_cap_${i}_${peer.conn}`,
+          x: peer.x,
+          y: y + h / 2,
+          z: peer.z,
+          w,
+          h,
+          d: w,
+          rotY: peer.yaw,
+          color: i === 1 ? [0.92, 0.2, 0.28] : [0.98, 0.93, 0.72],
+          emissive: i === 1 ? [0.3, 0.05, 0.08] : [0.22, 0.2, 0.14],
+        },
+        null,
+      );
+      y += h;
+    });
+  }
+
+  private drawPeers(peers: readonly PeerRenderState[], cam: CameraState, timeSec: number, caps: ReadonlySet<number>): void {
     const gl = this.gl;
     const activeConns = new Set<string>();
     const nowMs = Date.now();
@@ -635,6 +706,7 @@ class WebGL2WorldRenderer implements WorldRenderer {
         },
         null,
       );
+      if (caps.has(peer.userId)) this.drawCap(peer, baseY + 1.72 + bob);
 
       // Camera-facing floating nameplate + emote billboard
       const emote = peer.emote && peer.emoteUntil > nowMs ? peer.emote : undefined;
@@ -667,10 +739,11 @@ class WebGL2WorldRenderer implements WorldRenderer {
     }
   }
 
-  render(camera: CameraState, timeSec: number, peers: readonly PeerRenderState[], highlighted: Interactable | null): void {
+  render(camera: CameraState, timeSec: number, peers: readonly PeerRenderState[], highlighted: Interactable | null, fx: RenderFx = NO_FX): void {
     const gl = this.gl;
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.program);
+    this.uploadLights(fx);
     gl.bindVertexArray(this.vao);
 
     const proj = mat4Perspective((66 * Math.PI) / 180, this.width / this.height, 0.12, 95);
@@ -689,7 +762,7 @@ class WebGL2WorldRenderer implements WorldRenderer {
 
     // 2. Multiplayer technician avatars
     if (peers.length > 0) {
-      this.drawPeers(peers, camera, timeSec);
+      this.drawPeers(peers, camera, timeSec, fx.caps);
     }
 
     // 3. Translucent hologram / flame overlays
@@ -742,7 +815,7 @@ class Fallback2DRenderer implements WorldRenderer {
     this.height = Math.max(1, Math.floor(height));
   }
 
-  render(camera: CameraState, _timeSec: number, peers: readonly PeerRenderState[], highlighted: Interactable | null): void {
+  render(camera: CameraState, _timeSec: number, peers: readonly PeerRenderState[], highlighted: Interactable | null, fx: RenderFx = NO_FX): void {
     const ctx = this.ctx;
     const w = this.width;
     const h = this.height;
@@ -780,11 +853,32 @@ class Fallback2DRenderer implements WorldRenderer {
       }
     }
 
-    // Peers
+    // Peers (a dunce cap is a small cream triangle beside the dot)
     for (const p of peers) {
       ctx.fillStyle = p.color;
       ctx.beginPath();
       ctx.arc(p.x * scale, p.z * scale, 7, 0, Math.PI * 2);
+      ctx.fill();
+      if (fx.caps.has(p.userId)) {
+        ctx.fillStyle = "#fdf1b8";
+        ctx.beginPath();
+        ctx.moveTo(p.x * scale + 9, p.z * scale - 14);
+        ctx.lineTo(p.x * scale + 14, p.z * scale - 4);
+        ctx.lineTo(p.x * scale + 4, p.z * scale - 4);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Lights down, then the spotlight on the loser
+    if (fx.dim > 0) {
+      ctx.fillStyle = `rgba(2, 6, 23, ${(0.6 * fx.dim).toFixed(3)})`;
+      ctx.fillRect(this.scene.bounds.minX * scale, this.scene.bounds.minZ * scale, (this.scene.bounds.maxX - this.scene.bounds.minX) * scale, (this.scene.bounds.maxZ - this.scene.bounds.minZ) * scale);
+    }
+    if (fx.spotlight) {
+      ctx.fillStyle = "rgba(255, 236, 179, 0.35)";
+      ctx.beginPath();
+      ctx.arc(fx.spotlight.x * scale, fx.spotlight.z * scale, 2 * scale, 0, Math.PI * 2);
       ctx.fill();
     }
 

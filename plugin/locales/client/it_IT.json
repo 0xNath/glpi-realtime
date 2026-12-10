@@ -160,7 +160,8 @@
       "task_updated": "Attività modificata",
       "task_deleted": "Attività eliminata",
       "planning_recall": "Promemoria pianificazione",
-      "validation_reminder": "Approvazione ancora in attesa"
+      "validation_reminder": "Approvazione ancora in attesa",
+      "sla_tribunal": "Condannato/a dal Tribunale dello SLA"
     },
     "mentionIn": {
       "description": "nella descrizione",

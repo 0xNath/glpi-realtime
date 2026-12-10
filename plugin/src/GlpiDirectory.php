@@ -220,6 +220,29 @@ final class GlpiDirectory implements Directory
         return $byGroup;
     }
 
+    /**
+     * Adds $uid as an assigned technician of $item through GLPI's own actor link (GLPI
+     * notifies and moves a new item to "assigned" by itself), then refreshes every cached
+     * inbox. The caller has checked `can(READ)`, `canAssignToMe()`, entity access, and that
+     * the user is not assigned yet.
+     */
+    public static function assignSelf(\CommonITILObject $item, int $uid): bool
+    {
+        $type = $item::getType();
+        $id = $item->getID();
+        if (!isset(self::LINKS[$type]) || $id <= 0 || $uid <= 0) {
+            return false;
+        }
+        [$userLink, , $fk] = self::LINKS[$type];
+        $link = new $userLink();
+        $ok = (bool) $link->add([$fk => $id, 'users_id' => $uid, 'type' => CommonITILActor::ASSIGN, 'use_notification' => 1]);
+        if ($ok) {
+            // Assigning removes the item from "New" for all technicians and updates the user's "Mine" queue.
+            InboxCache::invalidateAll();
+        }
+        return $ok;
+    }
+
     public function hasAssignee(string $itemtype, int $id): bool
     {
         global $DB;
@@ -241,7 +264,10 @@ final class GlpiDirectory implements Directory
         return $groups_id > 0 ? $this->members([$groups_id]) : [];
     }
 
-    /** @param list<int> $groups @return list<int> */
+    /**
+     * @param list<int> $groups
+     * @return list<int>
+     */
     private function members(array $groups): array
     {
         $groups = $this->withSubgroups(array_values(array_filter($groups, static fn(int $g) => $g > 0)));

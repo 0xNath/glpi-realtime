@@ -674,3 +674,243 @@ async fn world_works_under_example_valkey_acl() {
 
     srv.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn world_game_relays_to_other_world_subscribers_only() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+
+    let alice_tok = session(&vk, 10, "Alice").await;
+    let bob_tok = session(&vk, 11, "Bob").await;
+    let carol_tok = session(&vk, 12, "Carol").await;
+    grant(&vk, &alice_tok, "World:0", &[("read", "1")]).await;
+    grant(&vk, &bob_tok, "World:0", &[("read", "1")]).await;
+    grant(&vk, &carol_tok, "Ticket:1", &[("read", "1")]).await;
+
+    let mut alice = connect(addr, Some(ORIGIN), Some(&alice_tok)).await.unwrap();
+    let mut bob = connect(addr, Some(ORIGIN), Some(&bob_tok)).await.unwrap();
+    let mut carol = connect(addr, Some(ORIGIN), Some(&carol_tok)).await.unwrap();
+    let alice_conn = recv(&mut alice).await["conn"].as_str().unwrap().to_string();
+    let bob_conn = recv(&mut bob).await["conn"].as_str().unwrap().to_string();
+    recv(&mut carol).await;
+
+    for ws in [&mut alice, &mut bob] {
+        send(ws, json!({"v":1,"t":"sub","room":"World:0"})).await;
+        assert_eq!(recv(ws).await["t"], "subscribed");
+    }
+    send(&mut carol, json!({"v":1,"t":"sub","room":"Ticket:1"})).await;
+    assert_eq!(recv(&mut carol).await["t"], "subscribed");
+
+    // Alice -> Bob, exact frame.
+    send(
+        &mut alice,
+        json!({"v":1,"t":"world_game","m":"0a1b","k":"ready","a":[1,-2,3,4]}),
+    )
+    .await;
+    let msg = recv_matching(&mut bob, Duration::from_secs(3), |m| {
+        m["t"] == "world_game_peer"
+    })
+    .await
+    .expect("bob receives world_game_peer");
+    assert_eq!(
+        msg,
+        json!({
+            "v": 1,
+            "t": "world_game_peer",
+            "conn": alice_conn,
+            "user": {"id": 10, "name": "Alice"},
+            "m": "0a1b",
+            "k": "ready",
+            "a": [1, -2, 3, 4],
+        })
+    );
+
+    // Bob -> Alice.
+    send(
+        &mut bob,
+        json!({"v":1,"t":"world_game","m":"0a1b","k":"seat","a":[2]}),
+    )
+    .await;
+    let msg = recv_matching(&mut alice, Duration::from_secs(3), |m| {
+        m["t"] == "world_game_peer"
+    })
+    .await
+    .expect("alice receives world_game_peer");
+    assert_eq!(msg["conn"], bob_conn.as_str());
+    assert_eq!(msg["user"]["id"], 11);
+    assert_eq!(msg["k"], "seat");
+    assert_eq!(msg["a"], json!([2]));
+
+    // Throttle: a token bucket (burst 3, one token per 100 ms). After a rest, a burst of 3
+    // goes through, the 4th within the window is dropped silently; one more token 100 ms
+    // later lets the next frame through.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    for n in 1..=4 {
+        send(
+            &mut alice,
+            json!({"v":1,"t":"world_game","m":"ff","k":"answer","a":[n]}),
+        )
+        .await;
+    }
+    tokio::time::sleep(Duration::from_millis(130)).await;
+    send(
+        &mut alice,
+        json!({"v":1,"t":"world_game","m":"ff","k":"answer","a":[5]}),
+    )
+    .await;
+    let mut got = Vec::new();
+    while let Some(m) = recv_matching(&mut bob, Duration::from_millis(300), |m| {
+        m["t"] == "world_game_peer"
+    })
+    .await
+    {
+        got.push(m["a"][0].as_i64().unwrap());
+    }
+    assert_eq!(
+        got,
+        vec![1, 2, 3, 5],
+        "a burst of 3 passes, the 4th within the window is dropped, a refilled token passes"
+    );
+
+    // Invalid events are refused with bad_request.
+    for (i, bad) in [
+        json!({"m":"ABC","k":"tag","a":[]}),
+        json!({"m":"0123456789abcdef0","k":"tag","a":[]}),
+        json!({"m":"a","k":"dance","a":[]}),
+        json!({"m":"a","k":"tag","a":[1,2,3,4,5]}),
+        json!({"m":"a","k":"tag","a":[1_000_001]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 40 + i as u64;
+        let mut req = bad.clone();
+        req["v"] = json!(1);
+        req["id"] = json!(id);
+        req["t"] = json!("world_game");
+        send(&mut alice, req).await;
+        let err = recv_matching(&mut alice, Duration::from_secs(3), |m| m["id"] == id)
+            .await
+            .expect("bad_request reply");
+        assert_eq!(
+            (err["code"].as_str(), err["message"].as_str()),
+            (Some("bad_request"), Some("invalid game event")),
+            "{bad}: {err}"
+        );
+    }
+
+    // Carol (outside World:0) and the senders themselves never saw a game frame.
+    assert!(
+        recv_matching(&mut carol, Duration::from_millis(200), |m| m["t"]
+            == "world_game_peer")
+        .await
+        .is_none(),
+        "non-subscriber must not receive world_game_peer"
+    );
+    assert!(
+        recv_matching(&mut alice, Duration::from_millis(100), |m| m["t"]
+            == "world_game_peer")
+        .await
+        .is_none(),
+        "sender must not receive its own world_game_peer"
+    );
+
+    // Ephemeral: nothing stored in Valkey.
+    let game_keys: Vec<String> = vk
+        .client
+        .custom(fred::cmd!("KEYS"), vec!["*game*"])
+        .await
+        .unwrap();
+    assert!(
+        game_keys.is_empty(),
+        "world_game must not persist: {game_keys:?}"
+    );
+
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn world_game_rejected_when_not_subscribed() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+
+    let alice_tok = session(&vk, 10, "Alice").await;
+    grant(&vk, &alice_tok, "Ticket:1", &[("read", "1")]).await;
+    let mut alice = connect(addr, Some(ORIGIN), Some(&alice_tok)).await.unwrap();
+    recv(&mut alice).await;
+    send(&mut alice, json!({"v":1,"t":"sub","room":"Ticket:1"})).await;
+    assert_eq!(recv(&mut alice).await["t"], "subscribed");
+
+    send(
+        &mut alice,
+        json!({"v":1,"id":1,"t":"world_game","m":"a","k":"ready","a":[]}),
+    )
+    .await;
+    let err = recv_matching(&mut alice, Duration::from_secs(3), |m| m["id"] == 1)
+        .await
+        .expect("forbidden reply");
+    assert_eq!(err["code"], "forbidden");
+    assert_eq!(err["message"], "not subscribed");
+
+    srv.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn world_game_peer_respects_anon_view() {
+    let vk = valkey_or_skip!();
+    let (srv, addr) = start(config(&vk)).await;
+
+    let alice_tok = session(&vk, 10, "Alice Real").await;
+    let viewer_tok = session(&vk, 11, "Viewer").await;
+    let _: () = vk
+        .client
+        .hset(
+            format!("rt:s:{}", token_hash(&alice_tok)),
+            (
+                "anon",
+                r##"{"name":"Support Agent","avatar":{"picture":"","initials":"SA","color":"#123456","fg":"#fff"}}"##,
+            ),
+        )
+        .await
+        .unwrap();
+    let _: () = vk
+        .client
+        .hset(
+            format!("rt:s:{}", token_hash(&viewer_tok)),
+            ("anon_view", "1"),
+        )
+        .await
+        .unwrap();
+    grant(&vk, &alice_tok, "World:0", &[("read", "1")]).await;
+    grant(&vk, &viewer_tok, "World:0", &[("read", "1")]).await;
+
+    let mut alice = connect(addr, Some(ORIGIN), Some(&alice_tok)).await.unwrap();
+    let mut viewer = connect(addr, Some(ORIGIN), Some(&viewer_tok))
+        .await
+        .unwrap();
+    recv(&mut alice).await;
+    recv(&mut viewer).await;
+    for ws in [&mut alice, &mut viewer] {
+        send(ws, json!({"v":1,"t":"sub","room":"World:0"})).await;
+        assert_eq!(recv(ws).await["t"], "subscribed");
+    }
+
+    send(
+        &mut alice,
+        json!({"v":1,"t":"world_game","m":"7","k":"verdict","a":[1]}),
+    )
+    .await;
+    let peer = recv_matching(&mut viewer, Duration::from_secs(3), |m| {
+        m["t"] == "world_game_peer"
+    })
+    .await
+    .expect("viewer receives anonymized world_game_peer");
+    assert_eq!(peer["user"]["name"], "Support Agent");
+    assert_eq!(peer["user"]["avatar"]["initials"], "SA");
+    assert!(
+        !peer.to_string().contains("Alice Real"),
+        "real name must not leak: {peer}"
+    );
+
+    srv.stop().await.unwrap();
+}

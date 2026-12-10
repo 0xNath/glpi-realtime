@@ -1,3 +1,4 @@
+import type { GameId } from "./games/types.ts";
 import type {
   Box2,
   Box3,
@@ -101,6 +102,41 @@ const PRINTER_QUOTES = [
   "Paper jam in Tray 4 (this printer only has 2 trays).",
   "Status: Printing 412 copies of 'test_page_final_v2.pdf'…",
 ] as const;
+
+/** Game arenas: sealed boxes far from the wings, reached only by teleport. */
+export const ARENAS: Record<GameId, { box: Box2; spawn: (i: number, n: number) => { x: number; z: number; yaw: number } }> = {
+  potato: { box: { minX: 34, maxX: 54, minZ: -20, maxZ: 0 }, spawn: ringSpawn(44, -10, 5) },
+  chairs: { box: { minX: 34, maxX: 54, minZ: 6, maxZ: 26 }, spawn: ringSpawn(44, 16, 7.5) },
+  phone: { box: { minX: -54, maxX: -34, minZ: -20, maxZ: 0 }, spawn: ringSpawn(-44, -10, 5) },
+  roulette: { box: { minX: -54, maxX: -34, minZ: 6, maxZ: 26 }, spawn: ringSpawn(-44, 16, 5) },
+};
+
+/** `n` evenly spaced points on a circle around (cx, cz), each facing the centre. */
+function ringSpawn(cx: number, cz: number, r: number) {
+  return (i: number, n: number) => {
+    const a = (i / Math.max(1, n)) * Math.PI * 2;
+    const x = cx + Math.cos(a) * r;
+    const z = cz + Math.sin(a) * r;
+    // Forward is (-sin(yaw), -cos(yaw)); aim from (x, z) to the centre.
+    return { x, z, yaw: Math.atan2(cx - x, cz - z) + Math.PI };
+  };
+}
+
+/**
+ * `n` chair positions on a circle in the chairs arena, at least 1.6 m apart. The spacing
+ * holds up to about 24 chairs (radius cap 7 m); matches are at most 8 players.
+ */
+export function chairPositions(n: number): { x: number; z: number }[] {
+  const count = Math.max(0, Math.floor(n));
+  const c = ARENAS.chairs.box;
+  const cx = (c.minX + c.maxX) / 2;
+  const cz = (c.minZ + c.maxZ) / 2;
+  const r = Math.min(7, Math.max(1.5, (count * 1.8) / (2 * Math.PI)));
+  return Array.from({ length: count }, (_, i) => {
+    const a = (i / count) * Math.PI * 2;
+    return { x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r };
+  });
+}
 
 /**
  * Deterministically builds the 3D GLPI Tech Hub / Datacenter architecture, colliders,
@@ -209,6 +245,7 @@ export function buildWorldScene(payload: WorldPayload): WorldScene {
     { wing: "warroom", box: { minX: -28, maxX: -11, minZ: -10, maxZ: 10 }, color: "#a78bfa", label: "WAR" },
     { wing: "projects", box: { minX: 11, maxX: 28, minZ: -10, maxZ: 10 }, color: "#34d399", label: "LAB" },
     { wing: "break", box: { minX: -8, maxX: 8, minZ: 11, maxZ: 20 }, color: "#fbbf24", label: "BREAK" },
+    { wing: "tribunal", box: { minX: -8, maxX: 8, minZ: 20, maxZ: 32 }, color: "#f43f5e", label: "SLA" },
   ];
 
   // --- Floors & ceilings ---------------------------------------------------------------
@@ -250,6 +287,10 @@ export function buildWorldScene(payload: WorldPayload): WorldScene {
   addFloorAndCeiling("war", rooms[2]!.box, "floor_hub");
   addFloorAndCeiling("lab", rooms[3]!.box, "floor_hub");
   addFloorAndCeiling("break", rooms[4]!.box, "floor_warm");
+  addFloorAndCeiling("tribunal", rooms[5]!.box, "floor_hub");
+  for (const [id, a] of Object.entries(ARENAS)) {
+    addFloorAndCeiling(`arena_${id}`, a.box, id === "chairs" || id === "roulette" ? "floor_warm" : "floor_dc");
+  }
 
   // --- Central Helpdesk Hall perimeter walls (with 4 wide wing portals) ----------------
   // North wall (portal x in [-4, 4])
@@ -287,9 +328,24 @@ export function buildWorldScene(payload: WorldPayload): WorldScene {
   addWall("lab_s", 11, 10, 28, 10);
 
   // --- Break Corner perimeter walls ----------------------------------------------------
-  addWall("brk_s", -8, 20, 8, 20);
+  // South wall doubles as the Tribunal's north wall; doorway x in [-3, 3].
+  addWall("brk_s_l", -8, 20, -3, 20);
+  addWall("brk_s_r", 3, 20, 8, 20);
+  addWall("brk_s_lintel", -3, 20, 3, 20, H - 3.3, 3.3);
   addWall("brk_w", -8, 11, -8, 20);
   addWall("brk_e", 8, 11, 8, 20);
+
+  // --- SLA Tribunal perimeter walls and arena enclosures (arenas: teleport access only) --
+  addWall("tri_w", -8, 20, -8, 32);
+  addWall("tri_e", 8, 20, 8, 32);
+  addWall("tri_s", -8, 32, 8, 32);
+  for (const [id, a] of Object.entries(ARENAS)) {
+    const b = a.box;
+    addWall(`arena_${id}_n`, b.minX, b.minZ, b.maxX, b.minZ);
+    addWall(`arena_${id}_s`, b.minX, b.maxZ, b.maxX, b.maxZ);
+    addWall(`arena_${id}_w`, b.minX, b.minZ, b.minX, b.maxZ);
+    addWall(`arena_${id}_e`, b.maxX, b.minZ, b.maxX, b.maxZ);
+  }
 
   // --- Architectural pillars, glowing floor lane guides & portal arches ----------------
   for (const [px, pz] of [
@@ -883,10 +939,10 @@ export function buildWorldScene(payload: WorldPayload): WorldScene {
   );
   addPoster(
     "brk_printer_sign",
-    0,
+    7.72,
     2.45,
-    19.72,
-    Math.PI,
+    13.5,
+    -Math.PI / 2,
     "2ND FLOOR PRINTER",
     "Do Not Feed After Midnight · Never make eye contact",
     "#ef4444",
@@ -906,6 +962,39 @@ export function buildWorldScene(payload: WorldPayload): WorldScene {
     1.7,
   );
 
+  // --- SLA Tribunal: doorway sign, judge's bench & consent lectern ----------------------
+  addStrip("trim_tri_top", 0, 3.32, 19.76, 6.6, 0.1, 0.14, [0.96, 0.25, 0.37]);
+  addSign("tri_portal", 0, 4.05, 19.72, Math.PI, "SLA Tribunal", "BREACHED TICKETS ON TRIAL", "#f43f5e", 5.0);
+  addBox({ id: "tri_bench", x: 0, y: 0.7, z: 29.6, w: 5.2, h: 1.4, d: 1.3, color: [0.2, 0.12, 0.13] }, true);
+  addStrip("tri_bench_trim", 0, 1.43, 29.6, 5.3, 0.06, 1.4, [0.96, 0.25, 0.37]);
+  addBox({ id: "tri_bench_back", x: 0, y: 1.9, z: 31.5, w: 2.2, h: 3.8, d: 0.3, color: [0.16, 0.1, 0.12], emissive: [0.12, 0.04, 0.06] });
+  addBox({ id: "tri_lectern_stem", x: 0, y: 0.5, z: 24.5, w: 0.5, h: 1.0, d: 0.4, color: [0.18, 0.12, 0.14] }, true);
+  addBox({
+    id: "tri_lectern_top",
+    x: 0,
+    y: 1.12,
+    z: 24.5,
+    w: 0.95,
+    h: 0.24,
+    d: 0.7,
+    rotY: 0,
+    color: [0.96, 0.25, 0.37],
+    emissive: [0.6, 0.12, 0.2],
+    interactableId: "tribunal-consent",
+  });
+  interactables.push({
+    id: "tribunal-consent",
+    wing: "tribunal",
+    kind: "easteregg",
+    badge: "SLA Tribunal",
+    title: "Consent Lectern",
+    subtitle: "Opt in to stand trial",
+    meta: "Press E to give or withdraw your consent",
+    accent: "#f43f5e",
+    bounds: { minX: -0.6, maxX: 0.6, minY: 0, maxY: 1.4, minZ: 24.1, maxZ: 24.9 },
+    center: [0, 1.1, 24.5],
+  });
+
   // --- Dynamic Wing Accent Point Lights ------------------------------------------------
   const hasUrgent = payload.stats.urgent_tickets > 0 || payload.tickets.some((t) => t.priority >= 5 && t.status < 5);
   const lights: PointLight[] = [
@@ -922,6 +1011,15 @@ export function buildWorldScene(payload: WorldPayload): WorldScene {
       intensity: hasUrgent ? 1.05 : 0.85,
       radius: 14,
     },
+    { x: 0, y: 4.0, z: 26, color: [1.0, 0.45, 0.55], intensity: 1.4, radius: 17 },
+    ...Object.values(ARENAS).map((a) => ({
+      x: (a.box.minX + a.box.maxX) / 2,
+      y: 4.2,
+      z: (a.box.minZ + a.box.maxZ) / 2,
+      color: [0.9, 0.85, 1.0] as [number, number, number],
+      intensity: 1.5,
+      radius: 22,
+    })),
   ];
 
   const spawns: Record<WingId, SpawnPoint> = {
@@ -930,6 +1028,7 @@ export function buildWorldScene(payload: WorldPayload): WorldScene {
     warroom: { wing: "warroom", x: -13.0, y: EYE_HEIGHT, z: 0, yaw: Math.PI / 2 },
     projects: { wing: "projects", x: 13.0, y: EYE_HEIGHT, z: 0, yaw: -Math.PI / 2 },
     break: { wing: "break", x: 0, y: EYE_HEIGHT, z: 12.8, yaw: Math.PI },
+    tribunal: { wing: "tribunal", x: 0, y: EYE_HEIGHT, z: 22.2, yaw: Math.PI },
   };
 
   return {
@@ -939,7 +1038,7 @@ export function buildWorldScene(payload: WorldPayload): WorldScene {
     textures,
     lights,
     spawns,
-    bounds: { minX: -28, maxX: 28, minZ: -33, maxZ: 20 },
+    bounds: { minX: -58, maxX: 58, minZ: -33, maxZ: 34 },
     rooms,
   };
 }

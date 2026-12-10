@@ -4,6 +4,39 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+- **SLA Tribunal**, a mini-game room in the 3D Tech Hub (`F6`, south of the Break
+  Corner). Technicians who share an assignable GLPI group consent at the lectern; GLPI
+  then starts a match among them (up to 8). The game is drawn among four: hot potato,
+  musical chairs, the phone rings, SLA roulette. The loser is "sentenced" to the group's
+  most overdue ticket with no technician assigned, in a verdict scene, and clicks "I
+  accept my mission". If nothing is overdue, the Tribunal acquits everyone. A loser who
+  walks away wears a dunce cap until midnight. See docs/features.md §7 and
+  docs/security.md.
+- **New setting `tribunal_assign`, off by default.** Off, accepting the verdict only
+  opens the ticket. On, it assigns the ticket to the loser, in their own session and
+  with GLPI's own "assign to me" rules, and the group's members get a bell notification
+  (`sla_tribunal`). No GLPI followup is added, so requesters never see it. Upgrades
+  leave the setting off: nothing is assigned unless an administrator turns it on
+  (`bin/console config:set --context=plugin:realtime tribunal_assign 1`).
+- **Protocol**: new client message `world_game` (match id, an event kind from a closed
+  list, at most 4 bounded integers), relayed to the other `"World:0"` subscribers as
+  `world_game_peer`. Like `world_move`, it is ephemeral, rate-limited and carries the
+  anonymised identity (a token bucket per connection: a burst of 3, then 10 Hz). Older
+  clients ignore it. **The Tribunal needs a server of the same version**: with an
+  older server the hub still works (moves, presence) and the Tribunal says it needs a
+  newer server. See docs/protocol.md.
+- New endpoint `ajax/tribunal.php` (lobby, match, verdict, accept). Its state lives in
+  Valkey under `trib:*` keys with short TTLs, using only the commands the `rt-glpi`
+  ACL already allows. Without Valkey, the Tribunal is closed.
+- Alternatives considered: a referee in the Rust server was rejected. It would mean
+  four game engines and many protocol messages in the most sensitive, fuzzed component,
+  at a cost to credibility for an easter egg. Browsers alone were also rejected: the
+  client would be trusted for the group and the ticket, while GLPI is the only
+  authority. Chosen: GLPI sets the table (group, ticket, game, seed), the browsers play
+  from the same seed, and the server only relays.
+
 ## 1.2.0 (2026-12-09)
 
 Configuration: only if you explicitly set `limits.max_message_bytes`,

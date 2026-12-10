@@ -34,7 +34,11 @@ interface Directory
     /** Whether a user or a group is assigned (CommonITILActor::ASSIGN). */
     public function hasAssignee(string $itemtype, int $id): bool;
 
-    /** Active members of a group, subgroups included when membership is recursive. @return list<int> */
+    /**
+     * Active members of a group, subgroups included when membership is recursive.
+     *
+     * @return list<int>
+     */
     public function groupMembers(int $groups_id): array;
 
     /**

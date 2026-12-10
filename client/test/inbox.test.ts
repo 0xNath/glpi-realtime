@@ -202,6 +202,11 @@ test("mentions say where, and come before most other events", () => {
   assert.equal(eventText(item({ event: "mentioned", detail: null }), "priority", en), "You were mentioned");
 });
 
+test("SLA Tribunal: its own text in both languages", () => {
+  assert.equal(eventText(item({ event: "sla_tribunal", channel: "group", detail: { loser: 7 } }), "priority", en), "Sentenced by the SLA Tribunal");
+  assert.equal(eventText(item({ event: "sla_tribunal", channel: "group", detail: { loser: 7 } }), "priority", LABELS.fr), "Désigné(e) par le Tribunal du SLA");
+});
+
 test("time-to-resolve alerts: their texts, and they outrank most events", () => {
   assert.equal(eventText(item({ event: "ttr_soon", detail: null }), "priority", en), "Time to resolve soon");
   assert.equal(eventText(item({ event: "ttr_late", detail: null }), "priority", LABELS.fr), "Échéance de résolution dépassée");

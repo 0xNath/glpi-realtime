@@ -10,7 +10,6 @@
 
 use GlpiPlugin\Realtime\Access;
 use GlpiPlugin\Realtime\GlpiDirectory;
-use GlpiPlugin\Realtime\InboxCache;
 use GlpiPlugin\Realtime\Request;
 use GlpiPlugin\Realtime\Settings;
 
@@ -60,9 +59,5 @@ if ($link->find([$fk => $id, 'users_id' => $uid, 'type' => CommonITILActor::ASSI
     $reply(true, __('You are already assigned to this item.', 'realtime'));
     return;
 }
-$ok = (bool) $link->add([$fk => $id, 'users_id' => $uid, 'type' => CommonITILActor::ASSIGN, 'use_notification' => 1]);
-if ($ok) {
-    // Assigning removes the ticket from "New" for all technicians and updates the caller's "Mine" queue.
-    InboxCache::invalidateAll();
-}
+$ok = GlpiDirectory::assignSelf($item, $uid);
 $reply($ok, $ok ? __('Item successfully updated') : __('Error'), $ok ? 200 : 500);

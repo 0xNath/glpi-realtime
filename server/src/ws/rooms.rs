@@ -8,7 +8,7 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::outbox::{End, Flow};
-use super::{Connection, Joined, WORLD_MOVE_MIN_INTERVAL};
+use super::{Connection, GameBucket, Joined, WORLD_MOVE_MIN_INTERVAL};
 use crate::drafts;
 use crate::events::{self, Batch, Delivery};
 use crate::locks::{self, Scope};
@@ -195,6 +195,7 @@ impl Connection {
         if let Some(j) = self.rooms.remove(r) {
             if r.is_world() {
                 self.last_world_move = None;
+                self.world_game_bucket = None;
             }
             self.release(r, j.has_locked).await;
         }
@@ -248,6 +249,52 @@ impl Connection {
                         z,
                         yaw,
                         emote: emote.clone(),
+                    },
+                    None,
+                )
+            });
+        Ok(())
+    }
+
+    /// `world_game`: ephemeral mini-game event broadcast to other `"World:0"` subscribers
+    /// (zero Valkey writes; a token bucket per connection: burst 3, then max 10 Hz).
+    pub(super) fn world_game(
+        &mut self,
+        m: String,
+        k: String,
+        a: Vec<i32>,
+        id: Option<u32>,
+    ) -> Flow {
+        let world = Room::world();
+        if !self
+            .rooms
+            .get(&world)
+            .is_some_and(|j| j.stale_until.is_none())
+        {
+            return self.error(ErrorCode::Forbidden, "not subscribed", id);
+        }
+        if !protocol::valid_world_game(&m, &k, &a) {
+            return self.error(ErrorCode::BadRequest, "invalid game event", id);
+        }
+        let now = Instant::now();
+        if !self
+            .world_game_bucket
+            .get_or_insert_with(|| GameBucket::full(now))
+            .take(now)
+        {
+            return Ok(());
+        }
+        let conn = &self.conn;
+        self.app
+            .hub
+            .broadcast_ephemeral_except(&world, self.reg.id, |anon_view| {
+                protocol::encode(
+                    &ServerMsg::WorldGamePeer {
+                        conn: conn.clone(),
+                        user: self.world_user(anon_view),
+                        m: m.clone(),
+                        k: k.clone(),
+                        a: a.clone(),
                     },
                     None,
                 )

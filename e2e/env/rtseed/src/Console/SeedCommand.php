@@ -25,7 +25,8 @@ use User;
 /**
  * Creates (or resets) the e2e accounts and ticket, as e2e/README.md describes them:
  * rt-alice (Technician), rt-bob (Super-Admin, also Technician), rt-carol (Technician and
- * Self-Service), and the items of the tests (tickets, a change, a problem), requested by
+ * Self-Service), the groups rt-pilot (rt-alice, rt-bob) and rt-tribunal (rt-alice, rt-carol,
+ * assignable), and the items of the tests (tickets, a change, a problem), requested by
  * "glpi", which Self-Service users do not see. Prints "<key>=<id>" for each.
  */
 final class SeedCommand extends AbstractCommand
@@ -85,6 +86,8 @@ final class SeedCommand extends AbstractCommand
         $bob = $this->user('rt-bob', 'Bob', 'Durand', $passwords['bob'], ['Super-Admin', 'Technician']);
         $carol = $this->user('rt-carol', 'Carol', 'Petit', $passwords['carol'], ['Technician', 'Self-Service']);
         // Pilot group for allowed_groups E2E coverage: includes rt-alice and rt-bob, excludes rt-carol.
+        // tribunal.spec.ts relies on it having no overdue ticket assigned (rt-bob consents
+        // there and must stay out of rt-alice's match): never give it one.
         $group = new Group();
         if ($group->getFromDBByCrit(['name' => 'rt-pilot'])) {
             $pilotGroupId = (int) $group->getID();
@@ -99,6 +102,23 @@ final class SeedCommand extends AbstractCommand
         foreach ([$alice, $bob] as $uid) {
             $gu->add(['groups_id' => $pilotGroupId, 'users_id' => $uid]);
         }
+        // SLA Tribunal (tribunal.spec.ts): a group tickets can be assigned to, shared by
+        // rt-alice and rt-carol only (rt-bob plays no match).
+        if ($group->getFromDBByCrit(['name' => 'rt-tribunal'])) {
+            $tribunalGroupId = (int) $group->getID();
+            $group->update(['id' => $tribunalGroupId, 'is_assign' => 1]);
+        } else {
+            $tribunalGroupId = (int) $group->add(['name' => 'rt-tribunal', 'entities_id' => 0, 'is_recursive' => 1, 'is_assign' => 1]);
+        }
+        if ($tribunalGroupId <= 0) {
+            throw new \RuntimeException('Cannot create rt-tribunal group');
+        }
+        $gu->deleteByCriteria(['groups_id' => $tribunalGroupId], true);
+        foreach ([$alice, $carol] as $uid) {
+            $gu->add(['groups_id' => $tribunalGroupId, 'users_id' => $uid]);
+        }
+        $output->writeln("tribunal_group=$tribunalGroupId");
+
         // Data of the plugin, which upgrades must keep: rt-carol's notification preferences.
         // (Upgrade tests seed an older plugin, where Inbox kept the preferences.)
         if (class_exists(\GlpiPlugin\Realtime\InboxPreferences::class)) {

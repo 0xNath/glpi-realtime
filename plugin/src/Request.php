@@ -15,6 +15,9 @@ namespace GlpiPlugin\Realtime;
  */
 final class Request
 {
+    /** @internal tests: the request body used when no $raw is given (null: php://input) */
+    public static ?string $body = null;
+
     /**
      * Reads and decodes a JSON object request body bounded to `$maxBytes` (at most 1 MiB).
      *
@@ -25,6 +28,7 @@ final class Request
     public static function jsonBody(int $maxBytes = 65536, ?string $raw = null): array
     {
         $limit = max(1, min($maxBytes, 1048576));
+        $raw ??= self::$body;
         if ($raw === null) {
             $body = file_get_contents('php://input', false, null, 0, $limit + 1);
             if (!is_string($body)) {

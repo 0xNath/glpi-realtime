@@ -251,6 +251,17 @@ fn all_server_messages() -> Vec<ServerMsg> {
             yaw: 0.75,
             emote: Some("wave".into()),
         },
+        ServerMsg::WorldGamePeer {
+            conn: "conn-1".into(),
+            user: WorldUser {
+                id: 5,
+                name: "Alice".into(),
+                avatar: None,
+            },
+            m: "0a1b".into(),
+            k: "answer".into(),
+            a: vec![2, -7],
+        },
     ];
     // Compile-time exhaustiveness check: adding a variant to `ServerMsg` fails here.
     let _exhaustive = |m: &ServerMsg| match m {
@@ -273,7 +284,8 @@ fn all_server_messages() -> Vec<ServerMsg> {
         | ServerMsg::DraftImage { .. }
         | ServerMsg::Lock { .. }
         | ServerMsg::Notification { .. }
-        | ServerMsg::WorldPeer { .. } => (),
+        | ServerMsg::WorldPeer { .. }
+        | ServerMsg::WorldGamePeer { .. } => (),
     };
     for m in &msgs {
         _exhaustive(m);
@@ -341,6 +353,10 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
             "world_move",
             r#"{"v":1,"t":"world_move","x":1.5,"y":1.75,"z":-3.25,"yaw":0.75,"emote":"wave"}"#,
         ),
+        (
+            "world_game",
+            r#"{"v":1,"t":"world_game","m":"0a1b","k":"answer","a":[2,-7]}"#,
+        ),
     ];
     // Compile-time exhaustiveness check: adding a variant to `ClientMsg` fails here.
     let _exhaustive = |m: &ClientMsg| match m {
@@ -361,7 +377,8 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
         | ClientMsg::DraftImageGet { .. }
         | ClientMsg::Watch { .. }
         | ClientMsg::Compose { .. }
-        | ClientMsg::WorldMove { .. } => (),
+        | ClientMsg::WorldMove { .. }
+        | ClientMsg::WorldGame { .. } => (),
     };
     for (_, raw) in &frames {
         match protocol::decode(raw) {
@@ -484,6 +501,15 @@ fn enums_and_message_tags_match_between_rust_and_ts() {
         "DraftKind mismatch between server/src/drafts/mod.rs and client/src/protocol.ts"
     );
 
+    assert_eq!(
+        protocol::WORLD_GAME_KINDS
+            .into_iter()
+            .map(String::from)
+            .collect::<BTreeSet<_>>(),
+        ts_string_union(PROTOCOL_TS, "WorldGameKind"),
+        "WorldGameKind mismatch between server/src/protocol.rs and client/src/protocol.ts"
+    );
+
     let rust_server_tags: BTreeSet<String> = all_server_messages()
         .iter()
         .map(|m| {
@@ -525,7 +551,7 @@ fn wire_format_roundtrip_rust_and_ts() {
 
     // Every ClientMsg sample decodes cleanly in Rust.
     let client_frames = all_client_frames();
-    assert_eq!(client_frames.len(), 18);
+    assert_eq!(client_frames.len(), 19);
 
     // Pipe Rust-serialized ServerMsg frames through the real TypeScript `parse()` in Node.
     let node_ok = Command::new("node")

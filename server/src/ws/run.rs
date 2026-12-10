@@ -61,6 +61,7 @@ pub(super) async fn serve(
         violations: 0,
         resync_retry: None,
         last_world_move: None,
+        world_game_bucket: None,
     };
     let end = conn.run(&mut stream, &mut ev_rx).await;
     conn.finish(end, writer).await;
@@ -245,6 +246,7 @@ impl Connection {
                 yaw,
                 emote,
             } => self.world_move(x, y, z, yaw, emote, id),
+            ClientMsg::WorldGame { m, k, a } => self.world_game(m, k, a, id),
             ClientMsg::Draft {
                 room,
                 kind,

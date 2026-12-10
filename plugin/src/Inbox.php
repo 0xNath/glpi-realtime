@@ -61,6 +61,8 @@ final class Inbox
     public const PLANNING_RECALL = 'planning_recall';
     /** An approval still waiting after the entity's reminder interval (`detail.n`: which one). */
     public const VALIDATION_REMINDER = 'validation_reminder';
+    /** The SLA Tribunal of the 3D hub sentenced a group member to an overdue ticket (detail: loser). */
+    public const TRIBUNAL = 'sla_tribunal';
 
     /** Updated fields worth a notification ("updated" event). */
     public const WATCHED_FIELDS = ['name', 'content', 'priority', 'urgency', 'impact', 'itilcategories_id', 'type', 'time_to_resolve'];

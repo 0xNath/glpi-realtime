@@ -5,9 +5,10 @@ import { test } from "node:test";
 
 import { DOT_CLICK_COUNT, DOT_CLICK_WINDOW_MS, installEasterEgg, isEditableTarget, KONAMI_SEQUENCE, worldUrl } from "../src/easteregg.ts";
 import { SharedHub } from "../src/shared-hub.ts";
+import { FRAG_SRC, MAX_LIGHTS } from "../src/world/engine.ts";
 import { worldLabels } from "../src/world/i18n.ts";
 import { resolveWorldAction } from "../src/world/input.ts";
-import { buildWorldScene, EYE_HEIGHT, moveWithCollisions, pickInteractable, priorityAccent, wingAt, WORLD_COORD_LIMIT } from "../src/world/layout.ts";
+import { ARENAS, buildWorldScene, chairPositions, EYE_HEIGHT, moveWithCollisions, pickInteractable, priorityAccent, wingAt, WORLD_COORD_LIMIT } from "../src/world/layout.ts";
 import { EMOTE_DURATION_MS, MOVE_KEEPALIVE_MS, MOVE_SEND_INTERVAL_MS, WORLD_ROOM, WorldNetwork, type WorldNetStatus } from "../src/world/network.ts";
 import { parseWorldPayload, sanitizeSameOriginUrl } from "../src/world/types.ts";
 import { page } from "./dom.ts";
@@ -204,7 +205,7 @@ test("world payload parser sanitizes unsafe URLs, bounds counts, and handles emp
   assert.equal(empty.ws_path, "/ws");
 
   const emptyScene = buildWorldScene(empty);
-  assert.equal(emptyScene.rooms.length, 5);
+  assert.equal(emptyScene.rooms.length, 6);
   assert.ok(emptyScene.colliders.length > 15, "walls and furniture have colliders");
   assert.ok(emptyScene.interactables.some((i) => i.id === "easter_coffee"), "coffee machine present");
   assert.ok(emptyScene.interactables.some((i) => i.id === "easter_printer"), "2nd floor printer present");
@@ -539,6 +540,22 @@ test("SharedHub forwards world_move only from World:0 subscribers and fans out w
   });
   assert.equal(p1Msgs.filter((m) => m.type === "message" && JSON.parse(m.text).t === "world_peer").length, 1);
   assert.equal(p2Msgs.filter((m) => m.type === "message" && JSON.parse(m.text).t === "world_peer").length, 0);
+
+  // Mini-game events follow the same rules: world_game only from World:0 ports...
+  upstreamSent.length = 0;
+  hub.fromPort(id2, { type: "send", text: JSON.stringify({ v: 1, id: 4, t: "world_game", m: "0a", k: "ready", a: [] }) });
+  assert.equal(upstreamSent.length, 0);
+  hub.fromPort(id1, { type: "send", text: JSON.stringify({ v: 1, id: 5, t: "world_game", m: "0a", k: "seat", a: [2] }) });
+  assert.equal(upstreamSent.length, 1);
+  assert.equal(upstreamSent[0].t, "world_game");
+  // ...and world_game_peer only to World:0 ports.
+  p1Msgs.length = 0;
+  p2Msgs.length = 0;
+  upstream!.onmessage({
+    data: JSON.stringify({ v: 1, t: "world_game_peer", conn: "c-bob", user: { id: 2, name: "Bob" }, m: "0a", k: "seat", a: [1] }),
+  });
+  assert.equal(p1Msgs.filter((m) => m.type === "message" && JSON.parse(m.text).t === "world_game_peer").length, 1);
+  assert.equal(p2Msgs.filter((m) => m.type === "message" && JSON.parse(m.text).t === "world_game_peer").length, 0);
 });
 
 test("world controls: AZERTY unshifted digits (1-4), key-repeat suppression, and root z-index above GLPI chrome", () => {
@@ -563,4 +580,69 @@ test("world controls: AZERTY unshifted digits (1-4), key-repeat suppression, and
   const zMatch = css.match(/#glpi-rt-world-root\s*\{[^}]*z-index:\s*(\d+)/s);
   assert.ok(zMatch, "#glpi-rt-world-root declares explicit z-index");
   assert.ok(Number(zMatch[1]) >= 1100, `z-index ${zMatch[1]} sits above GLPI chrome & bell`);
+});
+
+// --- 4. Tribunal room and game arenas -------------------------------------------------
+function baseScene() {
+  return buildWorldScene(parseWorldPayload({ user: { id: 1, name: "A", initials: "A", color: "#0284c7" }, ws_path: "/ws", root_doc: "/glpi" }));
+}
+
+test("tribunal room is a wing, reachable from the break corner, with a consent lectern", () => {
+  const scene = baseScene();
+  assert.equal(wingAt(scene, 0, 26), "tribunal");
+  assert.equal(scene.spawns.tribunal.wing, "tribunal");
+  assert.equal(wingAt(scene, scene.spawns.tribunal.x, scene.spawns.tribunal.z), "tribunal");
+  const through = moveWithCollisions(0, 18, 0, 5, scene.colliders, scene.bounds);
+  assert.ok(through.z > 21, "walks through the doorway");
+  assert.equal(resolveWorldAction({ code: "F6", key: "F6" })?.type, "teleport");
+  assert.equal(worldLabels("en_GB").wings.tribunal, "SLA Tribunal");
+  const lectern = scene.interactables.find((i) => i.id === "tribunal-consent");
+  assert.ok(lectern);
+  const picked = pickInteractable([lectern.center[0], 1.2, lectern.center[2] - 3], Math.PI, 0, scene.interactables);
+  assert.equal(picked?.id, "tribunal-consent");
+});
+
+test("arenas are sealed, inside world limits, and spawn/chair positions are well spaced", () => {
+  const scene = baseScene();
+  for (const [id, a] of Object.entries(ARENAS)) {
+    for (const v of [a.box.minX, a.box.maxX, a.box.minZ, a.box.maxZ]) assert.ok(Math.abs(v) <= WORLD_COORD_LIMIT, id);
+    for (const r of scene.rooms) {
+      const overlap = a.box.minX < r.box.maxX && a.box.maxX > r.box.minX && a.box.minZ < r.box.maxZ && a.box.maxZ > r.box.minZ;
+      assert.equal(overlap, false, `${id} overlaps ${r.wing}`);
+    }
+    const pts = Array.from({ length: 8 }, (_, i) => a.spawn(i, 8));
+    for (const p of pts) assert.ok(p.x > a.box.minX && p.x < a.box.maxX && p.z > a.box.minZ && p.z < a.box.maxZ, id);
+    for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) assert.ok(Math.hypot(pts[i]!.x - pts[j]!.x, pts[i]!.z - pts[j]!.z) >= 1, id);
+    // Cannot walk in from any side toward the arena centre.
+    const cx = (a.box.minX + a.box.maxX) / 2;
+    const cz = (a.box.minZ + a.box.maxZ) / 2;
+    for (const [sx, sz] of [[a.box.minX - 3, cz], [a.box.maxX + 3, cz], [cx, a.box.minZ - 3], [cx, a.box.maxZ + 3]] as const) {
+      const r = moveWithCollisions(sx, sz, cx - sx, cz - sz, scene.colliders, scene.bounds);
+      assert.ok(r.x < a.box.minX || r.x > a.box.maxX || r.z < a.box.minZ || r.z > a.box.maxZ, `${id} sealed`);
+    }
+    // Inside, a player can move and is not clamped by scene bounds.
+    const s = a.spawn(0, 4);
+    const m = moveWithCollisions(s.x, s.z, 0.5, 0.5, scene.colliders, scene.bounds);
+    assert.ok(m.x > s.x || m.z > s.z, `${id} walkable`);
+  }
+  const boxes = Object.values(ARENAS).map((a) => a.box);
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+    const a = boxes[i]!, b = boxes[j]!;
+    assert.equal(a.minX < b.maxX && a.maxX > b.minX && a.minZ < b.maxZ && a.maxZ > b.minZ, false);
+  }
+  for (const n of [1, 3, 7]) {
+    const ch = chairPositions(n);
+    assert.equal(ch.length, n);
+    const b = ARENAS.chairs.box;
+    for (const c of ch) assert.ok(c.x > b.minX && c.x < b.maxX && c.z > b.minZ && c.z < b.maxZ);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) assert.ok(Math.hypot(ch[i]!.x - ch[j]!.x, ch[i]!.z - ch[j]!.z) >= 1.6);
+  }
+});
+
+test("light count fits the shader: scene lights <= MAX_LIGHTS and the shader loop/arrays use it", () => {
+  const scene = baseScene();
+  assert.ok(scene.lights.length > 6, "tribunal and arena lights exist");
+  assert.ok(scene.lights.length <= MAX_LIGHTS);
+  assert.ok(FRAG_SRC.includes(`i < ${MAX_LIGHTS}; i++`), "loop bound equals MAX_LIGHTS");
+  for (const u of ["uLightPos", "uLightColor", "uLightParams"]) assert.ok(FRAG_SRC.includes(`${u}[${MAX_LIGHTS}]`), u);
 });

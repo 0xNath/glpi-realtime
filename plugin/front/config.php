@@ -169,6 +169,10 @@ foreach ($featureMeta as $key => [$label, $desc]) {
         . '<span class="form-check-description">' . htmlescape($desc) . '</span>'
         . '</label></div>';
 }
+echo '<div class="col-12 col-lg-6 mb-2"><label class="form-check" for="glpi-rt-tribunal_assign">'
+    . '<input class="form-check-input" type="checkbox" id="glpi-rt-tribunal_assign" name="tribunal_assign" value="1"' . (Settings::tribunalAssign() ? ' checked' : '') . '>'
+    . '<span class="form-check-label fw-bold">' . htmlescape(__('Let the SLA Tribunal of the 3D hub assign tickets to the sentenced technician', 'realtime')) . '</span>'
+    . '</label></div>';
 echo '</div></fieldset>';
 
 $allowedGroups = Settings::allowedGroups();

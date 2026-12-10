@@ -108,6 +108,15 @@ const SERVER_SAMPLES: ServerMsg[] = [
     yaw: 1.2,
     emote: "wave",
   },
+  {
+    v: 1,
+    t: "world_game_peer",
+    conn: "conn-2",
+    user: { id: 6, name: "Bob" },
+    m: "0a1b",
+    k: "answer",
+    a: [2, -7],
+  },
 ];
 
 const CLIENT_SAMPLES: ClientMsg[] = [
@@ -137,6 +146,7 @@ const CLIENT_SAMPLES: ClientMsg[] = [
   },
   { t: "draft_image_get", room: "Ticket:1", kind: "followup", draft_id: "d-1", image_id: "img-1" },
   { t: "world_move", x: 1.25, y: 1.6, z: -3.5, yaw: 0.75, emote: "coffee" },
+  { t: "world_game", m: "0a1b", k: "seat", a: [3] },
 ];
 
 /** Exhaustive compile-time check: adding a ServerMsg variant fails tsc until handled here. */
@@ -162,6 +172,7 @@ function tagOfServer(m: ServerMsg): ServerMsg["t"] {
     case "lock":
     case "notification":
     case "world_peer":
+    case "world_game_peer":
       return m.t;
     default: {
       const _exhaustive: never = m;
@@ -191,6 +202,7 @@ function tagOfClient(m: ClientMsg): ClientMsg["t"] {
     case "draft_image_put":
     case "draft_image_get":
     case "world_move":
+    case "world_game":
       return m.t;
     default: {
       const _exhaustive: never = m;

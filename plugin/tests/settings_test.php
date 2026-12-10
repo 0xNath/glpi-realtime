@@ -101,6 +101,20 @@ foreach ($bad as $change) {
     check($r['errors'] !== [] && $r['values'] === [], 'refused: ' . json_encode($change));
 }
 
+// --- tribunal_assign: real assignment by the SLA Tribunal, off by default ------------------
+Config::$values = [];
+Settings::reset();
+check(Settings::tribunalAssign() === false, 'tribunalAssign() is off by default');
+foreach ([['1', true], ['0', false], ['yes', false], ['2', false]] as [$stored, $expected]) {
+    Config::$values = ['tribunal_assign' => $stored];
+    Settings::reset();
+    check(Settings::tribunalAssign() === $expected, "tribunalAssign() with stored '$stored' is " . json_encode($expected));
+}
+check(SettingsForm::validate($ok, $candidates)['values']['tribunal_assign'] === '0', 'tribunal_assign unchecked is stored as 0');
+check(SettingsForm::validate(['tribunal_assign' => '1'] + $ok, $candidates)['values']['tribunal_assign'] === '1', 'tribunal_assign checked is stored as 1');
+Config::$values = [];
+Settings::reset();
+
 // --- plugin_init_realtime() respects feature toggles ------------------------------------
 require_once dirname(__DIR__) . '/setup.php';
 global $PLUGIN_HOOKS;

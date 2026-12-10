@@ -13,6 +13,7 @@ const WING_BY_FKEY: Record<string, WingId> = {
   F3: "warroom",
   F4: "projects",
   F5: "break",
+  F6: "tribunal",
 };
 
 /**
