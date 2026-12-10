@@ -4,7 +4,11 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 1.3.0 (2026-12-10)
+
+Configuration: no changes required. The new setting `tribunal_assign` stays off; turn it
+on only if you want the Tribunal's verdict to assign the ticket. Upgrade the server
+together with the plugin: the Tribunal needs a server of the same version.
 
 - **SLA Tribunal**, a mini-game room in the 3D Tech Hub (`F6`, south of the Break
   Corner). Technicians who share an assignable GLPI group consent at the lectern; GLPI
