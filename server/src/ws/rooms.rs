@@ -8,7 +8,7 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::outbox::{End, Flow};
-use super::{Connection, Joined, WORLD_GAME_MIN_INTERVAL, WORLD_MOVE_MIN_INTERVAL};
+use super::{Connection, GameBucket, Joined, WORLD_MOVE_MIN_INTERVAL};
 use crate::drafts;
 use crate::events::{self, Batch, Delivery};
 use crate::locks::{self, Scope};
@@ -195,7 +195,7 @@ impl Connection {
         if let Some(j) = self.rooms.remove(r) {
             if r.is_world() {
                 self.last_world_move = None;
-                self.last_world_game = None;
+                self.world_game_bucket = None;
             }
             self.release(r, j.has_locked).await;
         }
@@ -257,7 +257,7 @@ impl Connection {
     }
 
     /// `world_game`: ephemeral mini-game event broadcast to other `"World:0"` subscribers
-    /// (zero Valkey writes; throttled to max 10 Hz per connection).
+    /// (zero Valkey writes; a token bucket per connection: burst 3, then max 10 Hz).
     pub(super) fn world_game(
         &mut self,
         m: String,
@@ -277,13 +277,13 @@ impl Connection {
             return self.error(ErrorCode::BadRequest, "invalid game event", id);
         }
         let now = Instant::now();
-        if self
-            .last_world_game
-            .is_some_and(|prev| now.saturating_duration_since(prev) < WORLD_GAME_MIN_INTERVAL)
+        if !self
+            .world_game_bucket
+            .get_or_insert_with(|| GameBucket::full(now))
+            .take(now)
         {
             return Ok(());
         }
-        self.last_world_game = Some(now);
         let conn = &self.conn;
         self.app
             .hub

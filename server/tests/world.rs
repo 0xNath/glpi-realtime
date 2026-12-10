@@ -741,24 +741,21 @@ async fn world_game_relays_to_other_world_subscribers_only() {
     assert_eq!(msg["k"], "seat");
     assert_eq!(msg["a"], json!([2]));
 
-    // Throttle: a frame 50 ms after the previous one is dropped silently; one past the
-    // 100 ms interval goes through.
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    // Throttle: a token bucket (burst 3, one token per 100 ms). After a rest, a burst of 3
+    // goes through, the 4th within the window is dropped silently; one more token 100 ms
+    // later lets the next frame through.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    for n in 1..=4 {
+        send(
+            &mut alice,
+            json!({"v":1,"t":"world_game","m":"ff","k":"answer","a":[n]}),
+        )
+        .await;
+    }
+    tokio::time::sleep(Duration::from_millis(130)).await;
     send(
         &mut alice,
-        json!({"v":1,"t":"world_game","m":"ff","k":"answer","a":[1]}),
-    )
-    .await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    send(
-        &mut alice,
-        json!({"v":1,"t":"world_game","m":"ff","k":"answer","a":[2]}),
-    )
-    .await;
-    tokio::time::sleep(Duration::from_millis(70)).await;
-    send(
-        &mut alice,
-        json!({"v":1,"t":"world_game","m":"ff","k":"answer","a":[3]}),
+        json!({"v":1,"t":"world_game","m":"ff","k":"answer","a":[5]}),
     )
     .await;
     let mut got = Vec::new();
@@ -771,8 +768,8 @@ async fn world_game_relays_to_other_world_subscribers_only() {
     }
     assert_eq!(
         got,
-        vec![1, 3],
-        "the frame 50 ms after the previous must be dropped"
+        vec![1, 2, 3, 5],
+        "a burst of 3 passes, the 4th within the window is dropped, a refilled token passes"
     );
 
     // Invalid events are refused with bad_request.

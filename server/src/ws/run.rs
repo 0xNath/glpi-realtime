@@ -61,7 +61,7 @@ pub(super) async fn serve(
         violations: 0,
         resync_retry: None,
         last_world_move: None,
-        last_world_game: None,
+        world_game_bucket: None,
     };
     let end = conn.run(&mut stream, &mut ev_rx).await;
     conn.finish(end, writer).await;

@@ -36,8 +36,52 @@ use outbox::{Flow, Outbox};
 
 /// Minimum interval between broadcast `world_move` updates per connection (max 20 Hz).
 pub(super) const WORLD_MOVE_MIN_INTERVAL: Duration = Duration::from_millis(50);
-/// Minimum interval between broadcast `world_game` events per connection (max 10 Hz).
-pub(super) const WORLD_GAME_MIN_INTERVAL: Duration = Duration::from_millis(100);
+/// `world_game` events a connection may broadcast at once (token bucket size).
+pub(super) const WORLD_GAME_BURST: u32 = 3;
+/// One `world_game` token comes back every this long (sustained max 10 Hz).
+pub(super) const WORLD_GAME_REFILL: Duration = Duration::from_millis(100);
+
+/// Token bucket of a connection's `world_game` broadcasts: [`WORLD_GAME_BURST`] at once,
+/// then one per [`WORLD_GAME_REFILL`]; events beyond it are dropped silently. A burst lets
+/// the few events of one game moment through (an answer and a tag) without raising the
+/// sustained rate.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GameBucket {
+    tokens: u32,
+    /// When `tokens` was last brought up to date (refills are counted from it).
+    at: Instant,
+}
+
+impl GameBucket {
+    /// A full bucket.
+    pub(super) fn full(now: Instant) -> Self {
+        Self {
+            tokens: WORLD_GAME_BURST,
+            at: now,
+        }
+    }
+
+    /// Takes a token if one is left at `now`.
+    pub(super) fn take(&mut self, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.at);
+        let refill = elapsed.as_nanos() / WORLD_GAME_REFILL.as_nanos();
+        if refill > 0 {
+            let add = u32::try_from(refill).unwrap_or(u32::MAX);
+            self.tokens = self.tokens.saturating_add(add).min(WORLD_GAME_BURST);
+            self.at = if self.tokens == WORLD_GAME_BURST {
+                now
+            } else {
+                // Keep the part of a period already elapsed (add < BURST here).
+                self.at + WORLD_GAME_REFILL * add
+            };
+        }
+        if self.tokens == 0 {
+            return false;
+        }
+        self.tokens -= 1;
+        true
+    }
+}
 
 fn reject(status: StatusCode, reason: &'static str) -> Response {
     metrics::counter!("rt_handshakes_total", "result" => reason).increment(1);
@@ -185,8 +229,8 @@ struct Connection {
     resync_retry: Option<(Instant, Duration)>,
     /// Last time this connection broadcast a `world_move` frame (20 Hz throttle).
     last_world_move: Option<Instant>,
-    /// Last time this connection broadcast a `world_game` event (10 Hz throttle).
-    last_world_game: Option<Instant>,
+    /// Rate of this connection's `world_game` broadcasts (None: full, nothing sent yet).
+    world_game_bucket: Option<GameBucket>,
 }
 
 impl Connection {
@@ -270,5 +314,47 @@ impl Connection {
     /// Valkey did not answer: the client may try again.
     fn unavailable(&self, id: Option<u32>) -> Flow {
         self.error(ErrorCode::Internal, "temporarily unavailable", id)
+    }
+}
+
+#[cfg(test)]
+mod game_bucket_tests {
+    use super::*;
+
+    #[test]
+    fn burst_then_one_per_refill() {
+        let t0 = Instant::now();
+        let mut b = GameBucket::full(t0);
+        assert!(b.take(t0) && b.take(t0) && b.take(t0), "a burst of 3");
+        assert!(!b.take(t0), "the 4th within the window is dropped");
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        assert!(!b.take(ms(99)));
+        assert!(b.take(ms(100)), "one token per 100 ms");
+        assert!(!b.take(ms(150)));
+        assert!(b.take(ms(200)));
+        // Sustained: never more than one per 100 ms after the burst.
+        let mut sent = 0;
+        for i in 0..100u64 {
+            if b.take(ms(200 + i * 10)) {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, 9, "10 Hz sustained over 990 ms");
+        // A long rest refills to the burst size, no more.
+        let later = ms(10_000);
+        assert!(b.take(later) && b.take(later) && b.take(later));
+        assert!(!b.take(later));
+    }
+
+    #[test]
+    fn partial_periods_are_kept() {
+        let t0 = Instant::now();
+        let mut b = GameBucket::full(t0);
+        for _ in 0..3 {
+            assert!(b.take(t0));
+        }
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        assert!(b.take(ms(150)), "one refill at 100 ms");
+        assert!(b.take(ms(200)), "the 150 ms check kept the 50 ms already elapsed");
     }
 }
