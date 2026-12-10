@@ -227,7 +227,7 @@ final class Tribunal
     {
         $t = 'glpi_tickets';
         $closed = array_values(array_unique(array_map(
-            'intval',
+            static fn(mixed $s): int => is_numeric($s) ? (int) $s : -1,
             [...Ticket::getSolvedStatusArray(), ...Ticket::getClosedStatusArray()]
         )));
         $where = [
@@ -454,7 +454,7 @@ final class Tribunal
             Valkey::run(static fn(Redis $r): mixed => $r->hDel($meta, 'pair_at'));
             return null;
         }
-        $pairAt = Valkey::run(static function (Redis $r) use ($meta, $now): ?int {
+        $pairAt = Valkey::run(static function (Redis $r) use ($meta, $now): int {
             $v = $r->hGetAll($meta);
             if (is_array($v) && is_numeric($v['pair_at'] ?? null)) {
                 return (int) $v['pair_at'];
@@ -477,12 +477,12 @@ final class Tribunal
         // The same choice in every session; the ticket itself is then picked in the
         // creator's session (null when it can read none: acquittal).
         $gid = self::chooseGroup($shared, self::groupRanks(array_keys($shared)));
-        if ($gid === null || min($shared[$gid]) !== $uid) {
+        $players = $gid === null ? [] : $shared[$gid];
+        if ($players === [] || min($players) !== $uid) {
             return null;
         }
         $ticket = self::worstTicket($gid);
 
-        $players = $shared[$gid];
         $forced = self::forced();
         $match = [
             'id'        => bin2hex(random_bytes(8)),
@@ -529,7 +529,7 @@ final class Tribunal
     public static function forced(): ?array
     {
         try {
-            if (!method_exists(\Plugin::class, 'isPluginActive') || !\Plugin::isPluginActive('rtseed')) {
+            if (!\Plugin::isPluginActive('rtseed')) {
                 return null;
             }
             $raw = \Config::getConfigurationValues('plugin:rtseed', ['tribunal_force'])['tribunal_force'] ?? null;
@@ -740,7 +740,8 @@ final class Tribunal
                 || !in_array($loser, $players, true)
                 || in_array($caller, $absent, true)
                 || array_diff($absent, $players) !== []
-                || min(array_diff($players, $absent)) !== $caller
+                || ($present = array_diff($players, $absent)) === []
+                || min($present) !== $caller
             ) {
                 return 'forbidden';
             }

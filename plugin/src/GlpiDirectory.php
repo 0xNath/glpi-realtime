@@ -264,7 +264,10 @@ final class GlpiDirectory implements Directory
         return $groups_id > 0 ? $this->members([$groups_id]) : [];
     }
 
-    /** @param list<int> $groups @return list<int> */
+    /**
+     * @param list<int> $groups
+     * @return list<int>
+     */
     private function members(array $groups): array
     {
         $groups = $this->withSubgroups(array_values(array_filter($groups, static fn(int $g) => $g > 0)));
