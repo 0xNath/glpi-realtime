@@ -756,7 +756,20 @@ Session::$interface = 'central';
 
 // Fail-open when Valkey is down (no exception thrown).
 if ($hasNativeRedis) {
+    // A client whose connection failed: a never-connected phpredis 6 client would lazily
+    // connect to 127.0.0.1:6379 and reach any Valkey running on the machine.
     $broken = new Redis();
+    try {
+        $broken->connect("$dir/absent.sock");
+    } catch (Throwable) {
+    }
+    $brokenIsDown = false;
+    try {
+        $broken->ping();
+    } catch (Throwable) {
+        $brokenIsDown = true;
+    }
+    check($brokenIsDown, 'the simulated outage client cannot reach any Valkey');
     Valkey::$override = $broken;
 } else {
     $rtClient->throwOnOp = true;
