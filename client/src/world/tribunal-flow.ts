@@ -109,6 +109,8 @@ export class TribunalFlow {
   private assignEnabled = false;
   private error: string | null = null;
   private run: Running | null = null;
+  /** True while join() is in flight: GLPI may still answer with the previous match. */
+  private joining = false;
   /** Matches already played (their record outlives them in GLPI). */
   private readonly seen = new Set<string>();
   private accepting = false;
@@ -168,6 +170,7 @@ export class TribunalFlow {
     this.lobby = [];
     this.startsInMs = null;
     this.syncPolling();
+    this.joining = true;
     try {
       await this.o.tribunal.join();
     } catch {
@@ -176,6 +179,8 @@ export class TribunalFlow {
         this.error = this.t.joinFailed;
         this.syncPolling();
       }
+    } finally {
+      this.joining = false;
     }
   }
 
@@ -205,6 +210,9 @@ export class TribunalFlow {
       // teleport into, or referee, a match whose game it did not run.
       if (!s.verdict && m.starts_at >= this.o.now() - LATE_JOIN_MS) {
         this.start(m);
+      } else if (this.joining || (s.lobby ?? []).some((p) => p.id === this.o.selfId)) {
+        // A leftover from an earlier match (GLPI keeps it until join() replaces it, or lists
+        // this user in its lobby already): keep waiting for the next one.
       } else {
         // GLPI took this user out of the lobby for that match: never wait there for another.
         this.phase = this.inRoom ? "consent" : "outside";

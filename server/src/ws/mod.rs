@@ -355,6 +355,9 @@ mod game_bucket_tests {
         }
         let ms = |n: u64| t0 + Duration::from_millis(n);
         assert!(b.take(ms(150)), "one refill at 100 ms");
-        assert!(b.take(ms(200)), "the 150 ms check kept the 50 ms already elapsed");
+        assert!(
+            b.take(ms(200)),
+            "the 150 ms check kept the 50 ms already elapsed"
+        );
     }
 }

@@ -26,6 +26,8 @@ interface Harness {
   verdictFails: { count: number };
   net: { gameRejected: boolean };
   acceptReply: { value: AcceptReply };
+  /** While set, join() waits for it: lets a state arrive before GLPI has the user in its lobby. */
+  joinGate: { wait: Promise<void> | null };
 }
 
 function harness(selfId: number): Harness {
@@ -38,11 +40,15 @@ function harness(selfId: number): Harness {
   h.present = [selfId];
   h.clock = { now: START - 10_000 };
   h.verdictFails = { count: 0 };
+  h.joinGate = { wait: null };
   h.acceptReply = { value: { ok: true, outcome: "assigned", url: "/front/ticket.form.php?id=7" } };
   h.flow = new TribunalFlow({
     selfId,
     tribunal: {
-      join: async () => void h.calls.join++,
+      join: async () => {
+        h.calls.join++;
+        if (h.joinGate.wait) await h.joinGate.wait;
+      },
       leave: async () => void h.calls.leave++,
       verdict: async (m: string, loser: number, absent: number[]) => {
         h.calls.verdicts.push([m, loser, absent]);
@@ -418,6 +424,35 @@ test("flow: a fresh flow never replays a match that already has a verdict", asyn
     // The loser may still accept the existing verdict; the others see nothing.
     assert.equal(h.flow.view().verdict?.canAccept ?? false, loser === 1);
   }
+});
+
+test("flow: consenting again within the match's lifetime waits in the lobby while join is pending", async () => {
+  // The previous match (already judged) is still in GLPI's state until join() replaces it:
+  // a poll answered before join must not send the player back to the consent prompt.
+  const h = harness(1);
+  let release!: () => void;
+  h.joinGate.wait = new Promise<void>((r) => (release = r));
+  h.flow.enterRoom();
+  const consenting = h.flow.consent();
+  h.clock.now = START + 60_000;
+  h.flow.onState(state({ match: match(), verdict: { loser: 2 } }));
+  assert.equal(h.flow.view().phase, "lobby", "still waiting in the lobby");
+  release();
+  await consenting;
+  h.flow.onState(state({ lobby: [{ id: 1, name: "Alice" }] }));
+  assert.equal(h.flow.view().phase, "lobby", "still in the lobby once GLPI has the user");
+  assert.deepEqual(h.teleports, []);
+});
+
+test("flow: a judged match in the state is ignored while GLPI lists the user in its lobby", async () => {
+  const h = harness(1);
+  h.flow.enterRoom();
+  await h.flow.consent();
+  h.clock.now = START + 60_000;
+  h.flow.onState(state({ lobby: [{ id: 1, name: "Alice" }], match: match(), verdict: { loser: 2 } }));
+  assert.equal(h.flow.view().phase, "lobby", "a leftover match does not pull the user out of the lobby");
+  assert.deepEqual(h.teleports, []);
+  assert.deepEqual(h.calls.verdicts, []);
 });
 
 test("flow: a fresh flow never joins a match that started more than 2 s ago", async () => {
