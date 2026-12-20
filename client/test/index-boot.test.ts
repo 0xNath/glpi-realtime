@@ -33,19 +33,35 @@ const inboxList = { enabled: true, items: [], objects: {}, users: {}, counts: { 
 
 let entry: { start: () => Promise<void>; autostart: () => void } | null = null;
 /** Loads index.ts into `html`, GLPI's endpoints answering with `endpoints` (path → body). */
-async function boot(t: TestContext, html: string, endpoints: Record<string, unknown> = {}, lang = "en") {
+async function boot(
+  t: TestContext,
+  html: string,
+  endpoints: Record<string, unknown> = {},
+  lang = "en",
+  opts: { search?: string; frameElement?: Element | null; parent?: unknown } = {},
+) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const { window, document } = page(html.replace("<html>", `<html lang="${lang}">`));
-  // linkedom's windows share Node's global object: the previous page's client would
-  // look like this one's (index.ts starts once per page).
+  // linkedom's windows share Node's global object: the previous page's client (or mock
+  // frameElement/parent) would look like this one's (index.ts starts once per page).
   delete (window as any).glpiRealtime;
+  delete (window as any).frameElement;
+  delete (globalThis as any).frameElement;
+  delete (window as any).parent;
+  delete (globalThis as any).parent;
+  if (opts.frameElement !== undefined) {
+    Object.defineProperty(window, "frameElement", { value: opts.frameElement, configurable: true });
+  }
+  if (opts.parent !== undefined) {
+    Object.defineProperty(window, "parent", { value: opts.parent, configurable: true });
+  }
   Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
   FakeWs.all = [];
   const fetched: { url: string; method: string; body: string | undefined }[] = [];
   const store = new Map<string, string>();
   Object.assign(window, { WebSocket: FakeWs, CFG_GLPI: { root_doc: "/glpi" } });
   Object.assign(globalThis, {
-    location: { protocol: "https:", host: "glpi.test", href: "", pathname: "/glpi/front/ticket.form.php" },
+    location: { protocol: "https:", host: "glpi.test", href: "", pathname: "/glpi/front/ticket.form.php", search: opts.search ?? "" },
     localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) },
     MutationObserver: window.MutationObserver,
     fetch: async (url: string, init: RequestInit = {}) => {
@@ -62,7 +78,10 @@ async function boot(t: TestContext, html: string, endpoints: Record<string, unkn
     },
   });
   t.after(() => {
-    for (const k of ["location", "localStorage", "MutationObserver", "fetch"]) delete (globalThis as any)[k];
+    for (const k of ["location", "localStorage", "MutationObserver", "fetch", "frameElement", "parent"]) {
+      delete (window as any)[k];
+      delete (globalThis as any)[k];
+    }
   });
   if (!entry) {
     // The first page loads the bundle while GLPI's page is still loading: it starts on
@@ -543,5 +562,59 @@ test("notifications page fetches inbox.php once on boot, initial hello skips red
     st.mock.timers.tick(3_500);
     await loggedOut.flush();
     assert.equal((loggedOut.window as any).glpiRealtime.state, "revoked", "opaqueredirect status 0 definitively revokes");
+  });
+});
+
+test("GLPI modals and embedded frames do not boot the client or render a floating bell", async (t) => {
+  await t.test("body.in_modal (e.g. category add-on-the-fly or display preferences modal): no bell, no client", async (st) => {
+    const MODAL = `<!doctype html><html><head></head><body class="in_modal"><div id="page"><form><input name="name"></form></div></body></html>`;
+    const { window, document, fetched } = await boot(st, MODAL, { "inbox.php": inboxList });
+    assert.equal(document.querySelector(".glpi-rt-bell") === null, true, "no floating bell inside modal");
+    assert.equal((window as any).glpiRealtime === undefined, true, "realtime client does not boot inside modal");
+    assert.equal(FakeWs.all.length, 0, "no WebSocket opened inside modal");
+    assert.equal(fetched.some((f) => f.url.includes("inbox.php")), false, "no inbox.php fetch inside modal");
+  });
+
+  await t.test("body.iframed (embedded dashboard): no bell, no client", async (st) => {
+    const IFRAMED = `<!doctype html><html><head></head><body class="iframed"><div id="page"></div></body></html>`;
+    const { window, document, fetched } = await boot(st, IFRAMED, { "inbox.php": inboxList });
+    assert.equal(document.querySelector(".glpi-rt-bell") === null, true, "no floating bell inside iframed view");
+    assert.equal((window as any).glpiRealtime === undefined, true, "realtime client does not boot inside iframed view");
+    assert.equal(fetched.length, 0, "no plugin AJAX requests inside iframed view");
+  });
+
+  await t.test("Html::popHeader without in_modal class (body > div#page without div.page): no bell, no client", async (st) => {
+    const POPUP = `<!doctype html><html><head></head><body><div id="page"><form><input name="name"></form></div></body></html>`;
+    const { window, document, fetched } = await boot(st, POPUP, { "inbox.php": inboxList });
+    assert.equal(document.querySelector(".glpi-rt-bell") === null, true, "no floating bell in popHeader popup");
+    assert.equal((window as any).glpiRealtime === undefined, true, "realtime client does not boot in popHeader popup");
+    assert.equal(fetched.length, 0, "no plugin AJAX requests in popHeader popup");
+  });
+
+  await t.test("?_in_modal=1 query parameter suppresses boot even without body.in_modal", async (st) => {
+    const { window, document, fetched } = await boot(st, TICKET, { "inbox.php": inboxList }, "en", { search: "?_in_modal=1" });
+    assert.equal(document.querySelector(".glpi-rt-bell") === null, true, "no bell with ?_in_modal=1");
+    assert.equal((window as any).glpiRealtime === undefined, true, "no client with ?_in_modal=1");
+    assert.equal(FakeWs.all.length, 0, "no WebSocket with ?_in_modal=1");
+    assert.equal(fetched.length, 0, "no fetch with ?_in_modal=1");
+  });
+
+  await t.test("same-origin iframe inside .modal (e.g. Infocom without _in_modal/in_modal): no bell, no client", async (st) => {
+    const host = page(`<!doctype html><html><head></head><body><div class="modal"><div class="modal-body"><iframe id="f"></iframe></div></div></body></html>`);
+    const iframeEl = host.document.getElementById("f");
+    const INFOCOM = `<!doctype html><html><head></head><body><form><input name="name"></form></body></html>`;
+    const { window, document, fetched } = await boot(st, INFOCOM, { "inbox.php": inboxList }, "en", { frameElement: iframeEl, parent: {} });
+    assert.equal(document.querySelector(".glpi-rt-bell") === null, true, "no bell inside .modal iframe");
+    assert.equal((window as any).glpiRealtime === undefined, true, "no client inside .modal iframe");
+    assert.equal(FakeWs.all.length, 0, "no WebSocket inside .modal iframe");
+    assert.equal(fetched.length, 0, "no fetch inside .modal iframe");
+  });
+
+  await t.test("full GLPI page in a non-GLPI portal iframe still boots and docks the bell (and prior frameElement did not leak)", async (st) => {
+    const host = page(`<!doctype html><html><head></head><body><iframe id="portal"></iframe></body></html>`);
+    const iframeEl = host.document.getElementById("portal");
+    const { window, document } = await boot(st, TICKET, { "inbox.php": inboxList }, "en", { frameElement: iframeEl, parent: {} });
+    assert.equal(document.querySelector(".glpi-rt-bell.is-docked") !== null, true, "docked bell renders in non-GLPI portal iframe");
+    assert.equal((window as any).glpiRealtime !== undefined, true, "client boots normally in non-GLPI portal iframe");
   });
 });

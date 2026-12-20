@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { itemTarget, itilTarget } from "../src/editor.ts";
-import { AnchorReporter, bellProblems, checkPage, listProblems, type Missing } from "../src/glpi.ts";
+import { AnchorReporter, bellProblems, checkPage, isModalContext, listProblems, type Missing } from "../src/glpi.ts";
 import { page } from "./dom.ts";
 
 // What the client expects of GLPI's pages: reported only when the plugin's own markers
@@ -94,4 +94,67 @@ test("other items: the marked form when it saves the item, else the form with it
   assert.equal(itemTarget(marked, "Computer:7").form()?.getAttribute("id"), "f1");
   const unmarked = doc(`<form id="f2"><input type="hidden" name="id" value="7"><button name="update">Save</button></form>`);
   assert.equal(itemTarget(unmarked, "Computer:7").form()?.getAttribute("id"), "f2");
+});
+
+test("isModalContext detects GLPI modals, popHeader popups, and nested GLPI iframes without blocking external portals", () => {
+  const mk = (html: string, winExtra: Record<string, unknown> = {}) => {
+    const { window, document } = page(html);
+    const win = Object.assign(Object.create(window), {
+      location: { search: "" },
+      frameElement: null,
+      parent: null,
+      ...winExtra,
+    }) as Window;
+    if (!winExtra.parent) (win as any).parent = win;
+    return isModalContext(win, document);
+  };
+
+  const NORMAL = `<!doctype html><html><head></head><body><div class="page"><header><div></div></header><main id="page"></main></div></body></html>`;
+  assert.equal(mk(NORMAL), false, "normal top-level GLPI page");
+
+  assert.equal(mk(`<!doctype html><html><head></head><body class="in_modal"><div id="page"></div></body></html>`), true, "body.in_modal");
+  assert.equal(mk(`<!doctype html><html><head></head><body class="iframed"><div id="page"></div></body></html>`), true, "body.iframed");
+  assert.equal(mk(`<!doctype html><html><head></head><body><div id="page"></div></body></html>`), true, "Html::popHeader without in_modal class");
+
+  assert.equal(mk(NORMAL, { location: { search: "?_in_modal=1" } }), true, "_in_modal=1 query param");
+  assert.equal(mk(NORMAL, { location: { search: "?id=5&_in_modal=true" } }), true, "_in_modal=true query param");
+  assert.equal(mk(NORMAL, { location: { search: "?_in_modal=0" } }), false, "_in_modal=0 is not a modal");
+  assert.equal(mk(NORMAL, { location: { search: "?_in_modal=false" } }), false, "_in_modal=false is not a modal");
+  assert.equal(mk(NORMAL, { location: { search: "?_in_modal=" } }), false, "empty _in_modal is not a modal");
+
+  // Same-origin iframe inside a Bootstrap .modal (e.g. Infocom or post-submit redirect dropping _in_modal).
+  const modalHost = page(`<!doctype html><html><head></head><body><div class="modal"><div class="modal-body"><iframe id="f"></iframe></div></div></body></html>`);
+  assert.equal(
+    mk(NORMAL, { frameElement: modalHost.document.getElementById("f"), parent: {} }),
+    true,
+    "iframe inside .modal",
+  );
+
+  // Same-origin iframe hosted inside another GLPI page (e.g. third-party plugin iframe modal without .modal class).
+  const plainHost = page(`<!doctype html><html><head></head><body><iframe id="f"></iframe></body></html>`);
+  assert.equal(
+    mk(NORMAL, { frameElement: plainHost.document.getElementById("f"), parent: { CFG_GLPI: {} } }),
+    true,
+    "iframe hosted by a GLPI parent (CFG_GLPI)",
+  );
+  assert.equal(
+    mk(NORMAL, { frameElement: plainHost.document.getElementById("f"), parent: { glpiRealtime: {} } }),
+    true,
+    "iframe hosted by a GLPI parent (glpiRealtime)",
+  );
+
+  // Full GLPI embedded in an external (non-GLPI) portal iframe must stay enabled.
+  assert.equal(
+    mk(NORMAL, { frameElement: plainHost.document.getElementById("f"), parent: {} }),
+    false,
+    "same-origin non-GLPI portal iframe is not treated as a modal",
+  );
+  const crossOriginWin = Object.create(page(NORMAL).window);
+  Object.defineProperty(crossOriginWin, "frameElement", {
+    get() {
+      throw new Error("SecurityError");
+    },
+  });
+  Object.defineProperty(crossOriginWin, "location", { value: { search: "" } });
+  assert.equal(isModalContext(crossOriginWin as Window, page(NORMAL).document), false, "cross-origin portal iframe stays enabled");
 });

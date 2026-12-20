@@ -499,7 +499,7 @@ export class Bell {
     this.root = h("div", { class: "glpi-rt-bell" }, button, this.panel);
     this.docked = dock(doc, this.root);
     if (!this.docked) {
-      // No GLPI header (popups, pages without GLPI's layout): floating, bottom right.
+      // No matching GLPI header (e.g. custom layout or changed header markup): floating, bottom right.
       this.root.replaceChildren(this.panel, button);
       if (storage("glpi-rt-bell-min") === "1") this.root.classList.add("is-minimized");
       doc.body.appendChild(this.root);
@@ -915,7 +915,7 @@ export class Bell {
  * (`body > div.page > div.secondary-bar > div`). The search block carries the `ms-*-auto`
  * that pushes it right: the bell takes it over so that both stay together on the right.
  * Without the search (global search off, simplified interface): left of the user menu, in
- * the header. Returns false when there is no GLPI header (popups).
+ * the header. Returns false when no matching GLPI header is present.
  */
 export function dock(doc: Document, bell: HTMLElement): boolean {
   for (const selector of [SEL.headerBar, SEL.secondaryBar]) {

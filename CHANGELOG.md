@@ -4,6 +4,15 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+- **No floating notification bell in GLPI modals**: modal windows opened inside GLPI
+  (such as adding an ITIL category on the fly from a ticket, display preferences, or
+  Infocom modals) no longer load the browser client when `_in_modal=1` is set and skip
+  booting inside modal / `Html::popHeader()` / nested GLPI iframes, preventing the
+  floating bell from appearing in the modal corner while leaving full GLPI pages
+  (including those embedded in external portals) unchanged.
+
 ## 1.3.0 (2026-12-10)
 
 Configuration: no changes required. The new setting `tribunal_assign` stays off; turn it
