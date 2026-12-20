@@ -216,6 +216,19 @@ check(
     'setup.php registers CHANGE_PROFILE and CHANGE_ENTITY hooks for immediate scope revocation'
 );
 
+// --- Request::inModal detection -----------------------------------------------------
+check(GlpiPlugin\Realtime\Request::inModal(['_in_modal' => '1']) === true, 'Request::inModal accepts string "1"');
+check(GlpiPlugin\Realtime\Request::inModal(['_in_modal' => 1]) === true, 'Request::inModal accepts integer 1');
+check(GlpiPlugin\Realtime\Request::inModal(['_in_modal' => true]) === true, 'Request::inModal accepts bool true');
+check(GlpiPlugin\Realtime\Request::inModal(['_in_modal' => 'true']) === true, 'Request::inModal accepts string "true"');
+check(GlpiPlugin\Realtime\Request::inModal(['_in_modal' => '0']) === false, 'Request::inModal rejects string "0"');
+check(GlpiPlugin\Realtime\Request::inModal(['_in_modal' => 0]) === false, 'Request::inModal rejects integer 0');
+check(GlpiPlugin\Realtime\Request::inModal(['_in_modal' => false]) === false, 'Request::inModal rejects bool false');
+check(GlpiPlugin\Realtime\Request::inModal(['_in_modal' => 'false']) === false, 'Request::inModal rejects string "false"');
+check(GlpiPlugin\Realtime\Request::inModal(['_in_modal' => '']) === false, 'Request::inModal rejects empty string');
+check(GlpiPlugin\Realtime\Request::inModal(['_in_modal' => ['1']]) === false, 'Request::inModal ignores non-scalar arrays');
+check(GlpiPlugin\Realtime\Request::inModal([]) === false, 'Request::inModal defaults to false when absent');
+
 // --- Request::jsonBody bounded reader ----------------------------------------------
 check(GlpiPlugin\Realtime\Request::jsonBody(64, '{"a":1}') === ['ok' => true, 'status' => 200, 'data' => ['a' => 1]], 'Request::jsonBody parses valid JSON object');
 check(GlpiPlugin\Realtime\Request::jsonBody(64, '') === ['ok' => true, 'status' => 200, 'data' => []], 'Request::jsonBody accepts empty body');

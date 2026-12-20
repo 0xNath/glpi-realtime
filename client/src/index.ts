@@ -8,7 +8,7 @@ import { InboxApi, type InboxList, labelsFor } from "./inbox.ts";
 import { FieldsEditor, targetFor } from "./editor.ts";
 import { applyCatalog, needsCatalog } from "./i18n.ts";
 import { ListPresence, rowKey } from "./list.ts";
-import { AnchorReporter, bellProblems, checkPage, listProblems, MARK, SEL, timelineProblems, userIdFromScope, userScope } from "./glpi.ts";
+import { AnchorReporter, bellProblems, checkPage, isModalContext, listProblems, MARK, SEL, timelineProblems, userIdFromScope, userScope } from "./glpi.ts";
 import { LiveTimeline, TIMELINE_EVENTS } from "./timeline.ts";
 import { Toasts } from "./notifications.ts";
 import { InboxPage } from "./page.ts";
@@ -509,6 +509,7 @@ function boot(): void {
  * per page when the bundle loads (below); exported for the tests, which load several pages.
  */
 export async function start(): Promise<void> {
+  if (isModalContext(window, document)) return;
   const lang = document.documentElement.lang || navigator.language || "en";
   if (needsCatalog(lang)) {
     const root: string = window.CFG_GLPI?.root_doc ?? "";

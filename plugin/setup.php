@@ -18,6 +18,7 @@ use GlpiPlugin\Realtime\ConcurrencyGuard;
 use GlpiPlugin\Realtime\Events;
 use GlpiPlugin\Realtime\Grants;
 use GlpiPlugin\Realtime\ProfileTab;
+use GlpiPlugin\Realtime\Request;
 use GlpiPlugin\Realtime\SessionToken;
 use GlpiPlugin\Realtime\Settings;
 use GlpiPlugin\Realtime\SolutionGuard;
@@ -89,8 +90,9 @@ function plugin_init_realtime(): void
         // after it never run: what the mail collector or any task changed went unnoticed.
         Events::ensureFlush();
 
-        // Users whose profile lacks the right (Access) get no script or stylesheet: GLPI as without us.
-        if (!Access::allowed()) {
+        // Users whose profile lacks the right (Access) — or GLPI modal popups (`_in_modal=1`),
+        // whose parent GLPI page already runs the client — get no script or stylesheet.
+        if (!Access::allowed() || Request::inModal()) {
             unset($PLUGIN_HOOKS[Hooks::ADD_JAVASCRIPT]['realtime'], $PLUGIN_HOOKS[Hooks::ADD_CSS]['realtime']);
         } else {
             // Where the client opens its WebSocket: the setting that is also the session

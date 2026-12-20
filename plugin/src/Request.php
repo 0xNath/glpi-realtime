@@ -9,14 +9,38 @@ declare(strict_types=1);
 namespace GlpiPlugin\Realtime;
 
 /**
- * Bounded JSON request body reader for plugin AJAX endpoints.
- * Caps `php://input` reads to prevent oversized payload memory spikes, distinguishes
- * 413 (Payload Too Large) from 400 (malformed / non-object JSON), and enforces strict typing.
+ * HTTP request helpers for plugin endpoints and setup hooks:
+ * - `inModal()`: detects GLPI modal requests (`_in_modal=1`) safely across scalar types.
+ * - `jsonBody()`: bounded JSON object reader for AJAX endpoints (caps `php://input` reads,
+ *   distinguishes 413 from 400, and enforces strict typing).
  */
 final class Request
 {
     /** @internal tests: the request body used when no $raw is given (null: php://input) */
     public static ?string $body = null;
+
+    /**
+     * Whether the current GLPI request is rendered inside a modal window (`_in_modal=1`).
+     * Matches GLPI's `Html::header()` / `DropdownFormController` convention while safely
+     * ignoring non-scalar or falsy (`0`, `false`, empty) values.
+     *
+     * @param array<array-key, mixed>|null $request Optional override for unit tests (defaults to `$_REQUEST`).
+     */
+    public static function inModal(?array $request = null): bool
+    {
+        $raw = $request !== null ? ($request['_in_modal'] ?? null) : ($_REQUEST['_in_modal'] ?? null);
+        if (is_bool($raw)) {
+            return $raw;
+        }
+        if (is_int($raw)) {
+            return $raw !== 0;
+        }
+        if (is_string($raw)) {
+            $v = strtolower(trim($raw));
+            return $v !== '' && $v !== '0' && $v !== 'false';
+        }
+        return false;
+    }
 
     /**
      * Reads and decodes a JSON object request body bounded to `$maxBytes` (at most 1 MiB).

@@ -172,6 +172,22 @@ check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime']['Ticket']), 'Concu
 check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']['Ticket_User']), 'ConcurrencyGuard actor baseline hooks stay registered when only timeline is disabled');
 check(!isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_ADD]['realtime']['ITILSolution']), 'SolutionGuard not registered when feature_timeline=0');
 
+// GLPI modal requests (`_in_modal=1`): no client JS/CSS/header tags, server-side guards stay active.
+Config::$values = [];
+Settings::reset();
+$_REQUEST['_in_modal'] = '1';
+$PLUGIN_HOOKS = [];
+plugin_init_realtime();
+check(!isset($PLUGIN_HOOKS[Hooks::ADD_JAVASCRIPT]['realtime']), 'no client JS enqueued in _in_modal=1 requests');
+check(!isset($PLUGIN_HOOKS[Hooks::ADD_CSS]['realtime']), 'no client CSS enqueued in _in_modal=1 requests');
+check(!isset($PLUGIN_HOOKS[Hooks::ADD_HEADER_TAG]['realtime']), 'no realtime header tags emitted in _in_modal=1 requests');
+check(isset($PLUGIN_HOOKS[Hooks::PRE_ITEM_UPDATE]['realtime']['Ticket']), 'ConcurrencyGuard stays active in _in_modal=1 requests');
+$_REQUEST['_in_modal'] = '0';
+$PLUGIN_HOOKS = [];
+plugin_init_realtime();
+check(isset($PLUGIN_HOOKS[Hooks::ADD_JAVASCRIPT]['realtime']), 'client JS still enqueued when _in_modal=0');
+unset($_REQUEST['_in_modal']);
+
 // --- allowed_groups setting and form validation ---------------------------------------
 Config::$values = [];
 Settings::reset();

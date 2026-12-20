@@ -208,6 +208,71 @@ test("observer, document, pending reason, followups (folded), planning and appro
   await expect(panel.locator(`.glpi-rt-n[data-key="Ticket:${items.notifyTicket}"]`)).toContainText(/Approval still waiting|Validation toujours en attente/);
 });
 
+test("the bell never appears inside GLPI modal windows (category add-on-the-fly and display preferences)", async ({ browser, item }) => {
+  const ticket = await item("ticket");
+  test.skip(!ticket.id, "RT_TICKET_ID is not set");
+  // Bob is admin and can add ITIL categories on the fly from a ticket form.
+  const bob = await login(browser, "bob");
+  await goto(bob.page, `/front/ticket.form.php?id=${ticket.id}`);
+  await expect(bob.page.locator(".glpi-rt-bell.is-docked")).toBeVisible();
+
+  const iframeInboxRequests: string[] = [];
+  bob.page.on("request", (req) => {
+    if (req.url().includes("/plugins/realtime/ajax/inbox.php") && req.frame() !== bob.page.mainFrame()) {
+      iframeInboxRequests.push(req.url());
+    }
+  });
+
+  // 1. Add-on-the-fly ITIL category modal (`_in_modal=1`, Ajax::createIframeModalWindow).
+  const addCatBtn = bob.page.locator('[data-bs-target^="#add_dropdown_itilcategories_id"]').first();
+  await expect(addCatBtn).toBeVisible();
+  const modalTarget = await addCatBtn.getAttribute("data-bs-target");
+  expect(modalTarget).toBeTruthy();
+  await addCatBtn.click();
+  const catIframe = bob.page.locator(`${modalTarget} iframe`).first();
+  await expect(catIframe).toBeVisible();
+  const catFrame = bob.page.frameLocator(`${modalTarget} iframe`).first();
+  await expect(catFrame.locator("form").first()).toBeVisible();
+  await expect
+    .poll(() =>
+      catIframe.evaluate(
+        (el: HTMLIFrameElement) =>
+          Boolean(el.contentDocument?.URL.includes("itilcategory.form.php") && el.contentDocument.readyState === "complete"),
+      ),
+    )
+    .toBe(true);
+  await expect(catFrame.locator('script[src*="realtime.js"]')).toHaveCount(0);
+  await expect(catFrame.locator(".glpi-rt-bell")).toHaveCount(0);
+  expect(await catIframe.evaluate((el: HTMLIFrameElement) => Boolean((el.contentWindow as Window & { glpiRealtime?: unknown })?.glpiRealtime))).toBe(false);
+  // Parent ticket page still keeps its docked bell.
+  await expect(bob.page.locator(".glpi-rt-bell.is-docked")).toBeVisible();
+
+  // 2. Display preferences modal on ticket search (iframe without `_in_modal=1` in its URL):
+  // PHP still enqueues realtime.js, and the client's isModalContext() guard suppresses booting.
+  await goto(bob.page, "/front/ticket.php");
+  await expect(bob.page.locator(".glpi-rt-bell.is-docked")).toBeVisible();
+  const dispBtn = bob.page.locator("button.show_displaypreference_modal").first();
+  await expect(dispBtn).toBeVisible();
+  await dispBtn.click();
+  const dpIframe = bob.page.locator('iframe[data-testid="display-preference-iframe"]').first();
+  await expect(dpIframe).toBeVisible();
+  const dpFrame = bob.page.frameLocator('iframe[data-testid="display-preference-iframe"]').first();
+  // Wait on real displaypreference.form.php content (not the initial about:blank iframe document).
+  await expect(dpFrame.locator("body.in_modal #page")).toBeVisible();
+  await expect
+    .poll(() =>
+      dpIframe.evaluate(
+        (el: HTMLIFrameElement) =>
+          Boolean(el.contentDocument?.URL.includes("displaypreference.form.php") && el.contentDocument.readyState === "complete"),
+      ),
+    )
+    .toBe(true);
+  await expect(dpFrame.locator('script[src*="realtime.js"]')).toHaveCount(1);
+  await expect(dpFrame.locator(".glpi-rt-bell")).toHaveCount(0);
+  expect(await dpIframe.evaluate((el: HTMLIFrameElement) => Boolean((el.contentWindow as Window & { glpiRealtime?: unknown })?.glpiRealtime))).toBe(false);
+  expect(iframeInboxRequests, "no modal iframe may fetch ajax/inbox.php").toEqual([]);
+});
+
 /** Sets the user's menu layout (GLPI's preferences, Personalization); returns the previous one. */
 async function setLayout(page: Page, layout: "vertical" | "horizontal"): Promise<string> {
   await goto(page, "/front/preference.php?forcetab=Config$1");

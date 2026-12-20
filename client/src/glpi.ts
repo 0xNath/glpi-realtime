@@ -18,6 +18,9 @@ export const SEL = {
   headerBar: "body > div.page > header > div",
   secondaryBar: "body > div.page > div.secondary-bar > div",
   header: "body > div.page > header",
+  /** Standard GLPI page layout wrapper vs. Html::popHeader() / popup body root. */
+  pageWrapper: "body > div.page",
+  popupBody: "body > div#page",
   search: "form[role=search]",
   userMenu: ".user-menu",
   /** Item pages: the title bar (assets...), the ITIL layout. */
@@ -150,4 +153,51 @@ export function userScope(doc: Document): string | null {
 export function userIdFromScope(scope: string | null): number | null {
   const m = scope ? /^u([1-9]\d*):/.exec(scope) : null;
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * Whether this document is rendered inside a GLPI modal or embedded popup frame (e.g.
+ * "add on the fly" dropdown forms, display preferences, Infocom modals, embedded
+ * dashboards) where the parent GLPI page already runs the client and no floating bell
+ * or duplicate toasts should appear.
+ *
+ * Full GLPI embedded inside an external (non-GLPI) portal iframe is not treated as a
+ * modal: cross-origin frames have `frameElement === null`, and same-origin non-GLPI
+ * parents neither wrap the iframe in `.modal` nor expose `CFG_GLPI` / `glpiRealtime`.
+ */
+export function isModalContext(win: Window, doc: Document): boolean {
+  const body = doc.body;
+  if (body?.classList?.contains("in_modal") || body?.classList?.contains("iframed")) {
+    return true;
+  }
+  // GLPI's Html::popHeader() (even when called with $in_modal = false) renders
+  // `<body><div id="page">` directly without `<div class="page">`.
+  if (Boolean(doc.querySelector?.(SEL.popupBody)) && !doc.querySelector?.(SEL.pageWrapper)) {
+    return true;
+  }
+  try {
+    const search = win.location?.search ?? (typeof location !== "undefined" ? location.search : "") ?? "";
+    if (search) {
+      const flag = new URLSearchParams(search).get("_in_modal");
+      if (flag !== null) {
+        const v = flag.trim().toLowerCase();
+        if (v !== "" && v !== "0" && v !== "false") return true;
+      }
+    }
+  } catch {
+    /* opaque or unavailable location */
+  }
+  try {
+    const frame = win.frameElement;
+    if (frame) {
+      if (frame.closest?.(".modal")) return true;
+      const parent = win.parent as (Window & { CFG_GLPI?: unknown; glpiRealtime?: unknown }) | null;
+      if (parent && parent !== win && (parent.CFG_GLPI !== undefined || parent.glpiRealtime !== undefined)) {
+        return true;
+      }
+    }
+  } catch {
+    /* cross-origin frame: leave full GLPI pages embedded in external portals working */
+  }
+  return false;
 }
