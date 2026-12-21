@@ -4,7 +4,7 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 1.3.1 (2026-12-21)
 
 - **No floating notification bell in GLPI modals**: modal windows opened inside GLPI
   (such as adding an ITIL category on the fly from a ticket, display preferences, or
