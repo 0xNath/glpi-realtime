@@ -42,7 +42,7 @@ jobs:
           docker rm "$id"
           valkey-server --version
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
         with:
           toolchain: stable
           components: clippy, rustfmt
@@ -62,7 +62,7 @@ jobs:
           path: ~/.cache/glpi-realtime
           key: glpi-sources-${{ hashFiles('scripts/phpstan.sh') }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -96,7 +96,7 @@ jobs:
           id=$(docker create "$img")
           sudo docker cp "$id":/usr/local/bin/valkey-server /usr/local/bin/valkey-server
           docker rm "$id"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
         with:
           toolchain: stable
           components: llvm-tools-preview
@@ -104,7 +104,7 @@ jobs:
         with:
           workspaces: server
           key: coverage
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-llvm-cov@0.9.1
       # The plugin's tests (pcov: their coverage), and the interoperability tests, which run
@@ -114,7 +114,7 @@ jobs:
           php-version: "8.4"
           extensions: redis, igbinary
           coverage: pcov
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -165,7 +165,7 @@ jobs:
         with:
           path: server/target/x86_64-unknown-linux-musl/release/glpi-realtime
           key: server-musl-bin-${{ hashFiles('server/**', '!server/target/**') }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
         if: steps.bin.outputs.cache-hit != 'true'
         with:
           toolchain: stable
@@ -246,7 +246,7 @@ jobs:
         run: echo "UPGRADE_FROM=$(git describe --tags --abbrev=0 --match 'v*' HEAD^)" >> "$GITHUB_ENV"
       - name: Disposable GLPI ${{ matrix.glpi }}, plugin checks
         run: e2e/env/up.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -391,7 +391,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -415,7 +415,7 @@ jobs:
           sudo docker cp "$id":/usr/local/bin/valkey-server /usr/local/bin/valkey-server
           docker rm "$id"
           valkey-server --port 0 --unixsocket /tmp/valkey.sock --save "" --appendonly no --daemonize yes
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -440,7 +440,7 @@ jobs:
           sudo docker cp "$id":/usr/local/bin/valkey-server /usr/local/bin/valkey-server
           docker rm "$id"
           valkey-server --port 0 --unixsocket /tmp/valkey.sock --save "" --appendonly no --daemonize yes
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -456,10 +456,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
         with:
           toolchain: nightly
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-fuzz@0.13.2
       - name: Fuzz
@@ -486,7 +486,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-deny@0.20.2
       - name: Rust dependencies (advisories, licenses, sources, duplicates)
@@ -517,12 +517,12 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$ver" ] || { echo "::error::tag $GITHUB_REF_NAME does not match plugin version v$ver"; exit 1; }
       - id: arch
         run: echo "arch=$(uname -m)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
         with:
           toolchain: stable
           targets: ${{ steps.arch.outputs.arch }}-unknown-linux-musl
       - run: sudo apt-get update -qq && sudo apt-get install -y musl-tools gettext
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: npm ci
@@ -576,7 +576,7 @@ jobs:
             dist/*.tar.*
             dist/*.deb
             dist/*.rpm
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             dist/*.tar.*
@@ -696,7 +696,7 @@ jobs:
           docker run --rm -e GLPI_RT_SECURITY__ALLOWED_ORIGINS='["https://glpi.example.org"]' "$image" --check
       - name: Disposable GLPI with the release installed
         run: e2e/env/up.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
