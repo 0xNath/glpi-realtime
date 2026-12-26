@@ -4,6 +4,13 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+- **Presence user cards on GLPI 12.0.4+ and GLPI 13**: load hovered colleague info cards
+  from GLPI's `/User/InfoCard/{id}` endpoint (which does not require reauthentication) and
+  fall back to `ajax/comments.php` on GLPI 11 and GLPI 12.0.0–12.0.3, restoring hover user
+  cards after GLPI's user infocard rights/reauthentication hardening.
+
 ## 1.3.1 (2026-12-21)
 
 - **No floating notification bell in GLPI modals**: modal windows opened inside GLPI

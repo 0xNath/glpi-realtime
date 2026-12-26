@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 
-import { render, setLockHolder, setStatus } from "../src/presence.ts";
+import { _resetCardCache, render, setLockHolder, setStatus } from "../src/presence.ts";
 import type { PresenceUser } from "../src/protocol.ts";
 import { event, page } from "./dom.ts";
 
@@ -34,6 +34,7 @@ function itemPage(t: TestContext) {
     },
   };
   t.after(() => {
+    _resetCardCache();
     delete (globalThis as any).jQuery;
     delete (globalThis as any).bootstrap;
     delete (globalThis as any).CFG_GLPI;
@@ -42,7 +43,7 @@ function itemPage(t: TestContext) {
 }
 
 const flush = async () => {
-  for (let i = 0; i < 5; i++) await Promise.resolve();
+  for (let i = 0; i < 12; i++) await Promise.resolve();
 };
 
 test("more than five people: five avatars, then +N with their names", (t) => {
@@ -66,7 +67,7 @@ test("GLPI's user card on hover: asked once, shown below, hidden after leaving",
   (avatar as any).matches = (sel: string) => sel.includes(":hover") || sel.includes(":focus");
   avatar.dispatchEvent(event("mouseenter"));
   await flush();
-  assert.deepEqual(asked, [{ url: "/glpi/ajax/comments.php", type: "POST", data: { itemtype: "User", value: 2 } }]);
+  assert.deepEqual(asked, [{ url: "/glpi/User/InfoCard/2", type: "GET" }]);
   assert.equal(popovers.length, 1);
   assert.equal(popovers[0].opts.content, "<div class='card'>Alice Martin</div>");
   assert.equal(popovers[0].opts.placement, "bottom");
@@ -152,4 +153,94 @@ test("composing and fields-editing mini-badges on presence avatars", (t) => {
   assert.equal(avatar.classList.contains("is-editing"), false);
   assert.equal(avatar.querySelector(".glpi-rt-avatar-badge"), null);
   assert.equal(avatar.getAttribute("title"), null);
+});
+
+test("GLPI 12.0.4+ / 13: user card loads via GET /User/InfoCard/{id} when ajax/comments.php returns empty without reauth", async (t) => {
+  const { document, popovers } = itemPage(t);
+  const calls: Array<{ url: string; type: string }> = [];
+  (globalThis as any).jQuery = {
+    ajax: (o: { url: string; type: string }) => {
+      calls.push({ url: o.url, type: o.type });
+      if (o.url === "/glpi/User/InfoCard/20" && o.type === "GET") {
+        return Promise.resolve("<div class='user-info-card'>Bob Durand</div>");
+      }
+      // GLPI 12.0.4+ ajax/comments.php returns empty string without reauthentication.
+      return Promise.resolve("");
+    },
+  };
+  setStatus(document, "Ticket:26", "live", 1);
+  render(document, "Ticket:26", [user(20, "Bob Durand")], 1);
+  const avatar = document.querySelector<HTMLElement>(".glpi-rt-avatar[data-uid='20']")!;
+  (avatar as any).matches = () => true;
+  avatar.dispatchEvent(event("mouseenter"));
+  await flush();
+  assert.deepEqual(calls, [{ url: "/glpi/User/InfoCard/20", type: "GET" }]);
+  assert.equal(popovers.length, 1);
+  assert.equal(popovers[0].opts.content, "<div class='user-info-card'>Bob Durand</div>");
+});
+
+test("GLPI 11 / 12.0.0–12.0.3: falls back to ajax/comments.php when /User/InfoCard/{id} fails and caches fallback", async (t) => {
+  const { document, popovers } = itemPage(t);
+  const calls: Array<{ url: string; type: string; data?: unknown }> = [];
+  (globalThis as any).jQuery = {
+    ajax: (o: { url: string; type: string; data?: unknown }) => {
+      calls.push(o);
+      if (o.url.includes("/User/InfoCard/")) {
+        return Promise.reject({ status: 404 });
+      }
+      return Promise.resolve(`<div class='user-info-card'>User ${(o.data as { value: number }).value}</div>`);
+    },
+  };
+  setStatus(document, "Ticket:27", "live", 1);
+  render(document, "Ticket:27", [user(21, "Carol"), user(22, "Dave")], 1);
+  const carol = document.querySelector<HTMLElement>(".glpi-rt-avatar[data-uid='21']")!;
+  (carol as any).matches = () => true;
+  carol.dispatchEvent(event("mouseenter"));
+  await flush();
+  assert.deepEqual(calls, [
+    { url: "/glpi/User/InfoCard/21", type: "GET" },
+    { url: "/glpi/ajax/comments.php", type: "POST", data: { itemtype: "User", value: 21 } },
+  ]);
+  assert.equal(popovers.length, 1);
+  assert.equal(popovers[0].opts.content, "<div class='user-info-card'>User 21</div>");
+
+  // Subsequent hover skips /User/InfoCard and goes directly to ajax/comments.php.
+  const dave = document.querySelector<HTMLElement>(".glpi-rt-avatar[data-uid='22']")!;
+  (dave as any).matches = () => true;
+  dave.dispatchEvent(event("mouseenter"));
+  await flush();
+  assert.deepEqual(calls.slice(2), [
+    { url: "/glpi/ajax/comments.php", type: "POST", data: { itemtype: "User", value: 22 } },
+  ]);
+  assert.equal(popovers.length, 2);
+  assert.equal(popovers[1].opts.content, "<div class='user-info-card'>User 22</div>");
+});
+
+test("GLPI 12.0.4+ / 13: denied user card (403 + empty fallback) opens no popover and keeps /User/InfoCard active", async (t) => {
+  const { document, popovers } = itemPage(t);
+  const calls: Array<{ url: string; type: string }> = [];
+  (globalThis as any).jQuery = {
+    ajax: (o: { url: string; type: string }) => {
+      calls.push({ url: o.url, type: o.type });
+      if (o.url === "/glpi/User/InfoCard/23") return Promise.reject({ status: 403 });
+      if (o.url === "/glpi/User/InfoCard/24") return Promise.resolve("<div class='user-info-card'>Allowed</div>");
+      return Promise.resolve("");
+    },
+  };
+  setStatus(document, "Ticket:28", "live", 1);
+  render(document, "Ticket:28", [user(23, "Restricted"), user(24, "Allowed")], 1);
+  const restricted = document.querySelector<HTMLElement>(".glpi-rt-avatar[data-uid='23']")!;
+  (restricted as any).matches = () => true;
+  restricted.dispatchEvent(event("mouseenter"));
+  await flush();
+  assert.equal(popovers.length, 0, "no popover when denied");
+
+  // Next hover on a permitted user still uses /User/InfoCard/24 (did not latch legacy fallback).
+  const allowed = document.querySelector<HTMLElement>(".glpi-rt-avatar[data-uid='24']")!;
+  (allowed as any).matches = () => true;
+  allowed.dispatchEvent(event("mouseenter"));
+  await flush();
+  assert.deepEqual(calls.slice(-1), [{ url: "/glpi/User/InfoCard/24", type: "GET" }]);
+  assert.equal(popovers.length, 1);
+  assert.equal(popovers[0].opts.content, "<div class='user-info-card'>Allowed</div>");
 });
