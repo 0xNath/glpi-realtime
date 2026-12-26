@@ -32,8 +32,12 @@ function setup(t: TestContext) {
     conn: ME.conn,
     user: { id: ME.id },
     lockTtl: 30,
-    lock: (room, force) => void (room === ROOM && sent.push(force ? { t: "lock", force } : { t: "lock" })),
-    unlock: (room) => void (room === ROOM && sent.push({ t: "unlock" })),
+    lock: (room, force) => {
+      if (room === ROOM) sent.push(force ? { t: "lock", force } : { t: "lock" });
+    },
+    unlock: (room) => {
+      if (room === ROOM) sent.push({ t: "unlock" });
+    },
     lockOf: () => null,
     on: (type, h) => (handlers.set(type, [...(handlers.get(type) ?? []), h]), () => {}),
   };
