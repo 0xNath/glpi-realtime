@@ -8,6 +8,7 @@ namespace GlpiPlugin\Rtseed\Console;
 
 use CronTask;
 use Glpi\Console\AbstractCommand;
+use Session;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -42,7 +43,7 @@ final class FreezeCommand extends AbstractCommand
                 continue;
             }
             if ((int) $row['state'] !== CronTask::STATE_DISABLE
-                && !$task->update(['id' => (int) $row['id'], 'state' => CronTask::STATE_DISABLE])) {
+                && !Session::callAsSystem(static fn() => $task->update(['id' => (int) $row['id'], 'state' => CronTask::STATE_DISABLE]))) {
                 throw new \RuntimeException("Cannot disable {$row['name']}");
             }
         }

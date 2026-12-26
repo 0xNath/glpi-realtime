@@ -15,6 +15,7 @@ use ITILFollowup;
 use Problem;
 use Project;
 use ProjectTask;
+use Session;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -59,23 +60,25 @@ final class ItemCommand extends AbstractCommand
 
     private function purge(array $items, OutputInterface $output): int
     {
-        foreach ($items as $spec) {
-            [$type, $id] = explode(':', (string) $spec, 2) + [1 => '0'];
-            if (!isset(self::TYPES[$type]) || (int) $id <= 0) {
-                throw new \InvalidArgumentException("--purge $spec: <type>:<id> expected");
+        Session::callAsSystem(function () use ($items): void {
+            foreach ($items as $spec) {
+                [$type, $id] = explode(':', (string) $spec, 2) + [1 => '0'];
+                if (!isset(self::TYPES[$type]) || (int) $id <= 0) {
+                    throw new \InvalidArgumentException("--purge $spec: <type>:<id> expected");
+                }
+                $item = new (self::TYPES[$type])();
+                if (!$item->getFromDB((int) $id)) {
+                    continue; // already gone
+                }
+                $project = $type === 'ProjectTask' ? (int) $item->fields['projects_id'] : 0;
+                if (!$item->delete(['id' => (int) $id], true)) {
+                    throw new \RuntimeException("Cannot purge $spec");
+                }
+                if ($project > 0) {
+                    (new Project())->delete(['id' => $project], true);
+                }
             }
-            $item = new (self::TYPES[$type])();
-            if (!$item->getFromDB((int) $id)) {
-                continue; // already gone
-            }
-            $project = $type === 'ProjectTask' ? (int) $item->fields['projects_id'] : 0;
-            if (!$item->delete(['id' => (int) $id], true)) {
-                throw new \RuntimeException("Cannot purge $spec");
-            }
-            if ($project > 0) {
-                (new Project())->delete(['id' => $project], true);
-            }
-        }
+        });
         if (class_exists(\GlpiPlugin\Realtime\Events::class)) {
             \GlpiPlugin\Realtime\Events::flush();
         }
@@ -146,31 +149,57 @@ final class ItemCommand extends AbstractCommand
             }
         } elseif ($class === Project::class) {
             $fields['content'] = 'Project of the end-to-end tests.';
-        } elseif ($class === ProjectTask::class) {
-            $fields['projects_id'] = (int) (new Project())->add($fields + ['content' => 'Project of the end-to-end tests.']);
-            if ($fields['projects_id'] <= 0) {
-                throw new \RuntimeException("Cannot create the project of $name");
+        }
+        $id = Session::callAsSystem(function () use ($class, $type, $name, $fields, $input): int {
+            if ($class === ProjectTask::class) {
+                $fields['projects_id'] = (int) (new Project())->add($fields + ['content' => 'Project of the end-to-end tests.']);
+                if ($fields['projects_id'] <= 0) {
+                    throw new \RuntimeException("Cannot create the project of $name");
+                }
             }
-        }
-        $id = (int) (new $class())->add($fields);
-        if ($id <= 0) {
-            throw new \RuntimeException("Cannot create the $type: " . json_encode($_SESSION['MESSAGE_AFTER_REDIRECT'] ?? []));
-        }
-        if ($input->getOption('overdue')) {
-            // As SeedCommand's sla_ticket: GLPI ignores a time to resolve given at creation
-            // without an SLA. Ten years ago, minus the time since 2026: each run's ticket is
-            // more overdue than every earlier one.
-            global $DB;
-            $ttr = strtotime('2016-01-01 00:00:00') - (time() - strtotime('2026-01-01 00:00:00'));
-            $DB->update($class::getTable(), ['time_to_resolve' => date('Y-m-d H:i:s', $ttr)], ['id' => $id]);
-        }
-        $followup = (string) $input->getOption('followup');
-        if ($followup !== '') {
-            $fid = (int) (new ITILFollowup())->add(['itemtype' => $class, 'items_id' => $id, 'content' => $followup, 'is_private' => 0]);
-            if ($fid <= 0) {
-                throw new \RuntimeException("Cannot add the followup to $type $id");
+            $id = (int) (new $class())->add($fields);
+            if ($id <= 0) {
+                throw new \RuntimeException("Cannot create the $type: " . json_encode($_SESSION['MESSAGE_AFTER_REDIRECT'] ?? []));
             }
-        }
+            if (is_a($class, CommonITILObject::class, true)) {
+                $created = new $class();
+                $created->getFromDB($id);
+                foreach (['_users_id_assign' => \CommonITILActor::ASSIGN, '_users_id_observer' => \CommonITILActor::OBSERVER] as $key => $actorType) {
+                    if (!empty($fields[$key])) {
+                        $linked = array_map(static fn($a) => (int) ($a['users_id'] ?? 0), $created->getUsers($actorType));
+                        foreach ((array) $fields[$key] as $uid) {
+                            if (!in_array((int) $uid, $linked, true)) {
+                                throw new \RuntimeException("GLPI dropped $key ($uid) on $type $id");
+                            }
+                        }
+                    }
+                }
+                if (!empty($fields['_groups_id_assign'])) {
+                    $linkedGroups = array_map(static fn($a) => (int) ($a['groups_id'] ?? 0), $created->getGroups(\CommonITILActor::ASSIGN));
+                    foreach ((array) $fields['_groups_id_assign'] as $gid) {
+                        if (!in_array((int) $gid, $linkedGroups, true)) {
+                            throw new \RuntimeException("GLPI dropped _groups_id_assign ($gid) on $type $id");
+                        }
+                    }
+                }
+            }
+            if ($input->getOption('overdue')) {
+                // As SeedCommand's sla_ticket: GLPI ignores a time to resolve given at creation
+                // without an SLA. Ten years ago, minus the time since 2026: each run's ticket is
+                // more overdue than every earlier one.
+                global $DB;
+                $ttr = strtotime('2016-01-01 00:00:00') - (time() - strtotime('2026-01-01 00:00:00'));
+                $DB->update($class::getTable(), ['time_to_resolve' => date('Y-m-d H:i:s', $ttr)], ['id' => $id]);
+            }
+            $followup = (string) $input->getOption('followup');
+            if ($followup !== '') {
+                $fid = (int) (new ITILFollowup())->add(['itemtype' => $class, 'items_id' => $id, 'content' => $followup, 'is_private' => 0]);
+                if ($fid <= 0) {
+                    throw new \RuntimeException("Cannot add the followup to $type $id");
+                }
+            }
+            return $id;
+        });
         // What the plugin recorded (notifications), written before the test goes on.
         if (class_exists(\GlpiPlugin\Realtime\Events::class)) {
             \GlpiPlugin\Realtime\Events::flush();
