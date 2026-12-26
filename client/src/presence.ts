@@ -149,23 +149,50 @@ export function look(u: PresenceUser): { picture: string | null; text: string; b
 }
 
 /**
- * GLPI's own user card on hover, as on the actors of a ticket: same HTML (ajax/comments.php,
- * which applies GLPI's rights), same Bootstrap popover, same 300 ms hide delay, kept open
- * while the card itself is hovered. Unlike GLPI's helper, the card opens below the avatar
- * and is shifted to stay on screen instead of jumping to the side.
+ * GLPI's own user card on hover, as on the actors of a ticket: same HTML (GLPI 12.0.4+
+ * and 13 serve it via GET /User/InfoCard/{id} without requiring reauthentication, while
+ * GLPI 11 and 12.0.0–12.0.3 fall back to POST ajax/comments.php), same Bootstrap popover,
+ * same 300 ms hide delay, kept open while the card itself is hovered. Unlike GLPI's
+ * helper, the card opens below the avatar and is shifted to stay on screen instead of
+ * jumping to the side.
  */
 const cards = new Map<number, Promise<string>>();
+let useLegacyComments = false;
+
+/** @internal tests: resets the user card cache and endpoint fallback state. */
+export function _resetCardCache(): void {
+  cards.clear();
+  useLegacyComments = false;
+}
+
+async function fetchCardHtml(id: number): Promise<string> {
+  const $ = globalThis.jQuery;
+  if (!$ || !Number.isInteger(id) || id <= 0) return "";
+  const root: string = globalThis.CFG_GLPI?.root_doc ?? "";
+  const legacy = async (): Promise<string> => {
+    try {
+      const html: unknown = await $.ajax({ url: `${root}/ajax/comments.php`, type: "POST", data: { itemtype: "User", value: id } });
+      return typeof html === "string" ? html : "";
+    } catch {
+      return "";
+    }
+  };
+  if (useLegacyComments) return legacy();
+  try {
+    const html: unknown = await $.ajax({ url: `${root}/User/InfoCard/${id}`, type: "GET" });
+    if (typeof html === "string" && html) return html;
+  } catch {
+    // Fall back to ajax/comments.php (GLPI 11 has no /User/InfoCard route; GLPI 12.0.0–12.0.3 rejected it without reauth).
+  }
+  const fallback = await legacy();
+  if (fallback) useLegacyComments = true;
+  return fallback;
+}
 
 function cardHtml(id: number): Promise<string> {
   let p = cards.get(id);
   if (!p) {
-    const $ = globalThis.jQuery;
-    const root: string = globalThis.CFG_GLPI?.root_doc ?? "";
-    p = $
-      ? Promise.resolve($.ajax({ url: `${root}/ajax/comments.php`, type: "POST", data: { itemtype: "User", value: id } }))
-          .then((html: unknown) => (typeof html === "string" ? html : ""))
-          .catch(() => "")
-      : Promise.resolve("");
+    p = fetchCardHtml(id);
     cards.set(id, p);
     // Pictures and names can change: do not keep cards forever.
     setTimeout(() => cards.delete(id), 5 * 60_000);
