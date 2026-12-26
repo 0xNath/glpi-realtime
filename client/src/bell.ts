@@ -616,7 +616,7 @@ export class Bell {
 
   private ringing(kind: SoundKind = "default"): void {
     this.root.classList.remove("is-ringing");
-    void this.root.offsetWidth; // restart the animation
+    this.root.getBoundingClientRect(); // force reflow to restart the animation
     this.root.classList.add("is-ringing");
     this.o.ring(kind);
   }

@@ -119,7 +119,7 @@ test("resync: the list may be out of date, until it is displayed again", async (
 });
 
 test("who is on each row: GLPI's pictures or initials, inactive ones dimmed, +N beyond three, updated in place", async () => {
-  const { emit, list, rowOf, document } = setup([1, 2]);
+  const { emit, list, rowOf } = setup([1, 2]);
   await scanned(list);
   const u = (id: number, active = true, picture = "") => ({ id, name: `User ${id}`, since: id, active, avatar: picture ? { picture } : undefined });
   emit("presence", { room: "Ticket:1", users: [{ id: 1, name: "Me", since: 0, active: true }, u(2, true, "/front/document.send.php?file=_pictures/2.jpg"), u(3, false), u(4), u(5), u(6)] });
@@ -136,7 +136,6 @@ test("who is on each row: GLPI's pictures or initials, inactive ones dimmed, +N 
   assert.equal(rowOf(1).querySelector(".glpi-rt-row-presence") === before, true, "unchanged: left alone");
   emit("presence", { room: "Ticket:1", users: [{ id: 1, name: "Me", since: 0, active: true }] });
   assert.equal(rowOf(1).querySelector(".glpi-rt-row-presence") === null, true, "only ourselves: none");
-  void document;
 });
 
 test("rows without a title column: the avatars go next to the item's link, else in the second cell", async () => {
