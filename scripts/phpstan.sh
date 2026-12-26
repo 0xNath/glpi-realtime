@@ -18,8 +18,8 @@ TOOLS="$ROOT/tools/phpstan"
 # The GLPI releases analysed against (the oldest supported branch and the newest):
 # version and SHA-256 of glpi-<version>.tgz (GitHub release digest).
 GLPI_RELEASES=(
-    "11.0.13 bbecfa564867d1d93f08b15cd7aac87e4c7f0d4c4855bc1964f68db76f20f738"
-    "12.0.2 028d9d275cf747600bbbefe072fd0724c1d4e7eee18378e696fea60a73d50359"
+    "11.0.14 2420a5cacf7eda023a7123b4fa01dd5e5a915368340cbdbd63ee064248b06b9b"
+    "12.0.3 7be43a9b472db86506975ccef278e8f1f8164c556b399e057184dae9fdedce02"
 )
 
 # The version composer.lock names (a no-op when already installed; composer is offline then).

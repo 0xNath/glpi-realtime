@@ -3,10 +3,10 @@
 # published SHA-256: scripts/install-nfpm.sh <dir>   (then NFPM=<dir>/nfpm)
 # Pinned like the CI's actions: a release at least two weeks old, bumped by hand.
 set -euo pipefail
-VERSION=2.49.0 # 2026-11-12
+VERSION=2.49.2 # 2026-12-12
 declare -A SUM=(
-    [x86_64]=2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
-    [aarch64]=d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c
+    [x86_64]=494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+    [aarch64]=c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
 )
 DIR="${1:?usage: scripts/install-nfpm.sh <dir>}"
 ARCH=$(uname -m)
