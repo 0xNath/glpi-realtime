@@ -42,7 +42,7 @@ jobs:
           docker rm "$id"
           valkey-server --version
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-12-10
         with:
           toolchain: stable
           components: clippy, rustfmt
@@ -96,7 +96,7 @@ jobs:
           id=$(docker create "$img")
           sudo docker cp "$id":/usr/local/bin/valkey-server /usr/local/bin/valkey-server
           docker rm "$id"
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-12-10
         with:
           toolchain: stable
           components: llvm-tools-preview
@@ -106,7 +106,7 @@ jobs:
           key: coverage
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          tool: cargo-llvm-cov@0.9.1
+          tool: cargo-llvm-cov@0.9.4
       # The plugin's tests (pcov: their coverage), and the interoperability tests, which run
       # the plugin's PHP against the server.
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
@@ -165,7 +165,7 @@ jobs:
         with:
           path: server/target/x86_64-unknown-linux-musl/release/glpi-realtime
           key: server-musl-bin-${{ hashFiles('server/**', '!server/target/**') }}
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-12-10
         if: steps.bin.outputs.cache-hit != 'true'
         with:
           toolchain: stable
@@ -391,7 +391,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-12-10
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -415,7 +415,7 @@ jobs:
           sudo docker cp "$id":/usr/local/bin/valkey-server /usr/local/bin/valkey-server
           docker rm "$id"
           valkey-server --port 0 --unixsocket /tmp/valkey.sock --save "" --appendonly no --daemonize yes
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-12-10
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -440,7 +440,7 @@ jobs:
           sudo docker cp "$id":/usr/local/bin/valkey-server /usr/local/bin/valkey-server
           docker rm "$id"
           valkey-server --port 0 --unixsocket /tmp/valkey.sock --save "" --appendonly no --daemonize yes
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-12-10
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -456,7 +456,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-12-10
         with:
           toolchain: nightly
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
@@ -488,7 +488,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          tool: cargo-deny@0.20.2
+          tool: cargo-deny@0.22.3
       - name: Rust dependencies (advisories, licenses, sources, duplicates)
         run: cargo deny --locked check
         working-directory: server
@@ -517,7 +517,7 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$ver" ] || { echo "::error::tag $GITHUB_REF_NAME does not match plugin version v$ver"; exit 1; }
       - id: arch
         run: echo "arch=$(uname -m)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-10-15
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable branch, 2026-12-10
         with:
           toolchain: stable
           targets: ${{ steps.arch.outputs.arch }}-unknown-linux-musl
