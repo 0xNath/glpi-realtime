@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { expect, glpiConsole, goto, items, login, ownItems, test, waitForFrame } from "./helpers.ts";
+import { confirmIdentity, expect, glpiConsole, goto, items, login, ownItems, type Session, test, waitForFrame } from "./helpers.ts";
 
 /** Opens the bell, with read notifications shown too (they stay listed once read). */
 async function openBell(page: Page) {
@@ -274,8 +274,10 @@ test("the bell never appears inside GLPI modal windows (category add-on-the-fly 
 });
 
 /** Sets the user's menu layout (GLPI's preferences, Personalization); returns the previous one. */
-async function setLayout(page: Page, layout: "vertical" | "horizontal"): Promise<string> {
+async function setLayout(s: Session, layout: "vertical" | "horizontal"): Promise<string> {
+  const { page } = s;
   await goto(page, "/front/preference.php?forcetab=Config$1");
+  await confirmIdentity(s);
   const select = page.locator("select[name=page_layout]");
   await select.waitFor({ state: "attached" });
   const before = await select.evaluate((el: HTMLSelectElement, v) => {
@@ -301,7 +303,7 @@ test.describe(() => {
     let before: string | undefined;
     try {
       for (const layout of ["horizontal", "vertical"] as const) {
-        const previous = await setLayout(alice.page, layout);
+        const previous = await setLayout(alice, layout);
         before ??= previous;
         await goto(alice.page, "/front/central.php");
         const bell = alice.page.locator(".glpi-rt-bell");
@@ -320,7 +322,7 @@ test.describe(() => {
       }
     } finally {
       // Always: a failure may leave her on either layout.
-      if (before) await setLayout(alice.page, before as "vertical" | "horizontal");
+      if (before) await setLayout(alice, before as "vertical" | "horizontal");
     }
   });
 
@@ -331,7 +333,7 @@ test.describe(() => {
     await glpiConsole!("config:set", "allow_search_global", "0");
     try {
       for (const layout of ["horizontal", "vertical"] as const) {
-        const previous = await setLayout(alice.page, layout);
+        const previous = await setLayout(alice, layout);
         before ??= previous;
         await goto(alice.page, "/front/central.php");
         await expect(alice.page.locator("form[role=search]"), "no global search").toHaveCount(0);
@@ -350,7 +352,7 @@ test.describe(() => {
       }
       // Small screen, horizontal menu: left of the user menu shown there, which comes before
       // the menu (collapsed behind its button); opening the menu leaves the bell in place.
-      await setLayout(alice.page, "horizontal");
+      await setLayout(alice, "horizontal");
       await alice.page.setViewportSize({ width: 800, height: 900 });
       await goto(alice.page, "/front/central.php");
       const bell = alice.page.locator(".glpi-rt-bell");
@@ -365,7 +367,7 @@ test.describe(() => {
     } finally {
       await glpiConsole!("config:set", "allow_search_global", "1");
       // Always: a failure may leave her on either layout.
-      if (before) await setLayout(alice.page, before as "vertical" | "horizontal");
+      if (before) await setLayout(alice, before as "vertical" | "horizontal");
     }
   });
 });
