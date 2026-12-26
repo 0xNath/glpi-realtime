@@ -11,6 +11,7 @@ use Group;
 use Group_User;
 use Profile;
 use Profile_User;
+use Session;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -82,6 +83,18 @@ final class SeedCommand extends AbstractCommand
                 throw new \InvalidArgumentException("--$who-password is required");
             }
         }
+        // GLPI 12.0.4+ / 13 filters ITIL actors (CommonITILObject::removeActorChangesNotAllowed /
+        // removeIneligibleActors) when CLI commands run without a logged-in user unless right
+        // checks are explicitly bypassed via Session::callAsSystem().
+        Session::callAsSystem(function () use ($passwords, $output): void {
+            $this->seed($passwords, $output);
+        });
+        return 0;
+    }
+
+    /** @param array<string, string> $passwords */
+    private function seed(array $passwords, OutputInterface $output): void
+    {
         $alice = $this->user('rt-alice', 'Alice', 'Martin', $passwords['alice'], ['Technician']);
         $bob = $this->user('rt-bob', 'Bob', 'Durand', $passwords['bob'], ['Super-Admin', 'Technician']);
         $carol = $this->user('rt-carol', 'Carol', 'Petit', $passwords['carol'], ['Technician', 'Self-Service']);
@@ -153,6 +166,14 @@ final class SeedCommand extends AbstractCommand
             if ($id <= 0) {
                 throw new \RuntimeException("Cannot create the $key");
             }
+            if (isset($extra['_users_id_assign'])) {
+                $assigned = new $class();
+                $assigned->getFromDB($id);
+                $uids = array_map(static fn($a) => (int) ($a['users_id'] ?? 0), $assigned->getUsers(\CommonITILActor::ASSIGN));
+                if (!in_array((int) $extra['_users_id_assign'], $uids, true)) {
+                    throw new \RuntimeException("GLPI dropped _users_id_assign on $key ($class $id)");
+                }
+            }
             if ($key === 'sla_ticket') {
                 // GLPI ignores a time to resolve given at creation without an SLA: set after
                 // (the state its form leaves, which needs a session with the SLM right). The
@@ -174,6 +195,5 @@ final class SeedCommand extends AbstractCommand
             }
             $output->writeln("$key=$id");
         }
-        return 0;
     }
 }

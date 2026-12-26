@@ -12,6 +12,7 @@ import {
   login,
   openAnswer,
   openTicketAsAllowed,
+  type Session,
   setTabVisible,
   test,
   typeAnswer,
@@ -83,8 +84,10 @@ async function updateItem(page: Page, itemtype: "ticket" | "computer" | "group",
 }
 
 /** Switches a user's GLPI theme palette and returns the previous palette key. */
-async function setPalette(page: Page, palette: string): Promise<string> {
+async function setPalette(s: Session, palette: string): Promise<string> {
+  const { page } = s;
   await goto(page, "/front/preference.php?forcetab=Config$1");
+  await confirmIdentity(s);
   const select = page.locator("select[name='palette']");
   await select.waitFor({ state: "attached" });
   const before = await select.evaluate((el: HTMLSelectElement, next) => {
@@ -404,7 +407,7 @@ test("bell panel with queues, mention, SLA alert, assume, and quick search", asy
 
 test("full notifications history page in GLPI dark theme", async ({ browser }) => {
   const alice = await login(browser, "alice");
-  const previousPalette = await setPalette(alice.page, "auror_dark");
+  const previousPalette = await setPalette(alice, "auror_dark");
   try {
     await alice.page.setViewportSize({ width: 1520, height: 740 });
     await goto(alice.page, "/plugins/realtime/front/notifications.php");
@@ -422,7 +425,7 @@ test("full notifications history page in GLPI dark theme", async ({ browser }) =
     await alice.page.mouse.move(0, 739);
     await alice.page.screenshot({ path: out("notifications-dark"), clip: { x: 0, y: 0, width: 1520, height: 700 } });
   } finally {
-    await setPalette(alice.page, previousPalette || "auror");
+    await setPalette(alice, previousPalette || "auror");
   }
 });
 
