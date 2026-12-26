@@ -49,7 +49,9 @@ function harness(selfId: number): Harness {
         h.calls.join++;
         if (h.joinGate.wait) await h.joinGate.wait;
       },
-      leave: async () => void h.calls.leave++,
+      leave: async () => {
+        h.calls.leave++;
+      },
       verdict: async (m: string, loser: number, absent: number[]) => {
         h.calls.verdicts.push([m, loser, absent]);
         if (h.verdictFails.count > 0) {
@@ -72,7 +74,9 @@ function harness(selfId: number): Harness {
     now: () => h.clock.now,
     labels: EN,
     home: HOME,
-    onCelebrate: () => void h.celebrations++,
+    onCelebrate: () => {
+      h.celebrations++;
+    },
   });
   return h;
 }

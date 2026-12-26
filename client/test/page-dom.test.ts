@@ -360,7 +360,7 @@ test("batch selection: select rows, select all, prune on filter, mark selected r
     item({ id: 2, key: "Ticket:2", queue: "team", ts: now - 20 }),
     item({ id: 3, key: "Ticket:3", queue: "mine", ts: now - 30 }),
   ]);
-  const { ctl, calls, $, document } = setup(l);
+  const { ctl, calls, $ } = setup(l);
   await ctl.load();
 
   const batchBtn = $<HTMLButtonElement>(".glpi-rt-mark-selected")!;
@@ -410,7 +410,6 @@ test("batch selection: select rows, select all, prune on filter, mark selected r
     { method: "act", body: { action: "read_item", item: "Ticket:3" } },
   ]);
   assert.equal(batchBtn.hidden, true, "selection cleared after batch read");
-  void document;
 });
 
 test("Pass 3: InboxPage resets vanished status/priority/entity filters on live reload and keeps failed items selected in markSelected", async () => {

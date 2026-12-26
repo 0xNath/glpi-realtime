@@ -368,7 +368,7 @@ export class FieldsEditor {
 
   private flash(): void {
     this.bar.classList.remove("is-flash");
-    void this.bar.offsetWidth;
+    this.bar.getBoundingClientRect(); // force reflow to restart the animation
     this.bar.classList.add("is-flash");
   }
 
