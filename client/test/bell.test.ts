@@ -369,7 +369,7 @@ test("no GLPI header: floating; minimized, remembered", async () => {
 });
 
 test("tabs: arrows, Home and End move between them (WAI-ARIA)", async () => {
-  const { ctl, $, document } = bell(list([item({ id: 1, key: "Ticket:1", queue: "mine" })]));
+  const { ctl, document } = bell(list([item({ id: 1, key: "Ticket:1", queue: "mine" })]));
   await ctl.load();
   const tabs = () => Array.from(document.querySelectorAll<HTMLElement>(".glpi-rt-tab"));
   const selected = () => tabs().find((t) => t.getAttribute("aria-selected") === "true")?.dataset.tab;
@@ -390,11 +390,10 @@ test("tabs: arrows, Home and End move between them (WAI-ARIA)", async () => {
   key("End");
   assert.equal(selected(), "closed");
   assert.equal(key("a").defaultPrevented, false, "other keys: nothing");
-  void $;
 });
 
 test("show read ones; several events of an item unfold; a new notification rings", async () => {
-  const { ctl, fake, $, document } = bell(list([item({ id: 1, key: "Ticket:1", event: "commented" }), item({ id: 2, key: "Ticket:1", event: "assigned", ts: Date.now() / 1000 - 90 })]));
+  const { ctl, fake, $ } = bell(list([item({ id: 1, key: "Ticket:1", event: "commented" }), item({ id: 2, key: "Ticket:1", event: "assigned", ts: Date.now() / 1000 - 90 })]));
   await ctl.load();
   const sub = $<HTMLElement>(".glpi-rt-n-sub")!;
   const toggle = $<HTMLElement>(".glpi-rt-n-text button")!;
@@ -420,7 +419,6 @@ test("show read ones; several events of an item unfold; a new notification rings
   await tick();
   assert.equal(ctl.withRead, true);
   assert.equal(fake.calls.at(-1)?.method, "list", "reloaded with the read ones");
-  void document;
 });
 
 test("observed and requested tabs: filter items, show counts, mark tab read, sound preferences", async () => {
