@@ -160,8 +160,7 @@
       "task_updated": "Aufgabe bearbeitet",
       "task_deleted": "Aufgabe gelöscht",
       "planning_recall": "Planungserinnerung",
-      "validation_reminder": "Genehmigung noch ausstehend",
-      "sla_tribunal": "Vom SLA-Tribunal verurteilt"
+      "validation_reminder": "Genehmigung noch ausstehend"
     },
     "mentionIn": {
       "description": "in der Beschreibung",

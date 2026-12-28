@@ -23,6 +23,9 @@ function plugin_realtime_install(): bool
     if ($missing !== []) {
         Config::setConfigurationValues(Settings::CONTEXT, $missing);
     }
+    if (array_key_exists('tribunal_assign', $current)) {
+        Config::deleteConfigurationValues(Settings::CONTEXT, ['tribunal_assign']);
+    }
 
     // What browsers did not find in GLPI's pages concerned the previous version.
     Valkey::run(static fn(Redis $r) => Anchors::clear($r));
@@ -117,8 +120,7 @@ function plugin_realtime_install(): bool
 function plugin_realtime_uninstall(): bool
 {
     global $DB;
-    $config = new Config();
-    $config->deleteConfigurationValues(Settings::CONTEXT, array_keys(Settings::DEFAULTS));
+    Config::deleteConfigurationValues(Settings::CONTEXT, [...array_keys(Settings::DEFAULTS), 'tribunal_assign']);
     foreach ([Inbox::TABLE, Inbox::PREFS_TABLE, Reads::TABLE, SharedRead::TABLE] as $table) {
         if ($DB->tableExists($table)) {
             $DB->doQuery("DROP TABLE `{$table}`");

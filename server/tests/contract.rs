@@ -12,7 +12,7 @@ use glpi_realtime::events::{self, Actor, Event, ItemRef, Visibility};
 use glpi_realtime::locks::{Holder, Scope};
 use glpi_realtime::presence::PresenceUser;
 use glpi_realtime::protocol::{
-    self, ByeReason, ClientMsg, Decoded, ErrorCode, ServerMsg, UserInfo, WorldUser,
+    self, ByeReason, ClientMsg, Decoded, ErrorCode, ServerMsg, UserInfo,
 };
 
 const PROTOCOL_TS: &str = include_str!("../../client/src/protocol.ts");
@@ -238,30 +238,6 @@ fn all_server_messages() -> Vec<ServerMsg> {
             },
             alert: true,
         },
-        ServerMsg::WorldPeer {
-            conn: "conn-1".into(),
-            user: WorldUser {
-                id: 5,
-                name: "Alice".into(),
-                avatar: None,
-            },
-            x: 1.5,
-            y: 1.75,
-            z: -3.25,
-            yaw: 0.75,
-            emote: Some("wave".into()),
-        },
-        ServerMsg::WorldGamePeer {
-            conn: "conn-1".into(),
-            user: WorldUser {
-                id: 5,
-                name: "Alice".into(),
-                avatar: None,
-            },
-            m: "0a1b".into(),
-            k: "answer".into(),
-            a: vec![2, -7],
-        },
     ];
     // Compile-time exhaustiveness check: adding a variant to `ServerMsg` fails here.
     let _exhaustive = |m: &ServerMsg| match m {
@@ -283,9 +259,7 @@ fn all_server_messages() -> Vec<ServerMsg> {
         | ServerMsg::DraftImageOk { .. }
         | ServerMsg::DraftImage { .. }
         | ServerMsg::Lock { .. }
-        | ServerMsg::Notification { .. }
-        | ServerMsg::WorldPeer { .. }
-        | ServerMsg::WorldGamePeer { .. } => (),
+        | ServerMsg::Notification { .. } => (),
     };
     for m in &msgs {
         _exhaustive(m);
@@ -349,14 +323,6 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
             "compose",
             r#"{"v":1,"t":"compose","room":"Ticket:1","kind":"followup"}"#,
         ),
-        (
-            "world_move",
-            r#"{"v":1,"t":"world_move","x":1.5,"y":1.75,"z":-3.25,"yaw":0.75,"emote":"wave"}"#,
-        ),
-        (
-            "world_game",
-            r#"{"v":1,"t":"world_game","m":"0a1b","k":"answer","a":[2,-7]}"#,
-        ),
     ];
     // Compile-time exhaustiveness check: adding a variant to `ClientMsg` fails here.
     let _exhaustive = |m: &ClientMsg| match m {
@@ -376,9 +342,7 @@ fn all_client_frames() -> Vec<(&'static str, &'static str)> {
         | ClientMsg::DraftImagePut { .. }
         | ClientMsg::DraftImageGet { .. }
         | ClientMsg::Watch { .. }
-        | ClientMsg::Compose { .. }
-        | ClientMsg::WorldMove { .. }
-        | ClientMsg::WorldGame { .. } => (),
+        | ClientMsg::Compose { .. } => (),
     };
     for (_, raw) in &frames {
         match protocol::decode(raw) {
@@ -501,15 +465,6 @@ fn enums_and_message_tags_match_between_rust_and_ts() {
         "DraftKind mismatch between server/src/drafts/mod.rs and client/src/protocol.ts"
     );
 
-    assert_eq!(
-        protocol::WORLD_GAME_KINDS
-            .into_iter()
-            .map(String::from)
-            .collect::<BTreeSet<_>>(),
-        ts_string_union(PROTOCOL_TS, "WorldGameKind"),
-        "WorldGameKind mismatch between server/src/protocol.rs and client/src/protocol.ts"
-    );
-
     let rust_server_tags: BTreeSet<String> = all_server_messages()
         .iter()
         .map(|m| {
@@ -551,7 +506,7 @@ fn wire_format_roundtrip_rust_and_ts() {
 
     // Every ClientMsg sample decodes cleanly in Rust.
     let client_frames = all_client_frames();
-    assert_eq!(client_frames.len(), 19);
+    assert_eq!(client_frames.len(), 17);
 
     // Pipe Rust-serialized ServerMsg frames through the real TypeScript `parse()` in Node.
     let node_ok = Command::new("node")

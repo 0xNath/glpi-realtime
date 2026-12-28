@@ -191,8 +191,8 @@ $valkeyPrefixes = [
     's', 'g', 'gi', 'gs', 'us',
     // Presence, locks, drafts, draft images
     'p', 'l', 'd', 'dl', 'di', 'dil',
-    // Inbox cache, server status, anchor reports, health probe, SLA Tribunal
-    'ic', 'srv', 'anchors', 'check', 'trib',
+    // Inbox cache, server status, anchor reports, health probe
+    'ic', 'srv', 'anchors', 'check',
 ];
 foreach ($docs as $name => $text) {
     preg_match_all('/(?<![A-Za-z0-9_])rt:([a-z]+)/', $text, $m);
