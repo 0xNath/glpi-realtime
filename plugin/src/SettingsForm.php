@@ -185,7 +185,6 @@ final class SettingsForm
         foreach (Settings::FEATURES as $key) {
             $values[$key] = !empty($post[$key]) ? '1' : '0';
         }
-        $values['tribunal_assign'] = !empty($post['tribunal_assign']) ? '1' : '0';
 
         $rawGroups = (array) ($post['allowed_groups'] ?? []);
         $groups = [];

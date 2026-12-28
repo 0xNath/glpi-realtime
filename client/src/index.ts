@@ -19,7 +19,6 @@ import { liveStatus, render, setStatus } from "./presence.ts";
 import { markRows, markTimeline } from "./unread.ts";
 import { UpdatesBanner } from "./updates.ts";
 import { roomParts } from "./room.ts";
-import { installEasterEgg } from "./easteregg.ts";
 
 declare global {
   interface Window {
@@ -493,15 +492,6 @@ function boot(): void {
   }).observe(document.body, { childList: true, subtree: true });
 
   client.start();
-
-  if (!document.getElementById("glpi-rt-world-root")) {
-    installEasterEgg({
-      doc: document,
-      win: window,
-      rootDoc,
-      isCentral: () => (initialScope !== null ? initialScope.includes(":central:") : scopeIface === "central"),
-    });
-  }
 }
 
 /**

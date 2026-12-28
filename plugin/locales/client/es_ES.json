@@ -160,8 +160,7 @@
       "task_updated": "Tarea editada",
       "task_deleted": "Tarea eliminada",
       "planning_recall": "Recordatorio de planificación",
-      "validation_reminder": "Validación aún pendiente",
-      "sla_tribunal": "Condenado/a por el Tribunal del SLA"
+      "validation_reminder": "Validación aún pendiente"
     },
     "mentionIn": {
       "description": "en la descripción",

@@ -6,6 +6,15 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- **Removed the 3D Tech Hub easter egg and SLA Tribunal mini-game**: removed the hidden
+  3D hub (`front/world.php`, `ajax/world.php`, `realtime-world.js`, `realtime-world.css`),
+  the SLA Tribunal (`ajax/tribunal.php`, `tribunal_assign` setting, `sla_tribunal` bell
+  event), and the virtual `"World:0"` WebSocket room and ephemeral frames (`world_move`,
+  `world_peer`, `world_game`, `world_game_peer`) to keep the codebase, attack surface,
+  and browser bundles focused strictly on core real-time ITSM collaboration. No manual
+  configuration changes are required on upgrade: installing the update deletes any legacy
+  `tribunal_assign` plugin setting automatically, and any existing `rt:trib:*` or
+  `rt:g:*:World:0` Valkey keys expire on their own TTLs.
 - **Presence user cards on GLPI 12.0.4+ and GLPI 13**: load hovered colleague info cards
   from GLPI's `/User/InfoCard/{id}` endpoint (which does not require reauthentication) and
   fall back to `ajax/comments.php` on GLPI 11 and GLPI 12.0.0–12.0.3, restoring hover user

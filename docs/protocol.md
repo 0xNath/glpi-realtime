@@ -44,8 +44,6 @@ Every message carries `"v": 1`. A client may add an integer `"id"`, echoed in th
 | `draft_image_get` | `room`, `kind`, `draft_id?`, `image_id` | `draft_image` (`mime`/`data` or `null`) or `error` |
 | `watch` | `rooms` (list of items, replaces the previous set) | `watching{rooms}`: those with a `read` grant (max `limits.max_watched_rooms`) |
 | `compose` | `room`, `kind` (`followup`, `task`, `solution`, `validation`, `document`) or `null` | none; presence lists change |
-| `world_move` | `x`, `y`, `z`, `yaw`, `emote?` (`wave`, `coffee`, `alert`, `celebrate`) | none; broadcasts `world_peer` to other `"World:0"` subscribers (min 50 ms throttle) |
-| `world_game` | `m` (match id, 1 to 16 lowercase hex), `k` (`ready`, `tag`, `seat`, `answer`, `spin`, `verdict`), `a` (at most 4 integers in `[-1000000, 1000000]`) | none; broadcasts `world_game_peer` to other `"World:0"` subscribers (token bucket: burst 3, one per 100 ms), or `error` `forbidden` (`not subscribed`) / `bad_request` (`invalid game event`) |
 
 A `sub` succeeds only if GLPI wrote a grant `rt:g:{hash}:{room}` with `read=1` for this
 session (the plugin does it when the item is displayed, or through `ajax/grant.php`).
@@ -73,8 +71,6 @@ grant is gone, removes the connection from the room and answers `forbidden`.
 | `draft_image_ok` | `room`, `kind`, `draft_id`, `image_id` | reply to `draft_image_put` |
 | `draft_image` | `room`, `kind`, `draft_id`, `image_id`, `mime` or `null`, `data` or `null` | reply to `draft_image_get` |
 | `notification` | `nid`, `kind`, `room`, `by{id,name}`, `alert` | the user's notifications changed |
-| `world_peer` | `conn`, `user{id,name,avatar?}`, `x`, `y`, `z`, `yaw`, `emote?` | another subscriber moved or emoted in `"World:0"` (ephemeral, never echoed back) |
-| `world_game_peer` | `conn`, `user{id,name,avatar?}`, `m`, `k`, `a` | another subscriber's mini-game event in `"World:0"` (ephemeral, never echoed back) |
 | `resync` | — | events, list changes or notifications may have been lost (see [Lost messages](#lost-messages)) |
 
 Self-service sessions of entities that anonymize support agents receive agents' names
@@ -328,7 +324,6 @@ in another tab, preferences saved) never alerts and reaches the author's own tab
 | `planning_recall` (`detail.when`: Unix seconds, `detail.task`: `TicketTask:12`...) | GLPI's planning reminder of a task (ITIL tasks: on their item; project tasks), to whoever set it, once its time came (up to a day late), once; checked by the `slaalert` task, whether GLPI's own notifications are on or not; published with author 0 |
 | `validation_reminder` (`detail.validation`, `detail.n`) | an approval still waiting after its entity's *Approval reminder* interval: its approver (user, or the group's members), once per interval elapsed (within a day of it); checked by the `slaalert` task; published with author 0 |
 | `ttr_soon` / `ttr_late` (`detail.ttr`: Unix seconds) | tickets, not solved or closed: assigned users and members of assigned groups, within their *Time to resolve* preference before it (30 min, 1 h by default, 4 h, or never) / once passed (up to a day late); once per time to resolve; checked every 5 minutes by the `slaalert` task; published with author 0 (GLPI's own alert, never withheld) |
-| `sla_tribunal` (`detail.loser`: user id) | 3D hub SLA Tribunal verdict accepted with `tribunal_assign` enabled: members of the match's group (channel `group`, never folded, never creates a GLPI followup) |
 
 **Folding** (`InboxMerge`): a notification joins the recipient's **unread** one of the
 same family on the same item instead of adding a row; that row takes the latest date,
@@ -381,44 +376,6 @@ and the timeline's "new since your last visit".
 The self-service interface shows a single-tab ("All") bell (without queues, "Assume", or
 shared reading), and falls back to live toast notifications for each `alert` if the bell
 cannot load.
-
-## 3D Tech Hub (`World:0`)
-
-The interactive 3D Tech Hub (`plugin/front/world.php`) uses the dedicated virtual room
-`"World:0"` (exact key only; any other `World:<id>` is rejected with `bad_request`). It is
-authorized identically to item rooms via a session grant `rt:g:{hash}:World:0` (`read=1`)
-written by GLPI for central-interface technicians and revoked automatically on logout or
-profile switch.
-
-- Subscribing to `"World:0"` is allowed regardless of `security.allowed_itemtypes`, emits
-  standard `presence` updates (`rt:p:World:0`) on join/leave/disconnect, and rejects
-  item-editing operations (`lock`, `unlock`, `compose`, `draft*`) and `watch`.
-- Subscribers send ephemeral `world_move` frames (`x`, `z` finite in `[-64, 64]`, `y`
-  finite in `[0, 16]`, finite `yaw`, optional `emote` in `wave` / `coffee` / `alert` /
-  `celebrate`). The server enforces a minimum 50 ms broadcast interval (20 Hz max) in
-  addition to normal inbound rate limiting and fans out a pre-encoded `world_peer` frame
-  to every other `"World:0"` subscriber without writing anything to Valkey.
-- Subscribers send ephemeral `world_game` frames for the hub's mini-games: a match id
-  `m` (1 to 16 lowercase hex digits), a kind `k` (`ready`, `tag`, `seat`, `answer`,
-  `spin`, `verdict`) and at most 4 integers `a`, each in `[-1000000, 1000000]`. The
-  server only checks these bounds and relays them as `world_game_peer` (with the
-  sender's `conn` and `user`, anonymized like `world_peer`) to every other `"World:0"`
-  subscriber, through a token bucket per connection (a burst of 3 events, then one
-  more every 100 ms, so 10 Hz sustained; events beyond it are dropped silently),
-  without writing anything to Valkey. Game rules, and what the numbers
-  mean, are the browsers' business; the server never interprets them. A sender not
-  subscribed to `"World:0"` gets `forbidden` (`not subscribed`), an event outside the
-  bounds `bad_request` (`invalid game event`).
-- Clients degrade cleanly to solo exploration when the WebSocket is unavailable or an
-  older server rejects `"World:0"` / `world_move`.
-- The SLA Tribunal needs a server of the same version as the plugin: a server older
-  than `world_game` (1.2.0 and before) answers it with `bad_request` (unknown message).
-  The client remembers the ids of its `world_game` frames: an error on one of them
-  never stops `world_move` (the avatar, its keepalives and the presence the referee
-  relies on keep going). `bad_request` / `unsupported_version` turns mini-games off for
-  the connection (the hub says "The Tribunal needs a newer server" and that client posts
-  no verdict); `forbidden` (`not subscribed`, e.g. during a regrant) keeps the event
-  queued until the next `subscribed`.
 
 ## Closing
 

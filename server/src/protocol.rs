@@ -5,60 +5,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::avatar::Avatar;
 use crate::drafts::{Draft, DraftRequester, Kind};
 use crate::events::{Actor, Event};
 use crate::locks::{Holder, Scope};
 use crate::presence::PresenceUser;
 
 pub const VERSION: u8 = 1;
-
-/// Exact room key for the virtual 3D GLPI World easter egg.
-pub const WORLD_ROOM_KEY: &str = "World:0";
-/// Allowed horizontal (`x`, `z`) half-extent of the 3D world.
-pub const WORLD_XZ_BOUND: f32 = 64.0;
-/// Minimum allowed vertical (`y`) coordinate in the 3D world.
-pub const WORLD_Y_MIN: f32 = 0.0;
-/// Maximum allowed vertical (`y`) coordinate in the 3D world.
-pub const WORLD_Y_MAX: f32 = 16.0;
-/// Emotes accepted in `world_move`.
-pub const WORLD_EMOTES: [&str; 4] = ["wave", "coffee", "alert", "celebrate"];
-
-/// Event kinds accepted in `world_game` (the hub's mini-games).
-pub const WORLD_GAME_KINDS: [&str; 6] = ["ready", "tag", "seat", "answer", "spin", "verdict"];
-/// Maximum length of a `world_game` match id (lowercase hex).
-pub const WORLD_GAME_MATCH_MAX: usize = 16;
-/// Maximum count of numbers in a `world_game` event.
-pub const WORLD_GAME_ARGS_MAX: usize = 4;
-/// Bound (inclusive, both signs) of each number in a `world_game` event.
-pub const WORLD_GAME_ARG_BOUND: i32 = 1_000_000;
-
-/// Validates a `world_game` event: `m` 1 to 16 lowercase hex digits, `k` in
-/// [`WORLD_GAME_KINDS`], at most 4 numbers in `[-1_000_000, 1_000_000]`.
-pub fn valid_world_game(m: &str, k: &str, a: &[i32]) -> bool {
-    (1..=WORLD_GAME_MATCH_MAX).contains(&m.len())
-        && m.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        && WORLD_GAME_KINDS.contains(&k)
-        && a.len() <= WORLD_GAME_ARGS_MAX
-        && a.iter()
-            .all(|n| (-WORLD_GAME_ARG_BOUND..=WORLD_GAME_ARG_BOUND).contains(n))
-}
-
-/// Validates `world_move` coordinates: all finite, `x`/`z` in `[-64, 64]`, `y` in `[0, 16]`.
-pub fn valid_world_coords(x: f32, y: f32, z: f32, yaw: f32) -> bool {
-    x.is_finite()
-        && y.is_finite()
-        && z.is_finite()
-        && yaw.is_finite()
-        && (-WORLD_XZ_BOUND..=WORLD_XZ_BOUND).contains(&x)
-        && (-WORLD_XZ_BOUND..=WORLD_XZ_BOUND).contains(&z)
-        && (WORLD_Y_MIN..=WORLD_Y_MAX).contains(&y)
-}
-
-/// Validates an optional `world_move` emote.
-pub fn valid_world_emote(emote: Option<&str>) -> bool {
-    emote.is_none_or(|e| WORLD_EMOTES.contains(&e))
-}
 
 /// A subscribable room: `<Itemtype>:<id>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -83,32 +35,11 @@ fn is_class_name(s: &str) -> bool {
 }
 
 impl Room {
-    /// Returns the virtual `"World:0"` room.
-    pub fn world() -> Self {
-        Self {
-            itemtype: "World".to_string(),
-            id: 0,
-        }
-    }
-
-    /// True if this room is the virtual `"World:0"` room.
-    pub fn is_world(&self) -> bool {
-        self.itemtype == "World" && self.id == 0
-    }
-
-    /// `<Itemtype>:<id>`, plus the exact virtual room `"World:0"`. With an empty
-    /// `allowed_itemtypes`, any item type GLPI grants (the plugin's `enabled_itemtypes`):
-    /// every room needs a grant written by GLPI for that very item anyway. A non-empty list
-    /// restricts them (while still permitting `"World:0"` when GLPI writes a grant for it).
+    /// `<Itemtype>:<id>`. With an empty `allowed_itemtypes`, any item type GLPI grants (the
+    /// plugin's `enabled_itemtypes`): every room needs a grant written by GLPI for that very
+    /// item anyway. A non-empty list restricts them.
     pub fn parse(s: &str, allowed_itemtypes: &[String]) -> Option<Room> {
-        if s == WORLD_ROOM_KEY {
-            return Some(Self::world());
-        }
         let (itemtype, id) = s.split_once(':')?;
-        if itemtype == "World" {
-            // Strictly "World:0" only; never accept arbitrary World:<id>.
-            return None;
-        }
         // One name per room: digits only, no leading zero nor sign ("Ticket:09" is not 9).
         if id.starts_with('0') || !id.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -273,24 +204,6 @@ pub enum ClientMsg {
         room: String,
         kind: Option<String>,
     },
-    /// Ephemeral 3D position and optional emote in the virtual `"World:0"` room.
-    #[serde(rename = "world_move")]
-    WorldMove {
-        x: f32,
-        y: f32,
-        z: f32,
-        yaw: f32,
-        #[serde(default)]
-        emote: Option<String>,
-    },
-    /// Ephemeral mini-game event in the virtual `"World:0"` room: match id `m`, kind `k`,
-    /// numbers `a` (see [`valid_world_game`]). Relayed as is, never stored.
-    #[serde(rename = "world_game")]
-    WorldGame {
-        m: String,
-        k: String,
-        a: Vec<i32>,
-    },
 }
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -330,15 +243,6 @@ impl ErrorCode {
 pub struct UserInfo {
     pub id: u64,
     pub name: String,
-}
-
-/// Peer identity broadcast in `world_peer` (matches `UserInfo` plus optional GLPI `Avatar`).
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct WorldUser {
-    pub id: u64,
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub avatar: Option<Avatar>,
 }
 
 #[derive(Debug, Serialize)]
@@ -460,27 +364,6 @@ pub enum ServerMsg {
         room: String,
         by: Actor,
         alert: bool,
-    },
-    /// Ephemeral 3D position and optional emote of another technician in `"World:0"`.
-    #[serde(rename = "world_peer")]
-    WorldPeer {
-        conn: String,
-        user: WorldUser,
-        x: f32,
-        y: f32,
-        z: f32,
-        yaw: f32,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        emote: Option<String>,
-    },
-    /// Another technician's mini-game event in `"World:0"` (ephemeral, never echoed back).
-    #[serde(rename = "world_game_peer")]
-    WorldGamePeer {
-        conn: String,
-        user: WorldUser,
-        m: String,
-        k: String,
-        a: Vec<i32>,
     },
 }
 
@@ -731,220 +614,5 @@ mod tests {
             None,
         );
         assert_eq!(s, r#"{"v":1,"t":"bye","reason":"revoked"}"#);
-    }
-
-    #[test]
-    fn world_room_and_frames() {
-        // Exact "World:0" works with empty or restricted allowed_itemtypes.
-        let r = Room::parse("World:0", &[]).expect("World:0 allowed");
-        assert!(r.is_world());
-        assert_eq!(r.to_string(), "World:0");
-        assert_eq!(Room::parse("World:0", &types()), Some(Room::world()));
-
-        // Non-zero or malformed World rooms are always rejected (even if "World" is listed).
-        let with_world = vec!["World".to_string(), "Ticket".to_string()];
-        for bad in [
-            "World:1",
-            "World:42",
-            "World:00",
-            "World:-0",
-            "World:+0",
-            "World:0:1",
-            "World",
-            "world:0",
-        ] {
-            assert!(Room::parse(bad, &[]).is_none(), "empty list: {bad}");
-            assert!(
-                Room::parse(bad, &with_world).is_none(),
-                "explicit list: {bad}"
-            );
-        }
-
-        // Decode world_move with and without emote.
-        match decode(r#"{"v":1,"t":"world_move","x":1.5,"y":1.7,"z":-3.25,"yaw":0.75}"#) {
-            Decoded::Ok(env) => assert_eq!(
-                env.msg,
-                ClientMsg::WorldMove {
-                    x: 1.5,
-                    y: 1.7,
-                    z: -3.25,
-                    yaw: 0.75,
-                    emote: None,
-                }
-            ),
-            _ => panic!("expected world_move without emote"),
-        }
-        match decode(
-            r#"{"v":1,"id":9,"t":"world_move","x":0,"y":0,"z":0,"yaw":0,"emote":"coffee"}"#,
-        ) {
-            Decoded::Ok(env) => {
-                assert_eq!(env.id, Some(9));
-                assert_eq!(
-                    env.msg,
-                    ClientMsg::WorldMove {
-                        x: 0.0,
-                        y: 0.0,
-                        z: 0.0,
-                        yaw: 0.0,
-                        emote: Some("coffee".into()),
-                    }
-                );
-            }
-            _ => panic!("expected world_move with emote"),
-        }
-        // Overflowing JSON float (1e39 -> f32::INFINITY) is caught by valid_world_coords.
-        match decode(r#"{"v":1,"t":"world_move","x":1e39,"y":0,"z":0,"yaw":0}"#) {
-            Decoded::Ok(Envelope {
-                msg: ClientMsg::WorldMove { x, y, z, yaw, .. },
-                ..
-            }) => assert!(!valid_world_coords(x, y, z, yaw)),
-            Decoded::Err(ErrorCode::BadRequest, _, _) => {}
-            _ => panic!("expected non-finite or bad_request"),
-        }
-
-        // Coordinate bounds & emotes.
-        assert!(valid_world_coords(-64.0, 0.0, 64.0, -10.5));
-        assert!(valid_world_coords(64.0, 16.0, -64.0, 0.0));
-        assert!(!valid_world_coords(-64.1, 0.0, 0.0, 0.0));
-        assert!(!valid_world_coords(64.1, 0.0, 0.0, 0.0));
-        assert!(!valid_world_coords(0.0, -0.1, 0.0, 0.0));
-        assert!(!valid_world_coords(0.0, 16.1, 0.0, 0.0));
-        assert!(!valid_world_coords(0.0, 0.0, 64.1, 0.0));
-        assert!(!valid_world_coords(f32::NAN, 0.0, 0.0, 0.0));
-        assert!(!valid_world_coords(0.0, f32::INFINITY, 0.0, 0.0));
-        assert!(!valid_world_coords(0.0, 0.0, 0.0, f32::NEG_INFINITY));
-
-        assert!(valid_world_emote(None));
-        for ok in ["wave", "coffee", "alert", "celebrate"] {
-            assert!(valid_world_emote(Some(ok)), "{ok}");
-        }
-        for bad in ["", "WAVE", "dance", "ping"] {
-            assert!(!valid_world_emote(Some(bad)), "{bad}");
-        }
-
-        // Encode world_peer with optional fields omitted vs present.
-        let minimal = encode(
-            &ServerMsg::WorldPeer {
-                conn: "c-1".into(),
-                user: WorldUser {
-                    id: 5,
-                    name: "Alice".into(),
-                    avatar: None,
-                },
-                x: 1.5,
-                y: 1.75,
-                z: -3.25,
-                yaw: 0.5,
-                emote: None,
-            },
-            None,
-        );
-        let v: serde_json::Value = serde_json::from_str(&minimal).unwrap();
-        assert_eq!(v["v"], 1);
-        assert_eq!(v["t"], "world_peer");
-        assert_eq!(v["conn"], "c-1");
-        assert_eq!(v["user"]["id"], 5);
-        assert_eq!(v["user"]["name"], "Alice");
-        assert!(v["user"].get("avatar").is_none());
-        assert!(v.get("emote").is_none());
-
-        let with_emote = encode(
-            &ServerMsg::WorldPeer {
-                conn: "c-1".into(),
-                user: WorldUser {
-                    id: 5,
-                    name: "Alice".into(),
-                    avatar: Some(Avatar {
-                        picture: String::new(),
-                        initials: "AL".into(),
-                        color: "#5a7f9e".into(),
-                        fg: "#fff".into(),
-                    }),
-                },
-                x: 0.0,
-                y: 1.0,
-                z: 2.0,
-                yaw: 3.0,
-                emote: Some("wave".into()),
-            },
-            None,
-        );
-        let v: serde_json::Value = serde_json::from_str(&with_emote).unwrap();
-        assert_eq!(v["emote"], "wave");
-        assert_eq!(v["user"]["avatar"]["initials"], "AL");
-    }
-
-    #[test]
-    fn world_game_frames() {
-        match decode(r#"{"v":1,"id":4,"t":"world_game","m":"0a1b","k":"answer","a":[2,-7]}"#) {
-            Decoded::Ok(Envelope {
-                id: Some(4),
-                msg: ClientMsg::WorldGame { m, k, a },
-                ..
-            }) => {
-                assert_eq!(
-                    (m.as_str(), k.as_str(), a.as_slice()),
-                    ("0a1b", "answer", &[2, -7][..])
-                );
-                assert!(valid_world_game(&m, &k, &a));
-            }
-            _ => panic!("expected world_game"),
-        }
-        // A number beyond i32 is a decode error, not a panic.
-        assert!(matches!(
-            decode(r#"{"v":1,"t":"world_game","m":"1","k":"tag","a":[3000000000]}"#),
-            Decoded::Err(ErrorCode::BadRequest, _, _)
-        ));
-
-        for k in WORLD_GAME_KINDS {
-            assert!(valid_world_game("f", k, &[]), "{k}");
-        }
-        assert!(valid_world_game(
-            "0123456789abcdef",
-            "verdict",
-            &[1, 2, 3, 4]
-        ));
-        assert!(valid_world_game("a", "spin", &[-1_000_000, 1_000_000]));
-        // Match id: 1..16 lowercase hex only.
-        for bad_m in ["", "0123456789abcdef0", "ABC", "0aG", "g", " a", "a-b", "é"] {
-            assert!(!valid_world_game(bad_m, "ready", &[]), "{bad_m:?}");
-        }
-        // Unknown kinds.
-        for bad_k in ["", "READY", "move", "verdicts", "ready "] {
-            assert!(!valid_world_game("a", bad_k, &[]), "{bad_k:?}");
-        }
-        // At most 4 numbers, each within [-1_000_000, 1_000_000].
-        assert!(!valid_world_game("a", "tag", &[1, 2, 3, 4, 5]));
-        assert!(!valid_world_game("a", "tag", &[1_000_001]));
-        assert!(!valid_world_game("a", "tag", &[0, -1_000_001]));
-        assert!(!valid_world_game("a", "tag", &[i32::MIN]));
-
-        let frame = encode(
-            &ServerMsg::WorldGamePeer {
-                conn: "c-1".into(),
-                user: WorldUser {
-                    id: 5,
-                    name: "Alice".into(),
-                    avatar: None,
-                },
-                m: "0a1b".into(),
-                k: "seat".into(),
-                a: vec![3, -1],
-            },
-            None,
-        );
-        let v: serde_json::Value = serde_json::from_str(&frame).unwrap();
-        assert_eq!(
-            v,
-            serde_json::json!({
-                "v": 1,
-                "t": "world_game_peer",
-                "conn": "c-1",
-                "user": {"id": 5, "name": "Alice"},
-                "m": "0a1b",
-                "k": "seat",
-                "a": [3, -1],
-            })
-        );
     }
 }

@@ -160,8 +160,7 @@
       "task_updated": "Tarefa editada",
       "task_deleted": "Tarefa excluída",
       "planning_recall": "Lembrete de planejamento",
-      "validation_reminder": "Aprovação ainda pendente",
-      "sla_tribunal": "Condenado(a) pelo Tribunal do SLA"
+      "validation_reminder": "Aprovação ainda pendente"
     },
     "mentionIn": {
       "description": "na descrição",
