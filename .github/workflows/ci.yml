@@ -55,7 +55,7 @@ jobs:
           php-version: "8.4"
           extensions: redis, igbinary
           # PHPStan (tools/phpstan, scripts/phpstan.sh).
-          tools: composer:2.11.2
+          tools: composer:2.11.4
       # The GLPI release archives the plugin is analysed against (checked by their SHA-256).
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

@@ -39,6 +39,17 @@ updates:
     cooldown: { default-days: 14 }
     groups:
       examples-images: { patterns: ["*"] }
+  # Base images of the contributor devcontainer (.devcontainer/Dockerfile).
+  - package-ecosystem: docker
+    directory: /.devcontainer
+    schedule: { interval: weekly }
+    cooldown: { default-days: 14 }
+    ignore:
+      # Keep Node on 22 to match CI and CONTRIBUTING.md.
+      - dependency-name: "library/node"
+        update-types: ["version-update:semver-major"]
+    groups:
+      devcontainer-images: { patterns: ["*"] }
   # PHPStan, the plugin's static analysis (development only, not in the plugin archive).
   - package-ecosystem: composer
     directory: /tools/phpstan

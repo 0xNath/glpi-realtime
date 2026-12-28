@@ -171,7 +171,10 @@ Names and avatars travel from one user's session to others' pages. Names are ins
 text only (`textContent`, `aria-label`). Avatar pictures must be same-origin relative
 paths made of a restricted character set (no quote, parenthesis, backslash or space, no
 `//`), colors must be `#hex`: checked by the server and again by the client before being
-used in `style`. User cards come from GLPI itself (`ajax/comments.php`, `canView()`).
+used in `style`. User cards come from GLPI itself (`GET /User/InfoCard/{id}` on GLPI
+12.0.4+ and 13, enforcing `User: READ` and entity scope without requiring
+reauthentication, with fallback to `POST ajax/comments.php` on GLPI 11 and
+12.0.0–12.0.3).
 
 ## Reports about GLPI's pages
 

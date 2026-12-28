@@ -22,7 +22,7 @@ Requirements: Rust ≥ 1.89, Node ≥ 22.6, `valkey-server` ≥ 9.0 (integration
 skipped without composer, the CI runs it).
 
 A ready-to-use devcontainer is provided in `.devcontainer/` (Rust, Node 22, PHP 8.4 with
-`phpredis`, Composer, and Valkey 9.0) so you can run `./scripts/test-all.sh` out of the
+`phpredis`, Composer, and Valkey 9.1) so you can run `./scripts/test-all.sh` out of the
 box on Debian, Ubuntu, macOS or Windows without installing toolchains on the host.
 
 ```bash
