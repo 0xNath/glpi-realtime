@@ -189,9 +189,9 @@ impl Batch {
         b.by.name = b.by.name.chars().take(255).collect();
         b.by.anon = b.by.anon.take().and_then(crate::avatar::Anon::clean);
         if b.sessions.len() > MAX_RECIPIENTS
-            || b.sessions
-                .iter()
-                .any(|h| h.len() != 64 || !h.bytes().all(|c| c.is_ascii_hexdigit()))
+            || b.sessions.iter().any(|h| {
+                h.len() != crate::auth::TOKEN_HASH_LEN || !h.bytes().all(|c| c.is_ascii_hexdigit())
+            })
         {
             return None;
         }
@@ -869,6 +869,15 @@ mod tests {
         assert_eq!(b.events[2].vis.uids, [7]);
         assert_eq!(b.events[2].vis.groups, [9]);
         assert_eq!(b.notify[0].to, [9]);
+
+        let valid_hash = "a".repeat(crate::auth::TOKEN_HASH_LEN);
+        let ok_regrant =
+            format!(r#"{{"room":"Ticket:4","regrant":true,"sessions":["{valid_hash}"]}}"#);
+        assert!(Batch::parse(&ok_regrant, &types()).is_some());
+        let legacy_hash = "a".repeat(64);
+        let bad_regrant =
+            format!(r#"{{"room":"Ticket:4","regrant":true,"sessions":["{legacy_hash}"]}}"#);
+        assert!(Batch::parse(&bad_regrant, &types()).is_none());
 
         for bad in [
             r#"{"room":"Computer:1","events":[]}"#,

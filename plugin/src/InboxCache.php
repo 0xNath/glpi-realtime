@@ -65,7 +65,7 @@ final class InboxCache
             $withRead ? '1' : '0',
             $full ? '1' : '0',
         ];
-        return substr(hash('sha256', implode('|', $parts)), 0, 16);
+        return substr(hash('sha384', implode('|', $parts)), 0, 16);
     }
 
     /**

@@ -125,7 +125,7 @@ The full [Architecture & Functional Overview](docs/architecture.md) dives deeper
 rest of the system with sequence and component diagrams:
 
 - **[Authentication, grants, and live revocation](docs/architecture.md#2-authentication-grants-and-live-revocation)** —
-  how `HttpOnly` SHA-256 cookies, per-item visibility grants, and instant `RightsWatch`
+  how `HttpOnly` SHA-384 cookies, per-item visibility grants, and instant `RightsWatch`
   revocation keep permissions strictly in sync with GLPI.
 - **[Live collaboration on a ticket](docs/architecture.md#3-functional-flow-live-collaboration-on-a-ticket)** —
   how presence, exclusive locks, `ConcurrencyGuard` DB fingerprints, and live-streamed
@@ -160,7 +160,7 @@ RHEL (.deb, .rpm), a container setup, and how to upgrade.
 - [Configuration](docs/configuration.md): server & plugin settings, who has the plugin, item types, and [feature matrix](docs/configuration.md#feature-matrix)
 - [Troubleshooting](docs/troubleshooting.md): diagnostic checks (`plugins:realtime:check`), common Valkey/proxy/opcache issues, and browser debug logging
 - [Operations](docs/operations.md): `/health` and `/readyz` probes, Prometheus `/metrics`, Grafana dashboard & alerts, and Valkey restart recovery
-- [Security model](docs/security.md): trust boundaries, `HttpOnly` SHA-256 session tokens, GLPI-only authorization, and live revocation
+- [Security model](docs/security.md): trust boundaries, `HttpOnly` SHA-384 session tokens, GLPI-only authorization, and live revocation
 - [Security policy](SECURITY.md): private vulnerability reporting, supported versions, and security scope
 - [Protocol](docs/protocol.md): WebSocket v1 wire specification (handshake checks, JSON frames, locks, shared drafts, `SharedWorker` multiplexing)
 - [Plugin integrations](docs/integrations.md): public PHP API (`GlpiPlugin\Realtime\Api`) for pushing bell notifications from other GLPI plugins

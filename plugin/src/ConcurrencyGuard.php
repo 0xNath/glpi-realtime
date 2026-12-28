@@ -204,7 +204,7 @@ final class ConcurrencyGuard
     }
 
     /**
-     * Deterministic SHA-256 fingerprint of an item's editable fields and (for ITIL objects)
+     * Deterministic SHA-384 fingerprint of an item's editable fields and (for ITIL objects)
      * its actors, excluding non-editable metadata, timeline side-effect columns, and
      * virtual `_`-prefixed keys attached by GLPI's showForm() (such as `_olas_id`).
      *
@@ -231,7 +231,7 @@ final class ConcurrencyGuard
             ['fields' => $fields, 'actors' => self::actors($item)],
             JSON_INVALID_UTF8_SUBSTITUTE
         );
-        return hash('sha256', (string) $payload);
+        return hash('sha384', (string) $payload);
     }
 
     /**

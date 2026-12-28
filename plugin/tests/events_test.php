@@ -204,7 +204,7 @@ SessionToken::ensure(7);
 $mine = SessionToken::currentHash();
 $t = new Ticket(['id' => 5]);
 check(Grants::write($t), 'grant written');
-$other = str_repeat('b', 64);
+$other = str_repeat('b', 96);
 $r->hSet(Valkey::key('g:' . $other . ':Ticket:5'), 'read', '1');
 $r->sAdd(Valkey::key('gi:Ticket:5'), $other);
 check(

@@ -6,6 +6,13 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
 
 ## Unreleased
 
+- **SHA-384 hashing across sessions, fingerprints, cache keys, and draft images** (CNSA 2.0
+  alignment): switched Valkey session keys (`rt:s:{sha384(token)}`, 96 hex chars),
+  `ConcurrencyGuard` state fingerprints, `InboxCache` context hashes, and pasted draft
+  image identifiers (`16–96` lowercase hex chars) from SHA-256 to SHA-384. No manual
+  configuration changes are required; upgrade the server and plugin together (as usual via
+  `deploy/install.sh`) — already-open browser tabs automatically obtain a fresh SHA-384
+  session token via `ajax/session.php` and reconnect without logging users out of GLPI.
 - **Removed the 3D Tech Hub easter egg and SLA Tribunal mini-game**: removed the hidden
   3D hub (`front/world.php`, `ajax/world.php`, `realtime-world.js`, `realtime-world.css`),
   the SLA Tribunal (`ajax/tribunal.php`, `tribunal_assign` setting, `sla_tribunal` bell
