@@ -195,8 +195,7 @@ The hub's mini-game gives no right a technician does not already have.
   the session of the player whose request creates the match: open, overdue, its group
   assigned, no technician assigned, and readable there. In every other player's `state`,
   a ticket that player cannot read has no title and no time to resolve ("classified").
-  The match lives in
-  Valkey with a short TTL.
+  The match and lobby state live in Valkey (`rt:trib:*`) with short TTLs.
 - **Nobody can assign a ticket to someone else.** Only the loser GLPI recorded may
   accept. With `tribunal_assign` off (the default), accepting only gives the ticket's
   link, changes nothing in GLPI and may be repeated. On, the assignment happens in the

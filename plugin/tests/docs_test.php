@@ -202,6 +202,16 @@ foreach ($docs as $name => $text) {
     $expect(!str_contains($text, '/healthz'), "$name: uses /health (not /healthz)");
 }
 
+// --- Built-in notification events (plugin/src/Inbox.php) appear in docs/protocol.md ------
+$inboxPhp = $read('plugin/src/Inbox.php');
+preg_match_all("/public const (?!TABLE\\b|PREFS_TABLE\\b)[A-Z_]+ = '([a-z0-9_]+)';/", $inboxPhp, $inboxMatches);
+$inboxEvents = array_values(array_unique($inboxMatches[1]));
+$expect(count($inboxEvents) >= 20, count($inboxEvents) . ' notification event constants read from plugin/src/Inbox.php');
+$protocol = $docs['docs/protocol.md'];
+foreach ($inboxEvents as $event) {
+    $expect(str_contains($protocol, "`$event`"), "docs/protocol.md documents notification event `$event`");
+}
+
 // --- Cron tasks registered in plugin/hook.php appear in docs/troubleshooting.md ----------
 preg_match_all("/CronTask::register\\([^,]+,\\s*'(\\w+)'/", $read('plugin/hook.php'), $cronMatches);
 $cronTasks = array_values(array_unique($cronMatches[1]));
@@ -244,16 +254,34 @@ $syncSh = $read('e2e/env/sync.sh');
 $ciYml = $read('.github/workflows/ci.yml');
 $gitattributes = $read('.gitattributes');
 $releaseSkill = $read('.agents/skills/release/SKILL.md');
+$contributing = $docs['CONTRIBUTING.md'];
 foreach ($runtimeAssets as $asset) {
     $expect(str_contains($installSh, "plugin/public/$asset"), "deploy/install.sh checks plugin/public/$asset");
     $expect(str_contains($syncSh, "plugin/public/$asset"), "e2e/env/sync.sh checks plugin/public/$asset");
     $expect(str_contains($healthDocs['plugin/src/Health.php'], "'$asset'"), "plugin/src/Health.php checks $asset");
     $expect(str_contains($ciYml, "realtime/public/$asset"), ".github/workflows/ci.yml verifies realtime/public/$asset in release archive");
+    $expect(str_contains($trouble, "public/$asset"), "docs/troubleshooting.md names public/$asset");
 }
 foreach ($generatedAssets as $asset) {
     $expect(str_contains($gitattributes, "plugin/public/$asset linguist-generated=true"), ".gitattributes marks plugin/public/$asset as linguist-generated");
     $expect(str_contains($ciYml, "plugin/public/$asset"), ".github/workflows/ci.yml checks plugin/public/$asset up to date");
     $expect(str_contains($releaseSkill, "plugin/public/$asset"), ".agents/skills/release/SKILL.md checks plugin/public/$asset");
+    $expect(str_contains($contributing, "plugin/public/$asset"), "CONTRIBUTING.md lists plugin/public/$asset");
+}
+
+// --- Devcontainer Valkey version mentions stay aligned with .devcontainer/Dockerfile -----
+$devcontainerDockerfile = $read('.devcontainer/Dockerfile');
+$hasValkeyFrom = preg_match('/^FROM\s+docker\.io\/valkey\/valkey:(\d+)\.(\d+)/m', $devcontainerDockerfile, $vm) === 1;
+$expect($hasValkeyFrom, '.devcontainer/Dockerfile pins docker.io/valkey/valkey:<major>.<minor>');
+if ($hasValkeyFrom) {
+    $vkMajor = $vm[1];
+    $vkMinor = "$vm[1].$vm[2]";
+    foreach (['.devcontainer/Dockerfile' => $devcontainerDockerfile, 'CONTRIBUTING.md' => $contributing] as $file => $txt) {
+        preg_match_all('/\bValkey\s+(\d+(?:\.\d+)?)\b/', $txt, $mentions);
+        foreach (array_unique($mentions[1]) as $v) {
+            $expect($v === $vkMajor || $v === $vkMinor, "$file: Valkey version mention ($v) matches .devcontainer/Dockerfile ($vkMinor)");
+        }
+    }
 }
 
 // --- .agents/skills and .claude/skills stay byte-for-byte identical ----------------------
