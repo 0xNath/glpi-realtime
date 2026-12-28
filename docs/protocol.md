@@ -107,7 +107,9 @@ recipient: clients hide their own user id.
   picture when the entity disables initials). `picture` is a same-origin path or empty.
   The server re-validates every field (relative path with a restricted character set,
   `#hex` colors, at most 4 alphanumeric initials) and the client checks them again.
-- Hovering an avatar shows GLPI's user card (`ajax/comments.php`, GLPI's rights apply).
+- Hovering an avatar shows GLPI's user card (`GET /User/InfoCard/{id}` on GLPI 12.0.4+
+  and 13, falling back to `POST ajax/comments.php` on GLPI 11 and 12.0.0–12.0.3; GLPI's
+  rights apply).
 - A connection that subscribes always receives the list.
 - Other members receive it only when it changes (arrival, departure, expiry).
 - Server side, each connection is a field of the Valkey hash `rt:p:{room}` with a 45 s

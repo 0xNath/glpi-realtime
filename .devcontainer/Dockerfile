@@ -1,11 +1,11 @@
 # Reproducible Linux development environment for glpi-realtime.
-# Includes Rust (>= 1.85), Node 22, PHP 8.4 with phpredis, Composer, and Valkey 9.0
+# Includes Rust (>= 1.89), Node 22, PHP 8.4 with phpredis, Composer, and Valkey 9.1
 # so contributors on any OS can run `./scripts/test-all.sh` out of the box.
 
-FROM docker.io/valkey/valkey:9.0.0 AS valkey
-FROM docker.io/library/node:22.21.1-trixie-slim AS node
+FROM docker.io/valkey/valkey:9.1.5 AS valkey
+FROM docker.io/library/node:22.24.0-trixie-slim AS node
 
-FROM docker.io/library/rust:1.99.1-trixie
+FROM docker.io/library/rust:1.100.1-trixie
 
 # Debian Trixie ships PHP 8.4 by default.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         unzip \
     && rm -rf /var/lib/apt/lists/*
 
-# Valkey 9.0 binary (hash field TTLs) — same approach as .github/workflows/ci.yml.
+# Valkey 9.1 binary (hash field TTLs) — same approach as .github/workflows/ci.yml.
 COPY --from=valkey /usr/local/bin/valkey-server /usr/local/bin/valkey-server
 COPY --from=valkey /usr/local/bin/valkey-cli /usr/local/bin/valkey-cli
 
