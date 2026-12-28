@@ -296,7 +296,7 @@ test("extractPastedImages extracts and deduplicates allowed images, rejects SVG 
   assert.equal(res.images.length, 1, "identical PNG deduplicated, SVG and huge skipped");
   assert.equal(res.images[0]!.mime, "image/png");
   assert.equal(res.images[0]!.data, png);
-  assert.match(res.images[0]!.imageId, /^[a-f0-9]{16,64}$/);
+  assert.match(res.images[0]!.imageId, /^[a-f0-9]{96}$/);
   assert.ok(!res.html.includes("data:image/"), "no raw data URLs left in shared HTML");
   assert.ok(!res.html.includes("<script"), "scripts stripped");
   assert.equal(res.html.split("[image]").length - 1, 2, "SVG and huge fell back to [image]");
