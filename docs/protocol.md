@@ -328,6 +328,7 @@ in another tab, preferences saved) never alerts and reaches the author's own tab
 | `planning_recall` (`detail.when`: Unix seconds, `detail.task`: `TicketTask:12`...) | GLPI's planning reminder of a task (ITIL tasks: on their item; project tasks), to whoever set it, once its time came (up to a day late), once; checked by the `slaalert` task, whether GLPI's own notifications are on or not; published with author 0 |
 | `validation_reminder` (`detail.validation`, `detail.n`) | an approval still waiting after its entity's *Approval reminder* interval: its approver (user, or the group's members), once per interval elapsed (within a day of it); checked by the `slaalert` task; published with author 0 |
 | `ttr_soon` / `ttr_late` (`detail.ttr`: Unix seconds) | tickets, not solved or closed: assigned users and members of assigned groups, within their *Time to resolve* preference before it (30 min, 1 h by default, 4 h, or never) / once passed (up to a day late); once per time to resolve; checked every 5 minutes by the `slaalert` task; published with author 0 (GLPI's own alert, never withheld) |
+| `sla_tribunal` (`detail.loser`: user id) | 3D hub SLA Tribunal verdict accepted with `tribunal_assign` enabled: members of the match's group (channel `group`, never folded, never creates a GLPI followup) |
 
 **Folding** (`InboxMerge`): a notification joins the recipient's **unread** one of the
 same family on the same item instead of adding a row; that row takes the latest date,

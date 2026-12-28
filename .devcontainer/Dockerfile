@@ -1,5 +1,5 @@
 # Reproducible Linux development environment for glpi-realtime.
-# Includes Rust (>= 1.89), Node 22, PHP 8.4 with phpredis, Composer, and Valkey 9.1
+# Includes Rust (>= 1.89), Node 22, PHP 8.4 with phpredis, Composer, and Valkey 9
 # so contributors on any OS can run `./scripts/test-all.sh` out of the box.
 
 FROM docker.io/valkey/valkey:9.2.1 AS valkey
@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         unzip \
     && rm -rf /var/lib/apt/lists/*
 
-# Valkey 9.1 binary (hash field TTLs) — same approach as .github/workflows/ci.yml.
+# Valkey 9 binary (hash field TTLs) — same approach as .github/workflows/ci.yml.
 COPY --from=valkey /usr/local/bin/valkey-server /usr/local/bin/valkey-server
 COPY --from=valkey /usr/local/bin/valkey-cli /usr/local/bin/valkey-cli
 
