@@ -2,7 +2,7 @@
 # Includes Rust (>= 1.89), Node 22, PHP 8.4 with phpredis, Composer, and Valkey 9.1
 # so contributors on any OS can run `./scripts/test-all.sh` out of the box.
 
-FROM docker.io/valkey/valkey:9.1.5 AS valkey
+FROM docker.io/valkey/valkey:9.2.1 AS valkey
 FROM docker.io/library/node:22.24.0-trixie-slim AS node
 
 FROM docker.io/library/rust:1.100.1-trixie
