@@ -114,18 +114,39 @@
 .navbar-dark .glpi-rt-bell.is-docked .glpi-rt-bell-button:hover { background: rgba(255, 255, 255, .12); }
 .glpi-rt-bell.is-docked .glpi-rt-bell-panel { bottom: auto; top: calc(100% + .5rem); z-index: 1045; }
 .glpi-rt-bell.is-docked .glpi-rt-minimize { display: none; }
-.glpi-rt-overlay { position: fixed; inset: 0; z-index: 1060; background: rgba(0, 0, 0, .4); display: flex; align-items: center; justify-content: center; padding: 1rem; }
+.glpi-rt-overlay { position: fixed; inset: 0; z-index: 1060; background: rgba(0, 0, 0, .4); display: flex; align-items: center; justify-content: center; padding: 1.5rem 1rem; }
 .glpi-rt-prefs {
   background: var(--tblr-bg-surface, #fff); color: var(--tblr-body-color, #1d273b);
-  border-radius: 8px; width: min(32rem, 100%); max-height: calc(100vh - 2rem); overflow-y: auto; padding: 1rem 1.25rem;
+  border: 1px solid var(--tblr-border-color, #e6e7e9);
+  border-radius: var(--tblr-border-radius-lg, 8px); box-shadow: 0 12px 32px rgba(0, 0, 0, .24);
+  width: min(50rem, 100%); max-height: min(40rem, calc(100vh - 6rem));
+  display: flex; flex-direction: column; overflow: hidden;
 }
-.glpi-rt-prefs h3 { font-size: .9rem; margin: 1rem 0 .4rem; }
+.glpi-rt-prefs.is-compact { width: min(32rem, 100%); }
+@media (max-height: 36rem) {
+  .glpi-rt-overlay { padding: .75rem; }
+  .glpi-rt-prefs { max-height: calc(100vh - 1.5rem); }
+}
+.glpi-rt-prefs-head {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+  padding: .75rem 1.25rem; border-bottom: 1px solid var(--tblr-border-color, #e6e7e9); flex-shrink: 0;
+}
+.glpi-rt-prefs-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: .9rem 1.25rem; }
+.glpi-rt-prefs-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem 1.5rem; align-items: start; }
+@media (min-width: 46rem) {
+  .glpi-rt-prefs-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+.glpi-rt-prefs-col > h3:first-child { margin-top: 0; }
+.glpi-rt-prefs-stack > .glpi-rt-prefs-col + .glpi-rt-prefs-col > h3:first-child { margin-top: .85rem; }
+.glpi-rt-prefs-queues { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .15rem .75rem; margin-top: .25rem; }
+.glpi-rt-prefs-inline { display: flex; flex-wrap: wrap; gap: .2rem 1.25rem; }
+.glpi-rt-prefs h3 { font-size: .9rem; margin: .85rem 0 .35rem; }
 .glpi-rt-prefs table { width: 100%; }
 .glpi-rt-prefs td, .glpi-rt-prefs th { padding: .15rem .3rem; }
 .glpi-rt-prefs label { display: flex; gap: .4rem; align-items: center; margin: .15rem 0; }
 .glpi-rt-help { font-size: .78rem; color: var(--tblr-secondary, #667382); margin: .2rem 0 .45rem; line-height: 1.35; }
 .glpi-rt-help-indent { margin-left: 1.4rem; margin-top: 0; }
-.glpi-rt-prefs-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.glpi-rt-prefs-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; margin-top: .35rem; }
 .glpi-rt-prefs-sub {
   margin: .3rem 0 .5rem .6rem; padding-left: .75rem;
   border-left: 2px solid var(--tblr-border-color, #e6e7e9);
@@ -147,7 +168,10 @@
 }
 .glpi-rt-prefs-preview-title { font-weight: 600; }
 .glpi-rt-prefs-preview-text { margin-top: .1rem; }
-.glpi-rt-prefs .glpi-rt-buttons { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+.glpi-rt-prefs .glpi-rt-buttons {
+  display: flex; justify-content: flex-end; gap: .5rem;
+  padding: .65rem 1.25rem; border-top: 1px solid var(--tblr-border-color, #e6e7e9); flex-shrink: 0;
+}
 
 /* --- Notifications full page (front/notifications.php) --------------------------------- */
 .glpi-rt-page .glpi-rt-tabs { border: 0; padding: 0; margin: .5rem 0; }
@@ -362,7 +386,8 @@ table.search-results tr.glpi-rt-row-unread td[data-searchopt-content-id='1'] { f
 .glpi-rt-jump-pill:focus-visible { outline: 2px solid var(--tblr-primary, #206bc4); outline-offset: 2px; }
 
 /* --- Dark theme polish (GLPI 11 / 12 Tabler dark palettes) ----------------------------- */
-[data-bs-theme="dark"] .glpi-rt-bell-panel {
+[data-bs-theme="dark"] .glpi-rt-bell-panel,
+[data-bs-theme="dark"] .glpi-rt-prefs {
   border-color: var(--tblr-border-color, rgba(255, 255, 255, .14));
   box-shadow: 0 10px 28px rgba(0, 0, 0, .55);
 }

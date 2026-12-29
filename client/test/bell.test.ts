@@ -542,6 +542,31 @@ test("preferences UX: live grouping preview, sound toggle & test button, resolve
 
   // Helper texts exist for receive table, shared reading, grouping style, and ended tabs.
   assert.ok(document.querySelectorAll(".glpi-rt-prefs .glpi-rt-help").length >= 4);
+
+  // Dialog layout: pinned header with close button, scrollable body with two-column grid + queue grid,
+  // and pinned footer buttons outside the scrollable body so Save/Cancel never scroll out of view.
+  const head = $(".glpi-rt-prefs > .glpi-rt-prefs-head");
+  const body = $(".glpi-rt-prefs > .glpi-rt-prefs-body");
+  const buttons = $(".glpi-rt-prefs > .glpi-rt-buttons");
+  assert.ok(head !== null, "preferences dialog has a dedicated header");
+  assert.ok(body !== null, "preferences dialog has a dedicated scrollable body");
+  assert.ok(buttons !== null, "preferences dialog keeps action buttons pinned outside scrollable body");
+  assert.ok(body!.querySelector(".glpi-rt-prefs-grid") !== null, "technician preferences use multi-column grid");
+  assert.ok(body!.querySelector(".glpi-rt-prefs-queues") !== null, "sound queue checkboxes use compact grid");
+  assert.equal($(".glpi-rt-prefs")!.classList.contains("is-compact"), false, "technician dialog uses wide layout");
+  const closeBtn = head!.querySelector<HTMLButtonElement>(`button[aria-label='${en.close}']`);
+  assert.ok(closeBtn !== null, "header includes a close button");
+  closeBtn!.click();
+  assert.equal($(".glpi-rt-overlay"), null, "header close button closes preferences dialog");
+
+  // Helpdesk (self-service) uses compact single-column modal width.
+  const selfList = list([item({})]);
+  selfList.interface = "helpdesk";
+  const h = bell(selfList);
+  await h.ctl.load();
+  (h.$(".glpi-rt-bell-head button[aria-label='" + en.prefs + "']") as HTMLElement).click();
+  await tick();
+  assert.equal(h.$(".glpi-rt-prefs")!.classList.contains("is-compact"), true, "helpdesk preferences use compact layout");
 });
 
 test("notification links respect Ctrl/Cmd/Shift/Alt clicks and middle-click while marking read", async () => {

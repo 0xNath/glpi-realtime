@@ -93,12 +93,21 @@ test.describe(() => {
       const panel = await openBell(alice.page);
       await panel.getByRole("button", { name: /^(preferences|préférences)$/i }).click();
       const form = alice.page.locator(".glpi-rt-prefs");
+      await expect(form).toBeVisible();
+      const vp = alice.page.viewportSize();
+      const formBox = await form.boundingBox();
+      const saveBtn = form.getByRole("button", { name: /^(save|enregistrer)$/i });
+      const saveBox = await saveBtn.boundingBox();
+      if (vp && formBox && saveBox) {
+        expect(formBox.height, "preferences dialog stays comfortably below full viewport height").toBeLessThanOrEqual(vp.height - 64);
+        expect(saveBox.y + saveBox.height, "Save button stays pinned inside viewport without scrolling").toBeLessThanOrEqual(vp.height);
+      }
       const box = form.locator("input[name='sound_ended']");
       const before = await box.isChecked();
       if (expected !== undefined) expect(before, "the saved value is shown").toBe(expected);
       const next = target ?? !before;
       await box.setChecked(next);
-      await posted(alice.page, "preferences.php", () => form.getByRole("button", { name: /^(save|enregistrer)$/i }).click());
+      await posted(alice.page, "preferences.php", () => saveBtn.click());
       return { before, next };
     };
     const { before, next } = await setSoundEnded();

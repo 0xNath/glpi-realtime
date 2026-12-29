@@ -595,4 +595,318 @@ check(str_contains($notifFrontSrc, "Settings::featureEnabled('bell')"), 'front/n
 [, , $emptyCleanups] = request(static fn() => InboxBuffer::cleanup('Ticket:5', []));
 check($emptyCleanups === [], 'InboxBuffer::cleanup with empty uid list is a no-op');
 
+// --- Regression: InboxStore::markTabRead() marks ALL unread notifications in a tab (>100 items, >500 rows, >50 unassigned) ---
+final class MarkTabIterator implements IteratorAggregate
+{
+    /** @param list<array<string, mixed>> $rows */
+    public function __construct(private readonly array $rows) {}
+
+    public function getIterator(): Traversable
+    {
+        return new ArrayIterator($this->rows);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function current(): ?array
+    {
+        return $this->rows[0] ?? null;
+    }
+}
+
+if (!class_exists('DBmysql', false)) {
+    class DBmysql {}
+}
+
+final class MarkTabDB extends DBmysql
+{
+    /** @var array<string, list<array<string, mixed>>> */
+    public array $tables = [];
+    public int $nextId = 1;
+    public int $affected = 0;
+
+    public function affectedRows(): int
+    {
+        return $this->affected;
+    }
+
+    public function fieldExists(string $table, string $field): bool
+    {
+        return $field === 'is_deleted' && $table === 'glpi_tickets';
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @param array<string, mixed> $where
+     */
+    private function matches(array $row, array $where): bool
+    {
+        foreach ($where as $k => $v) {
+            if (is_int($k) && is_array($v)) {
+                if (!$this->matches($row, $v)) {
+                    return false;
+                }
+                continue;
+            }
+            $col = str_contains((string) $k, '.') ? substr((string) $k, strpos((string) $k, '.') + 1) : (string) $k;
+            $val = $row[$col] ?? null;
+            if (is_array($v) && count($v) === 2 && in_array($v[0], ['<', '<=', '>', '>='], true)) {
+                $ok = match ($v[0]) {
+                    '<'  => $val < $v[1],
+                    '<=' => $val <= $v[1],
+                    '>'  => $val > $v[1],
+                    '>=' => $val >= $v[1],
+                };
+                if (!$ok) {
+                    return false;
+                }
+            } elseif (is_array($v)) {
+                if (!in_array($val, $v, false)) {
+                    return false;
+                }
+            } elseif ($v === null) {
+                if ($val !== null) {
+                    return false;
+                }
+            } elseif ($val != $v) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @param array<string, mixed> $req */
+    public function request(array $req): MarkTabIterator
+    {
+        $from = (string) ($req['FROM'] ?? '');
+        $where = (array) ($req['WHERE'] ?? []);
+        $rows = $this->tables[$from] ?? [];
+        if ($from === 'glpi_tickets' && isset($req['LEFT JOIN'])) {
+            $tuAssigned = [];
+            foreach ($this->tables['glpi_tickets_users'] ?? [] as $r) {
+                if ((int) ($r['type'] ?? 0) === CommonITILActor::ASSIGN) {
+                    $tuAssigned[(int) $r['tickets_id']] = true;
+                }
+            }
+            $gtAssigned = [];
+            foreach ($this->tables['glpi_groups_tickets'] ?? [] as $r) {
+                if ((int) ($r['type'] ?? 0) === CommonITILActor::ASSIGN) {
+                    $gtAssigned[(int) $r['tickets_id']] = true;
+                }
+            }
+            $rtiSeen = [];
+            $rtiJoin = $req['LEFT JOIN'][Inbox::TABLE . ' AS rti']['ON'] ?? [];
+            $uidFilter = null;
+            foreach ($rtiJoin as $entry) {
+                if (is_array($entry) && isset($entry['AND']['rti.users_id'])) {
+                    $uidFilter = (int) $entry['AND']['rti.users_id'];
+                }
+            }
+            foreach ($this->tables[Inbox::TABLE] ?? [] as $r) {
+                if (($r['itemtype'] ?? '') === 'Ticket' && ($uidFilter === null || (int) $r['users_id'] === $uidFilter)) {
+                    $rtiSeen[(int) $r['items_id']] = true;
+                }
+            }
+            $joined = [];
+            foreach ($rows as $t) {
+                $tid = (int) $t['id'];
+                if (array_key_exists('tu.id', $where) && $where['tu.id'] === null && isset($tuAssigned[$tid])) {
+                    continue;
+                }
+                if (array_key_exists('gt.id', $where) && $where['gt.id'] === null && isset($gtAssigned[$tid])) {
+                    continue;
+                }
+                if (array_key_exists('rti.id', $where) && $where['rti.id'] === null && isset($rtiSeen[$tid])) {
+                    continue;
+                }
+                $joined[] = $t;
+            }
+            $rows = $joined;
+            unset($where['tu.id'], $where['gt.id'], $where['rti.id']);
+        }
+        $matched = [];
+        foreach ($rows as $row) {
+            if ($this->matches($row, $where)) {
+                $matched[] = $row;
+            }
+        }
+        $order = $req['ORDER'] ?? null;
+        if ($order === ['id DESC'] || $order === 'id DESC' || $order === ['glpi_tickets.id DESC'] || $order === 'glpi_tickets.id DESC') {
+            usort($matched, static fn(array $a, array $b): int => ((int) ($b['id'] ?? 0)) <=> ((int) ($a['id'] ?? 0)));
+        } elseif ($order === ['date_creation DESC', 'id DESC']) {
+            usort($matched, static fn(array $a, array $b): int => strcmp((string) ($b['date_creation'] ?? ''), (string) ($a['date_creation'] ?? '')) ?: (((int) ($b['id'] ?? 0)) <=> ((int) ($a['id'] ?? 0))));
+        } elseif ($order === 'glpi_tickets.date_creation DESC') {
+            usort($matched, static fn(array $a, array $b): int => strcmp((string) ($b['date_creation'] ?? ''), (string) ($a['date_creation'] ?? '')) ?: (((int) ($b['id'] ?? 0)) <=> ((int) ($a['id'] ?? 0))));
+        }
+        if (isset($req['LIMIT'])) {
+            $matched = array_slice($matched, 0, (int) $req['LIMIT']);
+        }
+        if (!empty($req['DISTINCT']) && ($req['SELECT'] ?? null) === ['event']) {
+            $seen = [];
+            $uniq = [];
+            foreach ($matched as $row) {
+                $ev = (string) ($row['event'] ?? '');
+                if (!isset($seen[$ev])) {
+                    $seen[$ev] = true;
+                    $uniq[] = ['event' => $ev];
+                }
+            }
+            $matched = $uniq;
+        }
+        return new MarkTabIterator($matched);
+    }
+
+    /** @param array<string, mixed> $params */
+    public function insert(string $table, array $params): bool
+    {
+        $id = $this->nextId++;
+        $this->tables[$table][] = ['id' => $id] + $params;
+        $this->affected = 1;
+        return true;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @param array<string, mixed> $where
+     */
+    public function update(string $table, array $params, array $where): bool
+    {
+        $n = 0;
+        foreach ($this->tables[$table] ?? [] as $i => $row) {
+            if ($this->matches($row, $where)) {
+                $this->tables[$table][$i] = array_merge($row, $params);
+                $n++;
+            }
+        }
+        $this->affected = $n;
+        return true;
+    }
+}
+
+$prevDb = $GLOBALS['DB'] ?? null;
+$prevGroups = $_SESSION['glpigroups'] ?? null;
+$prevStatuses = CommonITILObject::$statuses;
+$prevReadable = Ticket::$readableById;
+
+$markDb = new MarkTabDB();
+$GLOBALS['DB'] = $markDb;
+Session::$uid = 7;
+Session::$interface = 'central';
+$_SESSION['glpigroups'] = [42];
+InboxPreferences::reset();
+InboxPreferences::$reader = static fn(int $u): array => ['show_resolved' => false, 'show_closed' => false, 'shared_read' => false];
+$nowStr = date('Y-m-d H:i:s');
+
+// 135 unread tickets in "team" (group 42) + 20 newer unread tickets in "mine" (user 7)
+// + 1 unreadable team ticket (#9001) + 1 hidden resolved team ticket (#9002).
+for ($tid = 1001; $tid <= 1135; $tid++) {
+    CommonITILObject::$statuses[Ticket::class][$tid] = CommonITILObject::ASSIGNED;
+    $markDb->tables['glpi_tickets'][] = ['id' => $tid, 'is_deleted' => 0, 'status' => CommonITILObject::ASSIGNED, 'date_creation' => $nowStr];
+    $markDb->tables['glpi_groups_tickets'][] = ['tickets_id' => $tid, 'groups_id' => 42, 'type' => CommonITILActor::ASSIGN];
+    $markDb->insert(Inbox::TABLE, [
+        'users_id' => 7, 'actor_users_id' => 11, 'itemtype' => 'Ticket', 'items_id' => $tid,
+        'event' => Inbox::COMMENTED, 'channel' => 'group', 'detail' => '', 'is_read' => 0,
+        'date_creation' => date('Y-m-d H:i:s', time() - (2000 - $tid)), 'date_mod' => $nowStr,
+    ]);
+}
+for ($tid = 2001; $tid <= 2020; $tid++) {
+    CommonITILObject::$statuses[Ticket::class][$tid] = CommonITILObject::ASSIGNED;
+    $markDb->tables['glpi_tickets'][] = ['id' => $tid, 'is_deleted' => 0, 'status' => CommonITILObject::ASSIGNED, 'date_creation' => $nowStr];
+    $markDb->tables['glpi_tickets_users'][] = ['tickets_id' => $tid, 'users_id' => 7, 'type' => CommonITILActor::ASSIGN];
+    $markDb->insert(Inbox::TABLE, [
+        'users_id' => 7, 'actor_users_id' => 11, 'itemtype' => 'Ticket', 'items_id' => $tid,
+        'event' => Inbox::COMMENTED, 'channel' => 'direct', 'detail' => '', 'is_read' => 0,
+        'date_creation' => date('Y-m-d H:i:s', time() - (20 - ($tid - 2000))), 'date_mod' => $nowStr,
+    ]);
+}
+// Unreadable ticket in team must remain unread and not stall pagination.
+CommonITILObject::$statuses[Ticket::class][9001] = CommonITILObject::ASSIGNED;
+Ticket::$readableById[9001] = false;
+$markDb->tables['glpi_tickets'][] = ['id' => 9001, 'is_deleted' => 0, 'status' => CommonITILObject::ASSIGNED, 'date_creation' => $nowStr];
+$markDb->tables['glpi_groups_tickets'][] = ['tickets_id' => 9001, 'groups_id' => 42, 'type' => CommonITILActor::ASSIGN];
+$markDb->insert(Inbox::TABLE, [
+    'users_id' => 7, 'actor_users_id' => 11, 'itemtype' => 'Ticket', 'items_id' => 9001,
+    'event' => Inbox::COMMENTED, 'channel' => 'group', 'detail' => '', 'is_read' => 0,
+    'date_creation' => $nowStr, 'date_mod' => $nowStr,
+]);
+// Hidden resolved ticket (show_resolved=false) must NOT be marked read by markTabRead('all').
+CommonITILObject::$statuses[Ticket::class][9002] = CommonITILObject::SOLVED;
+$markDb->tables['glpi_tickets'][] = ['id' => 9002, 'is_deleted' => 0, 'status' => CommonITILObject::SOLVED, 'date_creation' => $nowStr];
+$markDb->tables['glpi_groups_tickets'][] = ['tickets_id' => 9002, 'groups_id' => 42, 'type' => CommonITILActor::ASSIGN];
+$markDb->insert(Inbox::TABLE, [
+    'users_id' => 7, 'actor_users_id' => 11, 'itemtype' => 'Ticket', 'items_id' => 9002,
+    'event' => Inbox::COMMENTED, 'channel' => 'group', 'detail' => '', 'is_read' => 0,
+    'date_creation' => $nowStr, 'date_mod' => $nowStr,
+]);
+
+GlpiPlugin\Realtime\InboxStore::markTabRead(7, 'team');
+
+$remainingTeam = array_values(array_filter(
+    $markDb->tables[Inbox::TABLE],
+    static fn(array $r): bool => (int) $r['is_read'] === 0 && (int) $r['items_id'] >= 1001 && (int) $r['items_id'] <= 1135
+));
+$remainingMine = array_values(array_filter(
+    $markDb->tables[Inbox::TABLE],
+    static fn(array $r): bool => (int) $r['is_read'] === 0 && (int) $r['items_id'] >= 2001 && (int) $r['items_id'] <= 2020
+));
+$unreadableUnread = array_values(array_filter(
+    $markDb->tables[Inbox::TABLE],
+    static fn(array $r): bool => (int) $r['is_read'] === 0 && (int) $r['items_id'] === 9001
+));
+check(count($remainingTeam) === 0, 'markTabRead(team) marks all 135 team notifications read in one click (remaining=' . count($remainingTeam) . ')');
+check(count($remainingMine) === 20, 'markTabRead(team) leaves all 20 mine notifications untouched (remaining=' . count($remainingMine) . ')');
+check(count($unreadableUnread) === 1, 'markTabRead(team) skips unreadable ticket #9001');
+
+// >500 unread rows across 120 team tickets (600 rows total, exceeding MAX_ROWS = 500).
+$markDb->tables[Inbox::TABLE] = [];
+$events5 = [Inbox::COMMENTED, Inbox::TASK_ADDED, Inbox::DOCUMENT_ADDED, Inbox::UPDATED, Inbox::STATUS_CHANGED];
+for ($tid = 1001; $tid <= 1120; $tid++) {
+    foreach ($events5 as $ev) {
+        $markDb->insert(Inbox::TABLE, [
+            'users_id' => 7, 'actor_users_id' => 11, 'itemtype' => 'Ticket', 'items_id' => $tid,
+            'event' => $ev, 'channel' => 'group', 'detail' => '', 'is_read' => 0,
+            'date_creation' => $nowStr, 'date_mod' => $nowStr,
+        ]);
+    }
+}
+GlpiPlugin\Realtime\InboxStore::markTabRead(7, 'team');
+$remaining600 = array_values(array_filter($markDb->tables[Inbox::TABLE], static fn(array $r): bool => (int) $r['is_read'] === 0));
+check(count($remaining600) === 0, 'markTabRead(team) marks all 600 unread rows (> MAX_ROWS=500) read in one click (remaining=' . count($remaining600) . ')');
+
+// 125 unassigned tickets in "new" (exceeding both the old LIMIT 50 and a single MAX_ITEMS=100 keyset page).
+$markDb->tables[Inbox::TABLE] = [];
+$markDb->tables['glpi_tickets'] = [];
+$markDb->tables['glpi_tickets_users'] = [];
+$markDb->tables['glpi_groups_tickets'] = [];
+for ($tid = 3001; $tid <= 3125; $tid++) {
+    CommonITILObject::$statuses[Ticket::class][$tid] = CommonITILObject::INCOMING;
+    $markDb->tables['glpi_tickets'][] = ['id' => $tid, 'is_deleted' => 0, 'status' => CommonITILObject::INCOMING, 'date_creation' => $nowStr];
+}
+// Also include hidden resolved ticket #9002 to verify markTabRead('all') respects visibility.
+$markDb->tables['glpi_tickets'][] = ['id' => 9002, 'is_deleted' => 0, 'status' => CommonITILObject::SOLVED, 'date_creation' => $nowStr];
+$markDb->insert(Inbox::TABLE, [
+    'users_id' => 7, 'actor_users_id' => 11, 'itemtype' => 'Ticket', 'items_id' => 9002,
+    'event' => Inbox::COMMENTED, 'channel' => 'group', 'detail' => '', 'is_read' => 0,
+    'date_creation' => $nowStr, 'date_mod' => $nowStr,
+]);
+GlpiPlugin\Realtime\InboxStore::markTabRead(7, 'new');
+$seenNew = array_values(array_filter(
+    $markDb->tables[Inbox::TABLE],
+    static fn(array $r): bool => (int) $r['is_read'] === 1 && $r['channel'] === 'seen' && (int) $r['items_id'] >= 3001 && (int) $r['items_id'] <= 3125
+));
+check(count($seenNew) === 125, 'markTabRead(new) marks all 125 unassigned tickets (> LIMIT 50 & multi-page) seen in one click (seen=' . count($seenNew) . ')');
+
+GlpiPlugin\Realtime\InboxStore::markTabRead(7, 'all');
+$resolvedStillUnread = array_values(array_filter(
+    $markDb->tables[Inbox::TABLE],
+    static fn(array $r): bool => (int) $r['is_read'] === 0 && (int) $r['items_id'] === 9002
+));
+check(count($resolvedStillUnread) === 1, 'markTabRead(all) leaves hidden resolved ticket #9002 unread when show_resolved=false');
+
+$GLOBALS['DB'] = $prevDb;
+$_SESSION['glpigroups'] = $prevGroups;
+CommonITILObject::$statuses = $prevStatuses;
+Ticket::$readableById = $prevReadable;
+InboxPreferences::$reader = null;
+InboxPreferences::reset();
+
 exit($GLOBALS['failures'] === 0 ? 0 : 1);

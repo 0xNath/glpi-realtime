@@ -10,6 +10,9 @@ declare(strict_types=1);
 define('READ', 1);
 define('UPDATE', 2);
 define('ERROR', 1);
+if (!defined('DAY_TIMESTAMP')) {
+    define('DAY_TIMESTAMP', 86400);
+}
 
 require_once __DIR__ . '/glpi_exceptions.php';
 require_once __DIR__ . '/glpi_hooks.php';
@@ -138,6 +141,12 @@ function formatUserName(int $id, string $login, string $realname, string $firstn
 function htmlescape(mixed $str): string
 {
     return htmlspecialchars((string) $str, ENT_QUOTES);
+}
+
+/** @return array<string, mixed> */
+function getEntitiesRestrictCriteria(string $table = '', string $field = '', mixed $value = '', bool $is_recursive = false): array
+{
+    return [];
 }
 
 final class Entity
@@ -275,6 +284,11 @@ abstract class CommonDBTM
         return $this->readable;
     }
 
+    public function getLinkURL(): string
+    {
+        return '/front/' . strtolower(static::class) . '.form.php?id=' . $this->getID();
+    }
+
     public static function getTable($classname = null): string
     {
         $cls = $classname ?? static::class;
@@ -320,6 +334,16 @@ abstract class CommonITILObject extends CommonDBTM
         return false;
     }
 
+    public function canAssignToMe(): bool
+    {
+        return false;
+    }
+
+    public static function getStatus(int $value): string
+    {
+        return 'Status ' . $value;
+    }
+
     /** @return list<int> */
     public static function getSolvedStatusArray(): array
     {
@@ -351,6 +375,28 @@ final class Ticket extends CommonITILObject
 
     /** @var array<int, array<int, list<int>>> tickets_id => type => users */
     public static array $actors = [];
+    /** @var array<int, bool> optional per-id readability override */
+    public static array $readableById = [];
+
+    public function can($id, $right): bool
+    {
+        $id = (int) $id;
+        if (isset(self::$readableById[$id]) && !self::$readableById[$id]) {
+            return false;
+        }
+        if (isset(self::$statuses[self::class][$id])) {
+            $this->fields = [
+                'id'          => $id,
+                'name'        => 'Ticket #' . $id,
+                'status'      => self::$statuses[self::class][$id],
+                'priority'    => 3,
+                'entities_id' => 0,
+                'is_deleted'  => 0,
+            ];
+            return true;
+        }
+        return parent::can($id, $right);
+    }
 
     public function getFromDB($id): bool
     {

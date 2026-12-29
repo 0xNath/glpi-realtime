@@ -23,6 +23,9 @@ final class InboxStore
     /** Notifications read per call, and items checked. */
     private const MAX_ROWS = 500;
     private const MAX_ITEMS = 100;
+    /** Safety ceilings for a single markTabRead() sweep across unread rows and unassigned tickets. */
+    private const MARK_TAB_MAX_ROWS = 20000;
+    private const MARK_TAB_MAX_UNASSIGNED = 2000;
     /** Unassigned tickets are offered to technicians for this long. */
     private const NEW_DAYS = 7;
 
@@ -455,12 +458,35 @@ final class InboxStore
     }
 
     /**
+     * Minimal item metadata needed by InboxView::queue() and InboxView::roles() after
+     * GLPI's READ check (avoids formatting display labels during bulk tab-read sweeps).
+     *
+     * @return array{type: string, id: int, status: int}|null
+     */
+    private static function describeForQueue(string $type, int $id): ?array
+    {
+        if (!is_a($type, CommonDBTM::class, true)) {
+            return null;
+        }
+        $item = new $type();
+        if (!$item->can($id, READ) || !empty($item->fields['is_deleted'])) {
+            return null;
+        }
+        $f = $item->fields;
+        return [
+            'type'   => $type,
+            'id'     => $id,
+            'status' => (int) ($f['status'] ?? $f['projectstates_id'] ?? 0),
+        ];
+    }
+
+    /**
      * Recent unassigned tickets in the user's active entities that they have not
      * looked at yet (the "New" queue), for technicians only.
      *
      * @return list<array{id: int, date_creation: string}>
      */
-    private static function unassigned(int $uid, ?int $onlyId = null): array
+    private static function unassigned(int $uid, ?int $onlyId = null, int $limit = 50, bool $byId = false, int $beforeId = 0): array
     {
         global $DB;
         if (Session::getCurrentInterface() !== 'central' || !\Ticket::canView()) {
@@ -476,6 +502,8 @@ final class InboxStore
         ] + getEntitiesRestrictCriteria('glpi_tickets');
         if ($onlyId !== null) {
             $where['glpi_tickets.id'] = $onlyId;
+        } elseif ($beforeId > 0) {
+            $where['glpi_tickets.id'] = ['<', $beforeId];
         }
         $out = [];
         // LEFT JOIN anti-joins leverage covering indexes on glpi_tickets_users,
@@ -508,8 +536,8 @@ final class InboxStore
                 ],
             ],
             'WHERE'     => $where,
-            'ORDER'     => 'glpi_tickets.date_creation DESC',
-            'LIMIT'     => $onlyId !== null ? 1 : 50,
+            'ORDER'     => $byId ? ['glpi_tickets.id DESC'] : 'glpi_tickets.date_creation DESC',
+            'LIMIT'     => $onlyId !== null ? 1 : $limit,
         ]) as $row) {
             $out[] = ['id' => (int) $row['id'], 'date_creation' => (string) $row['date_creation']];
         }
@@ -683,32 +711,156 @@ final class InboxStore
         return self::unassigned($uid, $id) !== [];
     }
 
-    /** Marks every unread item of a tab as read. */
+    /**
+     * Marks every unread item of a tab as read across all pages (not limited by the
+     * bell's display caps MAX_ITEMS / MAX_ROWS / unassigned LIMIT 50).
+     */
     public static function markTabRead(int $uid, string $tab): void
     {
-        $list = self::list($uid);
-        $done = [];
+        global $DB;
+        $prefs = InboxPreferences::get($uid);
+        $myGroups = array_values(array_map('intval', (array) ($_SESSION['glpigroups'] ?? [])));
         /** @var array<int, true> $invalidate */
         $invalidate = [$uid => true];
         try {
-            foreach ($list['items'] as $i) {
-                if ($i['is_read'] || !InboxView::inTab($i['queue'], $tab, $i['roles'] ?? []) || isset($done[$i['key']])) {
-                    continue;
+            // 1. Keyset-paginate every unread notification row for this user.
+            /** @var array<string, array{0: string, 1: int, 2: array<string, true>}> $candidates */
+            $candidates = [];
+            $cursor = 0;
+            $scanned = 0;
+            while ($scanned < self::MARK_TAB_MAX_ROWS) {
+                $where = ['users_id' => $uid, 'is_read' => 0];
+                if ($cursor > 0) {
+                    $where['id'] = ['<', $cursor];
                 }
-                $done[$i['key']] = true;
-                $pos = strrpos($i['key'], ':');
-                if ($pos === false) {
-                    continue;
+                $batchCount = 0;
+                $lastId = 0;
+                foreach ($DB->request([
+                    'SELECT' => ['id', 'itemtype', 'items_id', 'event', 'channel'],
+                    'FROM'   => Inbox::TABLE,
+                    'WHERE'  => $where,
+                    'ORDER'  => ['id DESC'],
+                    'LIMIT'  => self::MAX_ROWS,
+                ]) as $r) {
+                    $batchCount++;
+                    $rowId = (int) $r['id'];
+                    $lastId = $lastId === 0 ? $rowId : min($lastId, $rowId);
+                    if (!InboxView::wanted($r, $prefs)) {
+                        continue;
+                    }
+                    $type = (string) $r['itemtype'];
+                    $id = (int) $r['items_id'];
+                    $key = $type . ':' . $id;
+                    if (!isset($candidates[$key])) {
+                        $candidates[$key] = [$type, $id, []];
+                    }
+                    $candidates[$key][2][(string) $r['channel']] = true;
                 }
-                $type = substr($i['key'], 0, $pos);
-                $id = (int) substr($i['key'], $pos + 1);
-                foreach (self::markItemReadInternal($uid, $type, $id, deferSync: true, deferCache: true) as $sharedUid) {
-                    $invalidate[$sharedUid] = true;
+                $scanned += $batchCount;
+                if ($batchCount < self::MAX_ROWS || $lastId <= 1) {
+                    break;
+                }
+                $cursor = $lastId;
+            }
+            foreach (array_chunk($candidates, self::MAX_ITEMS, true) as $chunk) {
+                self::markMatchingBatch($uid, $tab, $prefs, $myGroups, $chunk, $invalidate);
+            }
+
+            // 2. For tabs that can include the "New" queue, keyset-paginate unassigned tickets.
+            if (in_array($tab, ['all', 'new', 'observed', 'requested'], true)) {
+                $beforeId = 0;
+                $seenUnassigned = 0;
+                while ($seenUnassigned < self::MARK_TAB_MAX_UNASSIGNED) {
+                    $batch = self::unassigned($uid, limit: self::MAX_ITEMS, byId: true, beforeId: $beforeId);
+                    if ($batch === []) {
+                        break;
+                    }
+                    $seenUnassigned += count($batch);
+                    $lastTicketId = 0;
+                    /** @var array<string, array{0: string, 1: int, 2: array<string, true>}> $chunk */
+                    $chunk = [];
+                    foreach ($batch as $t) {
+                        $tid = $t['id'];
+                        $lastTicketId = $lastTicketId === 0 ? $tid : min($lastTicketId, $tid);
+                        $key = 'Ticket:' . $tid;
+                        if (isset($candidates[$key])) {
+                            continue;
+                        }
+                        $candidates[$key] = ['Ticket', $tid, ['broadcast' => true]];
+                        $chunk[$key] = ['Ticket', $tid, ['broadcast' => true]];
+                    }
+                    self::markMatchingBatch($uid, $tab, $prefs, $myGroups, $chunk, $invalidate);
+                    if (count($batch) < self::MAX_ITEMS || $lastTicketId <= 1) {
+                        break;
+                    }
+                    $beforeId = $lastTicketId;
                 }
             }
         } finally {
             InboxCache::invalidateUsers(array_keys($invalidate));
             InboxBuffer::sync($uid);
+        }
+    }
+
+    /**
+     * Evaluates a chunk of candidate items against GLPI READ rights, queue visibility, and
+     * target tab membership, marking every matching item as read.
+     *
+     * @param array<string, mixed> $prefs
+     * @param list<int> $myGroups
+     * @param array<string, array{0: string, 1: int, 2: array<string, true>}> $chunk
+     * @param array<int, true> $invalidate
+     */
+    private static function markMatchingBatch(
+        int $uid,
+        string $tab,
+        array $prefs,
+        array $myGroups,
+        array $chunk,
+        array &$invalidate,
+    ): void {
+        if ($chunk === []) {
+            return;
+        }
+        /** @var array<string, list<int>> $byType */
+        $byType = [];
+        foreach ($chunk as [$type, $id]) {
+            $byType[$type][] = $id;
+        }
+        $alive = Grants::existingIds($byType) ?? [];
+        $objects = [];
+        foreach ($chunk as $key => [$type, $id]) {
+            if (!isset($alive[$type][$id])) {
+                continue;
+            }
+            $described = self::describeForQueue($type, $id);
+            if ($described !== null) {
+                $objects[$key] = $described;
+            }
+        }
+        if ($objects === []) {
+            return;
+        }
+        self::addAssignments($objects);
+        foreach ($chunk as $key => [$type, $id, $channels]) {
+            if (!isset($objects[$key])) {
+                continue;
+            }
+            $roles = InboxView::roles($type, $objects[$key], $uid, $myGroups);
+            $matched = false;
+            foreach (array_keys($channels) as $channel) {
+                $queue = InboxView::queue($type, $objects[$key], $channel, $uid, $myGroups);
+                if (InboxView::visible($queue, $prefs) && InboxView::inTab($queue, $tab, $roles)) {
+                    $matched = true;
+                    break;
+                }
+            }
+            if (!$matched) {
+                continue;
+            }
+            foreach (self::markItemReadInternal($uid, $type, $id, deferSync: true, deferCache: true) as $sharedUid) {
+                $invalidate[$sharedUid] = true;
+            }
         }
     }
 
