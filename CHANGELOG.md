@@ -4,6 +4,19 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
+## Unreleased
+
+- **Mark all as read clears entire tabs**: `InboxStore::markTabRead()` now keyset-paginates
+  all unread notification rows and unassigned tickets instead of stopping at the bell's
+  display caps (`100` items across all tabs, `500` rows, `50` unassigned tickets), so
+  clicking "Mark all as read" on a busy tab (e.g. *Team* with 100+ notifications) clears
+  every matching notification in a single click while leaving other tabs and hidden queues
+  untouched.
+- **Compact notification preferences dialog**: bounded the bell preferences modal height
+  (`max-height: min(40rem, calc(100vh - 6rem))`) with a pinned header/close button,
+  pinned Cancel/Save footer, two-column desktop grid, and multi-column sound queue grid
+  so it no longer stretches across the full height of the screen.
+
 ## 1.5.0 (2026-12-29)
 
 - **SHA-384 hashing across sessions, fingerprints, cache keys, and draft images** (CNSA 2.0

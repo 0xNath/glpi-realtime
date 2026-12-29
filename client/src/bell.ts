@@ -371,7 +371,7 @@ export class Bell {
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly tabsEl: HTMLElement;
   private readonly listEl: HTMLElement;
-  private readonly markAllBtn: HTMLElement;
+  private readonly markAllBtn: HTMLButtonElement;
   private faviconOrig: string | null = null;
   private faviconApplied = false;
   private wantFaviconDot = false;
@@ -460,11 +460,22 @@ export class Bell {
     } }) as HTMLInputElement;
     this.markAllBtn = h(
       "button",
-      { type: "button", class: "btn btn-sm btn-outline-secondary", title: this.markAllTitle(), onclick: () => void this.o.ctl.act({ action: "read_tab", tab: this.tab }) },
+      {
+        type: "button",
+        class: "btn btn-sm btn-outline-secondary",
+        title: this.markAllTitle(),
+        onclick: () => {
+          if (this.markAllBtn.disabled) return;
+          this.markAllBtn.disabled = true;
+          void this.o.ctl.act({ action: "read_tab", tab: this.tab }).finally(() => {
+            this.markAllBtn.disabled = false;
+          });
+        },
+      },
       icon("checks"),
       " ",
       t.markAll,
-    );
+    ) as HTMLButtonElement;
     const viewAll = h("a", {
       class: "btn btn-sm btn-outline-secondary glpi-rt-view-all",
       href: `${this.o.rootDoc}/plugins/realtime/front/notifications.php`,
@@ -1033,7 +1044,7 @@ export function openPreferences(
     { class: "glpi-rt-prefs-sub" },
     soundVolumeRow,
     h("label", {}, soundDistinctInput, t.p.soundDistinct),
-    ...(helpdesk ? [] : Object.entries(t.p.soundQueues).map(([k, l]) => box(k, l))),
+    helpdesk ? null : h("div", { class: "glpi-rt-prefs-queues" }, ...Object.entries(t.p.soundQueues).map(([k, l]) => box(k, l))),
   );
   const syncSound = () => {
     const off = !soundEnabledInput.checked;
@@ -1085,10 +1096,9 @@ export function openPreferences(
   showResolvedInput.addEventListener("change", syncEnded);
   showClosedInput.addEventListener("change", syncEnded);
 
-  const form = h(
-    "form",
-    { class: "glpi-rt-prefs", role: "dialog", "aria-label": t.prefs },
-    h("h2", { class: "h3", text: t.prefs }),
+  const receiveCol = h(
+    "div",
+    { class: "glpi-rt-prefs-col" },
     ...(helpdesk ? [] : [
       h("h3", { text: t.p.receive }),
       h("table", {}, h("thead", {}, h("tr", {}, h("th"), h("th", { text: t.p.direct }), h("th", { text: t.p.group }))), h("tbody", {}, ...types)),
@@ -1103,6 +1113,15 @@ export function openPreferences(
       h("p", { class: "glpi-rt-help glpi-rt-help-indent", text: t.p.sharedHelp }),
     ]),
     list.can_see_others ? box("notify_others", t.p.others) : null,
+    h("h3", { text: t.p.style }),
+    h("p", { class: "glpi-rt-help", text: t.p.styleHelp }),
+    styleSelect,
+    stylePreview,
+  );
+
+  const alertsCol = h(
+    "div",
+    { class: "glpi-rt-prefs-col" },
     h("h3", { text: t.p.sound }),
     h("p", { class: "glpi-rt-help", text: t.p.alertLevelHelp }),
     select("alert_level", t.p.alertLevels, t.p.alertLevel),
@@ -1112,19 +1131,30 @@ export function openPreferences(
       ? h("label", {}, h("input", { type: "checkbox", class: "form-check-input m-0", "data-desktop": "1", checked: desktopEnabled(win) }), t.p.desktop)
       : null,
     h("label", {}, h("input", { type: "checkbox", class: "form-check-input m-0", "data-tab-badge": "1", checked: tabBadgeEnabled(win) }), t.p.tabBadge),
-    h("h3", { text: t.p.style }),
-    h("p", { class: "glpi-rt-help", text: t.p.styleHelp }),
-    styleSelect,
-    stylePreview,
     ...(helpdesk ? [] : [
       h("h3", { text: t.p.sla }),
       select("sla_alert", t.p.slaChoices, t.p.sla),
       h("h3", { text: t.p.ended }),
-      h("label", {}, showResolvedInput, t.p.showResolved),
-      h("label", {}, showClosedInput, t.p.showClosed),
+      h("div", { class: "glpi-rt-prefs-inline" }, h("label", {}, showResolvedInput, t.p.showResolved), h("label", {}, showClosedInput, t.p.showClosed)),
       h("p", { class: "glpi-rt-help", text: t.p.endedHelp }),
       endedStyleSelect,
     ]),
+  );
+
+  const form = h(
+    "form",
+    { class: `glpi-rt-prefs${helpdesk ? " is-compact" : ""}`, role: "dialog", "aria-label": t.prefs },
+    h(
+      "div",
+      { class: "glpi-rt-prefs-head" },
+      h("h2", { class: "h3 mb-0", text: t.prefs }),
+      h("button", { type: "button", class: "glpi-rt-icon-btn", title: t.close, "aria-label": t.close, onclick: () => close() }, icon("x")),
+    ),
+    h(
+      "div",
+      { class: "glpi-rt-prefs-body" },
+      helpdesk ? h("div", { class: "glpi-rt-prefs-stack" }, receiveCol, alertsCol) : h("div", { class: "glpi-rt-prefs-grid" }, receiveCol, alertsCol),
+    ),
     h(
       "div",
       { class: "glpi-rt-buttons" },

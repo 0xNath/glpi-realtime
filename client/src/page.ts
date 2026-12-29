@@ -162,7 +162,13 @@ export class InboxPage {
         type: "button",
         class: "btn btn-sm btn-outline-secondary",
         title: this.markAllTitle(),
-        onclick: () => void this.ctl.act({ action: "read_tab", tab: this.tab }),
+        onclick: () => {
+          if (this.markAllBtn.disabled) return;
+          this.markAllBtn.disabled = true;
+          void this.ctl.act({ action: "read_tab", tab: this.tab }).finally(() => {
+            this.markAllBtn.disabled = false;
+          });
+        },
       },
       icon("checks"),
       " ",
