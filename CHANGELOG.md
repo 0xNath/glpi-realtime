@@ -4,7 +4,7 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 1.5.1 (2026-12-29)
 
 - **Mark all as read clears entire tabs**: `InboxStore::markTabRead()` now keyset-paginates
   all unread notification rows and unassigned tickets instead of stopping at the bell's
