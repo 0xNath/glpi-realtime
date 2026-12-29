@@ -35,14 +35,14 @@ SessionToken::ensure(7);
 $h1 = SessionToken::currentHash();
 [$cname, $cvalue, $copts] = $cookies[0] ?? ['', '', []];
 check($cname === 'glpi_rt' && preg_match('/^[0-9a-f]{64}$/', $cvalue) === 1, 'cookie carries a 64-hex token');
-check(hash('sha256', $cvalue) === $h1, 'only the sha256 of the token is kept server-side');
+check(hash('sha384', $cvalue) === $h1, 'only the sha384 of the token is kept server-side');
 check(
     $copts['httponly'] === true && $copts['secure'] === true && $copts['samesite'] === 'Strict'
         && $copts['path'] === '/ws' && $copts['expires'] === 0,
     'cookie is HttpOnly, Secure, SameSite=Strict, limited to /ws, session-only'
 );
 check($r->keys('*' . $cvalue . '*') === [], 'clear token never written to Valkey');
-check(is_string($h1) && strlen($h1) === 64, 'token hash stored in the PHP session');
+check(is_string($h1) && strlen($h1) === 96, 'token hash stored in the PHP session');
 $k1 = SessionToken::sessionKey($h1);
 $stored = $r->hGetAll($k1);
 check($stored['uid'] === '7' && $stored['name'] === 'Alice Martin', 'session key holds uid and name');
@@ -64,6 +64,31 @@ $r->del($k1);
 SessionToken::ensure(7);
 $h2 = SessionToken::currentHash();
 check($h2 !== null && $h2 !== $h1 && $r->exists(SessionToken::sessionKey($h2)) === 1, 're-issued after the key vanished');
+
+// --- Legacy SHA-256 (64-hex) session upgraded cleanly in place --------------------
+$legacyHash = str_repeat('a', 64);
+$r->hMSet(SessionToken::sessionKey($legacyHash), ['uid' => '7', 'name' => 'Alice Martin']);
+$r->expire(SessionToken::sessionKey($legacyHash), $ttl);
+$r->sAdd(Valkey::key('us:7'), $legacyHash);
+$r->hSet(Valkey::key('g:' . $legacyHash . ':Ticket:42'), 'read', '1');
+$r->sAdd(Valkey::key('gs:' . $legacyHash), 'Ticket:42');
+$_SESSION['plugin_realtime'] = ['uid' => 7, 'hash' => $legacyHash, 'facts' => [], 'scope' => 'u7:central:p0:e0'];
+$cookiesBeforeLegacy = count($cookies);
+SessionToken::syncFacts(7);
+check($r->exists(SessionToken::sessionKey($legacyHash)) === 1, 'syncFacts skips legacy 64-hex session without publishing invalid regrant');
+SessionToken::ensure(7);
+$hUpgraded = SessionToken::currentHash();
+check(
+    is_string($hUpgraded)
+        && strlen($hUpgraded) === SessionToken::HASH_LEN
+        && count($cookies) === $cookiesBeforeLegacy + 1
+        && $r->exists(SessionToken::sessionKey($legacyHash)) === 0
+        && $r->exists(Valkey::key('g:' . $legacyHash . ':Ticket:42')) === 0
+        && $r->sIsMember(Valkey::key('us:7'), $legacyHash) === false
+        && $r->exists(SessionToken::sessionKey($hUpgraded)) === 1,
+    'ensure() revokes live legacy 64-hex SHA-256 session and issues fresh 96-hex SHA-384 token + cookie'
+);
+$h2 = $hUpgraded;
 
 // --- Impersonation: identity change revokes the old token -------------------------
 Session::$uid = 9;

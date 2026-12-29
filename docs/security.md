@@ -19,7 +19,7 @@
 | Unguessable | 256 bits from `random_bytes(32)` |
 | Not readable by JavaScript (XSS) | Cookie `HttpOnly` |
 | Not sent elsewhere | `Path=/ws`, `Secure`, `SameSite=Strict` |
-| Not stored in clear | Valkey key is `sha256(token)`; the token only exists in the cookie |
+| Not stored in clear | Valkey key is `sha384(token)`; the token only exists in the cookie |
 | Bound to the GLPI session | Hash kept in `$_SESSION`; TTL = PHP session lifetime, slid by each GLPI request |
 | Revoked on logout | `post_init` on `/front/logout.php` deletes the key |
 | Revoked on identity change | Impersonation: new token, old key deleted |
