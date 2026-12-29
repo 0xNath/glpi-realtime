@@ -30,7 +30,7 @@ item type).
 - **Lock owner bar**: shows a discreet bar with a *Release* button while no edits are
   unsaved, and a save/refresh reminder once fields are dirty.
 - **Server-side save guard (`ConcurrencyGuard`)**: GLPI refuses to overwrite an item
-  modified since the form was loaded, using a SHA-256 fingerprint of non-noise fields and
+  modified since the form was loaded, using a SHA-384 fingerprint of non-noise fields and
   ITIL actors so timeline-only actions (such as checking a task) never cause false
   conflicts. Stale notices name the specific changed fields.
 - **Single-solution guard (`SolutionGuard`)**: prevents two technicians from writing or

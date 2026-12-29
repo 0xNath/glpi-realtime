@@ -17,11 +17,11 @@ const MAX_INLINED_IMAGE = 2 * 1024 * 1024;
 const MAX_STRIP_PASSES = 4;
 
 const ALLOWED_IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-const VALID_IMAGE_ID = /^[a-f0-9]{16,64}$/;
+const VALID_IMAGE_ID = /^[a-f0-9]{16,96}$/;
 const VALID_B64 = /^[A-Za-z0-9+/]+=*$/;
 const DATA_IMG_TAG = /<img\b[^<>]*\bsrc\s*=\s*(?:"(data:[^"]*)"|'(data:[^']*)'|(data:[^\s<>]*))[^<>]*>/gi;
 const DATA_URL_B64 = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
-export const PLACEHOLDER_IMG_TAG = /<img\b[^<>]*\bdata-glpi-rt-img\s*=\s*["']([a-f0-9]{16,64})["'][^<>]*>/gi;
+export const PLACEHOLDER_IMG_TAG = /<img\b[^<>]*\bdata-glpi-rt-img\s*=\s*["']([a-f0-9]{16,96})["'][^<>]*>/gi;
 const ENCODER = new TextEncoder();
 
 export interface ExtractedImage {
@@ -47,13 +47,13 @@ export function decodedBase64Bytes(b64: string): number {
   return (b64.length / 4) * 3 - pad;
 }
 
-/** Deterministic lowercase hex image_id (SHA-256 via Web Crypto, FNV fallback). */
+/** Deterministic lowercase hex image_id (SHA-384 via Web Crypto, FNV fallback). */
 export async function hashImageId(mime: string, data: string): Promise<string> {
   const bytes = ENCODER.encode(`${mime}:${data}`);
   const subtle = globalThis.crypto?.subtle;
   if (subtle && typeof subtle.digest === "function") {
     try {
-      const buf = await subtle.digest("SHA-256", bytes);
+      const buf = await subtle.digest("SHA-384", bytes);
       return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
     } catch {
       /* fallback below */
