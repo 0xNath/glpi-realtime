@@ -340,14 +340,6 @@ final class RightsWatch
                     $deadByUid[$uid][] = $h;
                     continue;
                 }
-                if (strlen($h) !== SessionToken::HASH_LEN) {
-                    // Legacy SHA-256 session left over from a pre-SHA-384 upgrade: revoke and prune
-                    // so mixed 64/96-hex session lists never cause Rust's Batch::parse() to drop regrants.
-                    $r->del(SessionToken::sessionKey($h));
-                    Grants::revokeSession($r, $h);
-                    $deadByUid[$uid][] = $h;
-                    continue;
-                }
                 foreach (Grants::revokeSession($r, $h) as $room) {
                     $rooms[$room][] = $h;
                 }

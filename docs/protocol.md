@@ -12,7 +12,7 @@ or locks.
 | Check | Failure |
 |---|---|
 | `Origin` header is in `security.allowed_origins` | `403` |
-| Cookie `glpi_rt` holds a 64-hex token whose `sha384` is a live `rt:s:{hash}` key | `401` |
+| Cookie `glpi_rt` holds a 64-hex token whose `sha256` is a live `rt:s:{hash}` key | `401` |
 | Fewer than `max_connections_per_user` connections for this user | `429` |
 | Fewer than `max_connections` on this instance, not draining, Valkey reachable | `503` |
 
@@ -270,7 +270,7 @@ checks `base_rev` atomically in Lua and rejects stale or misaligned patches with
 - **Pasted images**: when the editor contains `data:image/(png|jpeg|gif|webp);base64,...`
   images (≤ 256 KiB decoded, at most 8 unique images per draft; SVG is never accepted), the
   writer uploads each unique image once via `draft_image_put` (keyed by a deterministic
-  lowercase hex `image_id` of 16–96 chars, SHA-384) and replaces the `<img>` in the shared HTML
+  lowercase hex `image_id` of 16–64 chars) and replaces the `<img>` in the shared HTML
   with `<img data-glpi-rt-img="{image_id}" alt="image">` so keystrokes stay lightweight.
   The server verifies the MIME type, decoded size and magic bytes, stores the image in
   `rt:di:{room}:{kind}:{draft_id}:{image_id}` (indexed in `rt:dil:{room}:{kind}:{draft_id}`

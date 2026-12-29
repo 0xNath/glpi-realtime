@@ -56,7 +56,7 @@ declare(strict_types=1);
         }
         ksort($lines);
         $json = (string) json_encode($lines);
-        $out = $dir . '/' . hash('sha384', $json) . '.json';
+        $out = $dir . '/' . hash('sha256', $json) . '.json';
         if (!is_file($out)) {
             // Written aside, then renamed: concurrent requests never read half a file.
             $tmp = $out . '.' . getmypid() . '.tmp';

@@ -14,7 +14,7 @@ use Session;
  *
  * - Clear token (64 hex chars) only lives in an HttpOnly, Secure, SameSite=Strict cookie
  *   restricted to the WebSocket path: JavaScript never sees it, other GLPI URLs never get it.
- * - Valkey stores `rt:s:{sha384(token)}` => {uid, name, avatar, groups} with the PHP
+ * - Valkey stores `rt:s:{sha256(token)}` => {uid, name, avatar, groups} with the PHP
  *   session lifetime;
  *   every GLPI request slides that TTL (one EXPIRE), so no extra request is ever needed.
  * - Logout and identity changes (impersonation) delete the key: the Rust server closes the
@@ -23,8 +23,6 @@ use Session;
 final class SessionToken
 {
     private const SESSION_KEY = 'plugin_realtime';
-    /** Length of a lowercase hex-encoded SHA-384 session hash (`rt:s:{hash}`). */
-    public const HASH_LEN = 96;
 
     /** @internal tests: allow invoking onPostInit() under PHP CLI */
     public static bool $allowCli = false;
@@ -79,12 +77,7 @@ final class SessionToken
         $state = $_SESSION[self::SESSION_KEY] ?? null;
         $ttl = Settings::sessionTtl();
 
-        if (
-            is_array($state)
-            && ($state['uid'] ?? null) === $uid
-            && isset($state['hash'])
-            && strlen((string) $state['hash']) === self::HASH_LEN
-        ) {
+        if (is_array($state) && ($state['uid'] ?? null) === $uid && isset($state['hash'])) {
             $hash = (string) $state['hash'];
             $facts = self::facts($uid);
             $scope = self::scope();
@@ -153,12 +146,7 @@ final class SessionToken
             return;
         }
         $state = $_SESSION[self::SESSION_KEY] ?? null;
-        if (
-            !is_array($state)
-            || ($state['uid'] ?? null) !== $uid
-            || !isset($state['hash'])
-            || strlen((string) $state['hash']) !== self::HASH_LEN
-        ) {
+        if (!is_array($state) || ($state['uid'] ?? null) !== $uid || !isset($state['hash'])) {
             return;
         }
         $hash = (string) $state['hash'];
@@ -211,7 +199,7 @@ final class SessionToken
             return;
         }
         $token = bin2hex(random_bytes(32));
-        $hash = hash('sha384', $token);
+        $hash = hash('sha256', $token);
         $name = (string) ($_SESSION['glpifriendlyname'] ?? $_SESSION['glpiname'] ?? '');
         $avatar = json_encode(self::avatar($uid));
         $facts = self::facts($uid);
@@ -464,7 +452,7 @@ final class SessionToken
         unset($_SESSION[self::SESSION_KEY]);
     }
 
-    /** sha384 of the current token, if any. */
+    /** sha256 of the current token, if any. */
     public static function currentHash(): ?string
     {
         $state = $_SESSION[self::SESSION_KEY] ?? null;

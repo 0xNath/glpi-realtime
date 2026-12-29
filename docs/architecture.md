@@ -62,7 +62,7 @@ flowchart LR
 
 Browser JavaScript never reads its authentication token. The PHP plugin sets an
 `HttpOnly`, `Secure`, `SameSite=Strict` cookie scoped to `Path=/ws` and stores only its
-**SHA-384** digest in Valkey (`rt:s:{hash}`). Access requires both the active profile's
+**SHA-256** digest in Valkey (`rt:s:{hash}`). Access requires both the active profile's
 `plugin_realtime` right and, when configured, membership in `allowed_groups`.
 
 When a user opens an item (or a search list via batched `ajax/grants.php`), GLPI checks
@@ -84,15 +84,15 @@ sequenceDiagram
 
     B->>P: GET /front/ticket.form.php?id=42 (GLPI session cookie)
     P->>P: Check Access + can(42, READ / UPDATE / visibility flags)
-    P->>V: HSET rt:s:{sha384(token)} (uid, name, avatar, groups, anon_view)
-    P->>V: HSET rt:g:{sha384(token)}:Ticket:42 (read, update, solve, see_*)
+    P->>V: HSET rt:s:{sha256(token)} (uid, name, avatar, groups, anon_view)
+    P->>V: HSET rt:g:{sha256(token)}:Ticket:42 (read, update, solve, see_*)
     P-->>B: HTML (data-glpi-realtime-room="Ticket:42", meta glpi-realtime-user) + Cookie glpi_rt (HttpOnly)
 
     B->>R: WSS /ws handshake (Origin + Cookie glpi_rt)
-    R->>V: HGETALL rt:s:{sha384(cookie)}
+    R->>V: HGETALL rt:s:{sha256(cookie)}
     R-->>B: hello (conn, user, ping_interval, lock_ttl)
     B->>R: sub ("Ticket:42")
-    R->>V: HGETALL rt:g:{sha384(cookie)}:Ticket:42
+    R->>V: HGETALL rt:g:{sha256(cookie)}:Ticket:42
     R-->>B: subscribed + presence + lock + draft_info
 
     Note over P,R: When rights change or a user is deactivated
@@ -213,7 +213,7 @@ Each feature module can be enabled or disabled independently in plugin settings
 
 ```mermaid
 flowchart TD
-    Core["Core Stack\nSHA-384 Cookie Auth + Valkey + WebSocket + Diagnostics"]
+    Core["Core Stack\nSHA-256 Cookie Auth + Valkey + WebSocket + Diagnostics"]
 
     Core --> M1["presence\nAvatars on forms and search lists\nActive/idle rings and live RTT"]
     Core --> M2["locks\nExclusive fields and solution lock\nServer-side ConcurrencyGuard"]

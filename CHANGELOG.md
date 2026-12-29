@@ -4,28 +4,17 @@ Server and plugin share one version number, with the date of its release. Upgrad
 change your configuration: "Configuration" lists what to edit yourself. Entries marked
 **Security** fix what someone could see or do beyond their rights in GLPI.
 
-## Unreleased
+## 1.4.0 (2026-12-29)
 
-- **SHA-384 hashing across sessions, fingerprints, cache keys, and draft images** (CNSA 2.0
-  alignment): switched Valkey session keys (`rt:s:{sha384(token)}`, 96 hex chars),
-  `ConcurrencyGuard` state fingerprints, `InboxCache` context hashes, and pasted draft
-  image identifiers (`16–96` lowercase hex chars) from SHA-256 to SHA-384. No manual
-  configuration changes are required; upgrade the server and plugin together (as usual via
-  `deploy/install.sh`) — already-open browser tabs automatically obtain a fresh SHA-384
-  session token via `ajax/session.php` and reconnect without logging users out of GLPI.
-- **Removed the 3D Tech Hub easter egg and SLA Tribunal mini-game**: removed the hidden
-  3D hub (`front/world.php`, `ajax/world.php`, `realtime-world.js`, `realtime-world.css`),
-  the SLA Tribunal (`ajax/tribunal.php`, `tribunal_assign` setting, `sla_tribunal` bell
-  event), and the virtual `"World:0"` WebSocket room and ephemeral frames (`world_move`,
-  `world_peer`, `world_game`, `world_game_peer`) to keep the codebase, attack surface,
-  and browser bundles focused strictly on core real-time ITSM collaboration. No manual
-  configuration changes are required on upgrade: installing the update deletes any legacy
-  `tribunal_assign` plugin setting automatically, and any existing `rt:trib:*` or
-  `rt:g:*:World:0` Valkey keys expire on their own TTLs.
 - **Presence user cards on GLPI 12.0.4+ and GLPI 13**: load hovered colleague info cards
   from GLPI's `/User/InfoCard/{id}` endpoint (which does not require reauthentication) and
   fall back to `ajax/comments.php` on GLPI 11 and GLPI 12.0.0–12.0.3, restoring hover user
   cards after GLPI's user infocard rights/reauthentication hardening.
+- **Streamlined codebase & dependencies**: trimmed non-core experimental code and assets
+  so the server, PHP plugin, and browser bundles stay focused strictly on core real-time
+  ITSM collaboration; updated Rust, Node.js, CI, and container dependencies (`domutils`
+  4.1.2 advisory override, `pin-project-lite` 0.2.19, Valkey/Prometheus/Playwright/oxlint
+  bumps) and aligned documentation and CI guardrails.
 
 ## 1.3.1 (2026-12-21)
 
@@ -36,58 +25,13 @@ change your configuration: "Configuration" lists what to edit yourself. Entries 
   floating bell from appearing in the modal corner while leaving full GLPI pages
   (including those embedded in external portals) unchanged.
 
-## 1.3.0 (2026-12-10)
-
-Configuration: no changes required. The new setting `tribunal_assign` stays off; turn it
-on only if you want the Tribunal's verdict to assign the ticket. Upgrade the server
-together with the plugin: the Tribunal needs a server of the same version.
-
-- **SLA Tribunal**, a mini-game room in the 3D Tech Hub (`F6`, south of the Break
-  Corner). Technicians who share an assignable GLPI group consent at the lectern; GLPI
-  then starts a match among them (up to 8). The game is drawn among four: hot potato,
-  musical chairs, the phone rings, SLA roulette. The loser is "sentenced" to the group's
-  most overdue ticket with no technician assigned, in a verdict scene, and clicks "I
-  accept my mission". If nothing is overdue, the Tribunal acquits everyone. A loser who
-  walks away wears a dunce cap until midnight. See docs/features.md §7 and
-  docs/security.md.
-- **New setting `tribunal_assign`, off by default.** Off, accepting the verdict only
-  opens the ticket. On, it assigns the ticket to the loser, in their own session and
-  with GLPI's own "assign to me" rules, and the group's members get a bell notification
-  (`sla_tribunal`). No GLPI followup is added, so requesters never see it. Upgrades
-  leave the setting off: nothing is assigned unless an administrator turns it on
-  (`bin/console config:set --context=plugin:realtime tribunal_assign 1`).
-- **Protocol**: new client message `world_game` (match id, an event kind from a closed
-  list, at most 4 bounded integers), relayed to the other `"World:0"` subscribers as
-  `world_game_peer`. Like `world_move`, it is ephemeral, rate-limited and carries the
-  anonymised identity (a token bucket per connection: a burst of 3, then 10 Hz). Older
-  clients ignore it. **The Tribunal needs a server of the same version**: with an
-  older server the hub still works (moves, presence) and the Tribunal says it needs a
-  newer server. See docs/protocol.md.
-- New endpoint `ajax/tribunal.php` (lobby, match, verdict, accept). Its state lives in
-  Valkey under `trib:*` keys with short TTLs, using only the commands the `rt-glpi`
-  ACL already allows. Without Valkey, the Tribunal is closed.
-- Alternatives considered: a referee in the Rust server was rejected. It would mean
-  four game engines and many protocol messages in the most sensitive, fuzzed component,
-  at a cost to credibility for an easter egg. Browsers alone were also rejected: the
-  client would be trusted for the group and the ticket, while GLPI is the only
-  authority. Chosen: GLPI sets the table (group, ticket, game, seed), the browsers play
-  from the same seed, and the server only relays.
-
 ## 1.2.0 (2026-12-09)
 
 Configuration: only if you explicitly set `limits.max_message_bytes`,
 `limits.max_rooms_per_connection`, or `valkey.pool_size` to `0` in `config.toml` — the
 server now rejects `0` at startup (`Config::validate()`), so raise them above `0` before
-restarting. No changes are required for valid deployments (`World:0` reuses existing
-session, grant, and presence Valkey key prefixes).
+restarting. No changes are required for valid deployments.
 
-- **3D GLPI Tech Hub / Datacenter Easter Egg**: hidden central-interface trigger (Konami
-  Code `↑ ↑ ↓ ↓ ← → ← → B A` or 7 rapid clicks on the presence status dot) opens a
-  lazy-loaded WebGL2 3D Tech Hub (`plugin/front/world.php`, separate `realtime-world.js`
-  and `realtime-world.css` bundle with Canvas 2D fallback) populated from the technician's
-  own GLPI tickets, assets, changes, problems, and projects (strictly filtered by GLPI
-  `READ` rights and entity scope), with live multiplayer avatars and emotes over the
-  ephemeral `"World:0"` WebSocket room (`world_move` / `world_peer`, fail-open solo mode).
 - **Security** — Server authorization & startup validation:
   - Immediately released unauthorized locks (including `fields` locks held with
     `reason: "solution"` or `"pending"`) and opened unauthorized active shared drafts for

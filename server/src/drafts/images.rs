@@ -17,9 +17,9 @@ pub const MAX_IMAGE_B64_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 pub const MAX_IMAGE_FRAME_BYTES: usize = 384 * 1024;
 pub const MAX_IMAGES_PER_DRAFT: usize = 8;
 
-/// `image_id`: 16..=96 lowercase hex characters (`[a-f0-9]{16,96}`, supporting SHA-384).
+/// `image_id`: 16..=64 lowercase hex characters (`[a-f0-9]{16,64}`).
 pub fn valid_image_id(s: &str) -> bool {
-    (16..=96).contains(&s.len())
+    (16..=64).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -244,9 +244,8 @@ mod tests {
     fn image_validation_and_magic_bytes() {
         assert!(valid_image_id("0123456789abcdef"));
         assert!(valid_image_id(&"a".repeat(64)));
-        assert!(valid_image_id(&"a".repeat(96)));
         assert!(!valid_image_id("0123456789abcde")); // 15 chars
-        assert!(!valid_image_id(&"a".repeat(97)));
+        assert!(!valid_image_id(&"a".repeat(65)));
         assert!(!valid_image_id("0123456789ABCDEF")); // uppercase rejected
         assert!(!valid_image_id("0123456789abcdeg")); // non-hex
 

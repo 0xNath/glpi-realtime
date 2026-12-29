@@ -62,28 +62,17 @@ check(
     'user deactivated: sessions and room grants revoked'
 );
 
-// Regrant prunes dead/expired hashes AND revokes live legacy 64-hex SHA-256 hashes from rt:us:{uid}
-// without poisoning the regrant session list with invalid 64-hex entries.
+// Regrant prunes dead/expired hashes from rt:us:{uid}.
 SessionToken::ensure(7);
 $liveH = (string) SessionToken::currentHash();
-Grants::write(new Ticket(['id' => 5]));
-$deadH = str_repeat('d', 96);
-$legacyLiveH = str_repeat('e', 64);
-$r->hMSet(SessionToken::sessionKey($legacyLiveH), ['uid' => '7', 'name' => 'alice']);
-$r->expire(SessionToken::sessionKey($legacyLiveH), 300);
-$r->hSet(Valkey::key('g:' . $legacyLiveH . ':Ticket:5'), 'read', '1');
-$r->sAdd(Valkey::key('gs:' . $legacyLiveH), 'Ticket:5');
-$r->sAdd(Valkey::key('us:7'), $deadH, $legacyLiveH);
-RightsWatch::record(new Group_User(['id' => 20, 'users_id' => 7, 'groups_id' => 3]), 'add');
-$regrantRooms = RightsWatch::flush($r);
+$deadH = str_repeat('d', 64);
+$r->sAdd(Valkey::key('us:7'), $deadH);
+Events::onAdd(new Group_User(['id' => 20, 'users_id' => 7, 'groups_id' => 3]));
+Events::flush();
 check(
     $r->sIsMember(Valkey::key('us:7'), $deadH) === false
-        && $r->sIsMember(Valkey::key('us:7'), $legacyLiveH) === false
-        && $r->exists(SessionToken::sessionKey($legacyLiveH)) === 0
-        && $r->exists(Valkey::key('g:' . $legacyLiveH . ':Ticket:5')) === 0
-        && $r->sIsMember(Valkey::key('us:7'), $liveH) === true
-        && ($regrantRooms['Ticket:5'] ?? []) === [$liveH],
-    'RightsWatch::flush prunes dead and legacy 64-hex hashes while returning only 96-hex SHA-384 sessions for regrant'
+        && $r->sIsMember(Valkey::key('us:7'), $liveH) === true,
+    'RightsWatch::flush prunes dead hashes from us:{uid} while keeping live ones'
 );
 Events::onUpdate(new User(['id' => 7, 'is_active' => 1, 'realname' => 'x'], ['realname']));
 check(RightsWatch::pending()['revoke'] === [], 'other user updates: nothing');
