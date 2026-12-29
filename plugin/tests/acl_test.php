@@ -321,7 +321,7 @@ check(($srvChecks[0]['status'] ?? '') === Health::OK, 'HealthValkey::servers() (
 // 2.3 SessionToken (HMSET, SADD, EXPIRE, DEL, plus scope-change grant revocation + PUBLISH)
 SessionToken::ensure(42);
 $hash = SessionToken::currentHash();
-check(is_string($hash) && strlen($hash) === SessionToken::HASH_LEN, 'SessionToken::ensure() creates session under rt-glpi ACL');
+check(is_string($hash) && strlen($hash) === 64, 'SessionToken::ensure() creates session under rt-glpi ACL');
 check($admin->exists(SessionToken::sessionKey((string) $hash)) === 1, 'session key written in Valkey');
 SessionToken::ensure(42); // slides TTL + syncs facts
 check($admin->ttl(SessionToken::sessionKey((string) $hash)) > 0, 'SessionToken slide/refresh succeeds under rt-glpi ACL');
@@ -400,8 +400,7 @@ check(
 );
 
 // 2.9 RightsWatch (SMEMBERS rt:us:*, EXISTS, SREM, SMEMBERS rt:gs:*, DEL, PUBLISH rt:ev)
-$deadAclHash = str_repeat('d', SessionToken::HASH_LEN);
-$admin->sAdd(Valkey::key('us:42'), $deadAclHash);
+$admin->sAdd(Valkey::key('us:42'), 'deadhash00000000000000000000000000000000000000000000000000000000');
 Grants::write($t1);
 RightsWatch::reset();
 RightsWatch::record(new Group_User(['users_id' => 42, 'groups_id' => 10]), 'add');
@@ -409,7 +408,7 @@ $regrants = RightsWatch::flush($rtGlpi);
 check(isset($regrants['Ticket:101']), 'RightsWatch::flush() (group change) returns room regrants under rt-glpi ACL');
 check($admin->exists(Valkey::key("g:$hash:Ticket:101")) === 0, 'RightsWatch::flush() clears grants under rt-glpi ACL');
 check(
-    !$admin->sIsMember(Valkey::key('us:42'), $deadAclHash),
+    !$admin->sIsMember(Valkey::key('us:42'), 'deadhash00000000000000000000000000000000000000000000000000000000'),
     'RightsWatch::flush() prunes dead session hash from rt:us:{uid} under rt-glpi ACL'
 );
 

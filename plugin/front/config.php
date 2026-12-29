@@ -127,7 +127,7 @@ echo '<p class="form-hint">' . htmlescape(__('Tickets, changes and problems get 
 echo '<input type="search" class="form-control form-control-sm mb-2" id="glpi-rt-type-filter" style="max-width: 22rem" placeholder="' . htmlescape(__('Filter item types…', 'realtime')) . '" aria-label="' . htmlescape(__('Filter item types…', 'realtime')) . '">';
 echo '<div class="row" id="glpi-rt-type-list">';
 foreach (SettingsForm::candidates() as $class => $label) {
-    $id = 'glpi-rt-type-' . substr(hash('sha384', $class), 0, 16);
+    $id = 'glpi-rt-type-' . md5($class);
     echo '<div class="col-12 col-sm-6 col-lg-4"><label class="form-check" for="' . $id . '">'
         . '<input class="form-check-input" type="checkbox" id="' . $id . '" name="itemtypes[]" value="' . htmlescape($class) . '"' . (in_array($class, $enabled, true) ? ' checked' : '') . '>'
         . '<span class="form-check-label">' . htmlescape($label)

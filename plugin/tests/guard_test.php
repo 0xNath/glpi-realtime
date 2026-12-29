@@ -26,7 +26,7 @@ $t = new Ticket([
 ]);
 $html = ConcurrencyGuard::field($t);
 check(str_contains($html, '<input type="hidden" name="_glpi_rt_date_mod" value="2026-11-24 10:00:00" />'), 'date_mod put in the fields form');
-$hasState = preg_match('/<input type="hidden" name="_glpi_rt_state" value="([0-9a-f]{96})" \/>/', $html, $m) === 1;
+$hasState = preg_match('/<input type="hidden" name="_glpi_rt_state" value="([0-9a-f]{64})" \/>/', $html, $m) === 1;
 $state = $hasState ? $m[1] : '';
 check($hasState, 'state fingerprint put in the fields form');
 check(ConcurrencyGuard::field(new Ticket()) === '' && ConcurrencyGuard::field(new Computer(['id' => 1])) === '', 'not on creation forms nor other items');
@@ -79,7 +79,7 @@ ConcurrencyGuard::$actorReader = static function (string $itemtype, int $id) use
 };
 $tActor = new Ticket(['id' => 5, 'status' => 2, 'date_mod' => '2026-11-24 10:00:00']);
 $actorHtml = ConcurrencyGuard::field($tActor);
-preg_match('/<input type="hidden" name="_glpi_rt_state" value="([0-9a-f]{96})" \/>/', $actorHtml, $am);
+preg_match('/<input type="hidden" name="_glpi_rt_state" value="([0-9a-f]{64})" \/>/', $actorHtml, $am);
 $actorState = $am[1] ?? '';
 
 // Same actors in different order + timeline date_mod bump -> still allowed (deterministic sort).
@@ -115,7 +115,7 @@ $tShowForm = new Ticket([
     '_olas_id'             => [],
 ]);
 $sfHtml = ConcurrencyGuard::field($tShowForm);
-preg_match('/<input type="hidden" name="_glpi_rt_state" value="([0-9a-f]{96})" \/>/', $sfHtml, $sfm);
+preg_match('/<input type="hidden" name="_glpi_rt_state" value="([0-9a-f]{64})" \/>/', $sfHtml, $sfm);
 $sfState = $sfm[1] ?? '';
 
 // Simulate pre_item_update after ticking a task checkbox: fresh DB row has no `_olas_id`
@@ -167,7 +167,7 @@ ConcurrencyGuard::$rowReader = static function (string $itemtype, int $id) use (
 
 $tEsc = new Ticket($dbRow);
 $escHtml = ConcurrencyGuard::field($tEsc);
-preg_match('/<input type="hidden" name="_glpi_rt_state" value="([0-9a-f]{96})" \/>/', $escHtml, $em);
+preg_match('/<input type="hidden" name="_glpi_rt_state" value="([0-9a-f]{64})" \/>/', $escHtml, $em);
 $escState = $em[1] ?? '';
 
 // 1. Happy path: no concurrent edit before this request; Ticket_User::add(OBSERVER) runs

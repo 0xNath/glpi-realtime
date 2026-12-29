@@ -1,14 +1,12 @@
 //! Handshake checks: Origin, session cookie, token format and hashing.
 //!
 //! The plugin generates `bin2hex(random_bytes(32))` (64 lowercase hex chars), stores the
-//! session under `rt:s:{sha384(token)}` and sends the token in an HttpOnly cookie
+//! session under `rt:s:{sha256(token)}` and sends the token in an HttpOnly cookie
 //! restricted to `/ws`. Only the hash ever reaches Valkey.
 
-use sha2::{Digest, Sha384};
+use sha2::{Digest, Sha256};
 
 pub const TOKEN_LEN: usize = 64;
-/// Length of a lowercase hex-encoded SHA-384 session token hash (`rt:s:{hash}`).
-pub const TOKEN_HASH_LEN: usize = 96;
 
 /// Returns the token if it has the expected shape; anything else is rejected
 /// before touching Valkey.
@@ -21,7 +19,7 @@ pub fn valid_token(token: &str) -> Option<&str> {
 }
 
 pub fn token_hash(token: &str) -> String {
-    hex::encode(Sha384::digest(token.as_bytes()))
+    hex::encode(Sha256::digest(token.as_bytes()))
 }
 
 /// Extracts every matching cookie value from one or more raw `Cookie` header byte slices,
@@ -106,12 +104,10 @@ mod tests {
     }
 
     #[test]
-    fn hash_is_sha384_hex() {
-        let digest = token_hash("abc");
-        assert_eq!(digest.len(), TOKEN_HASH_LEN);
+    fn hash_is_sha256_hex() {
         assert_eq!(
-            digest,
-            "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+            token_hash("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 
